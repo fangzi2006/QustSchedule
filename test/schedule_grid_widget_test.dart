@@ -1108,6 +1108,39 @@ void main() {
         inInclusiveRange(0, 800),
       );
     });
+
+    testWidgets('学业页停在历史学期时，点击跨页学业喜报自动切回当前课表学期并跳转学业页，喜报默认持续 3 秒', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(800, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final model = buildModel();
+      addTearDown(model.dispose);
+      model.hydrateForTest(
+        schedule: sampleSchedule('2026-2027-1'),
+        exams: sampleExams('2026-2027-1'),
+        grades: sampleGrades('2026-2027-1'),
+      );
+      model.setAcademicTerm('2025-2026-2');
+
+      await tester.pumpWidget(wrap(HomeShell(model: model)));
+      await tester.pumpAndSettle();
+
+      // 喜报在 2.5s 时仍可见（已延长至 3s）
+      model.showAcademicUpdateHintForTest('成绩有更新');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 2500));
+      expect(find.text('成绩有更新'), findsOneWidget);
+
+      // 点击喜报：切回当前课表学期并跳转学业页
+      await tester.tap(find.text('成绩有更新'));
+      await tester.pumpAndSettle();
+      expect(find.text('成绩有更新'), findsNothing);
+      expect(model.academicTermId, '2026-2027-1');
+      expect(find.text('学业概览'), findsOneWidget);
+    });
   });
 
   group('"今"按钮与过渡动画打断', () {

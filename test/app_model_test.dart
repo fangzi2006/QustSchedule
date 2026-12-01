@@ -1217,7 +1217,9 @@ void main() {
       });
 
       await model.syncSilently();
-      expect(model.hint, '已更新');
+      expect(model.scheduleHint, '已更新');
+      expect(model.academicLoading, isTrue);
+      expect(model.academicHint, '更新中...');
       expect(academicCompleter.isCompleted, isFalse);
       final academicSync = model.academicSyncForTest;
       expect(academicSync, isNotNull);
@@ -1229,12 +1231,165 @@ void main() {
       expect(model.exams, isNotEmpty);
       expect(model.grades, isNotEmpty);
       expect(model.refreshing, isFalse);
+      expect(model.academicLoading, isFalse);
+      expect(model.academicHint, '已更新');
       expect(model.hint, '已更新');
       for (final h in hints) {
         expect(h, isNot(contains('考试')));
         expect(h, isNot(contains('成绩')));
         expect(h, isNot(contains('重新登录')));
       }
+    });
+
+    test(
+      'syncSilently 学业失败在学业槽弹错误气泡：有旧缓存不污染常驻横幅，无缓存同步写 academicError',
+      () async {
+        // 1. 有旧缓存时失败：仅弹学业错误气泡，保留旧数据，不污染常驻横幅
+        final examCache = InMemoryExamCache();
+        await examCache.save('2026-2027-1', sampleExams('2026-2027-1'));
+        final gradesCache = InMemoryGradesCache();
+        await gradesCache.save('2026-2027-1', sampleGrades('2026-2027-1'));
+        final backend = FakeBackend();
+        backend.examsBehavior = (_, _) async =>
+            throw const AcademicError(ErrorCode.networkRetryable, '网络超时');
+        backend.gradesBehavior = (_, _) async =>
+            throw const AcademicError(ErrorCode.networkRetryable, '网络超时');
+        final modelWithCache = AppModel(
+          service: ScheduleService(
+            credentials: InMemoryCredentialStore(),
+            cookieStorage: FakeSessionRepository(),
+            backendFactory: (_) => backend,
+            baseUrl: _baseUrl,
+          ),
+          preferences: Preferences.inMemory(),
+          examCache: examCache,
+          gradesCache: gradesCache,
+          schoolBaseUrl: _baseUrl,
+        );
+        addTearDown(modelWithCache.dispose);
+        modelWithCache.hydrateForTest(
+          schedule: sampleSchedule('2026-2027-1'),
+          exams: sampleExams('2026-2027-1'),
+          grades: sampleGrades('2026-2027-1'),
+        );
+
+        await modelWithCache.syncSilently();
+        await modelWithCache.academicSyncForTest;
+
+        expect(modelWithCache.academicLoading, isFalse);
+        expect(modelWithCache.academicHintIsError, isTrue);
+        expect(modelWithCache.academicHint, startsWith('更新失败：'));
+        expect(modelWithCache.academicError, isNull);
+        expect(modelWithCache.exams, isNotEmpty);
+
+        // 2. 无本地缓存时失败：弹学业错误气泡并同步写入 academicError 便于空页重试
+        final emptyModel = buildRig(backend: backend).model;
+        addTearDown(emptyModel.dispose);
+        emptyModel.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
+
+        await emptyModel.syncSilently();
+        await emptyModel.academicSyncForTest;
+
+        expect(emptyModel.academicLoading, isFalse);
+        expect(emptyModel.academicHintIsError, isTrue);
+        expect(emptyModel.academicHint, startsWith('更新失败：'));
+        expect(emptyModel.academicError, isNotNull);
+      },
+    );
+
+    test('停留在学业历史学期时，syncSilently 后台刷新当前学期缓存与全局喜报，不污染历史学期 UI', () async {
+      final examCache = InMemoryExamCache();
+      await examCache.save('2026-2027-1', const <ExamItem>[
+        ExamItem(courseName: '当前学期旧考'),
+      ]);
+      await examCache.save('2025-2026-2', const <ExamItem>[
+        ExamItem(courseName: '历史学期考'),
+      ]);
+      final gradesCache = InMemoryGradesCache();
+      await gradesCache.save('2025-2026-2', const <GradeItem>[
+        GradeItem(courseName: '历史学期课', credit: 2.0, rawScore: '92'),
+      ]);
+      final backend = FakeBackend()
+        ..examsBehavior = (_, termId) async => termId == '2026-2027-1'
+            ? const <ExamItem>[ExamItem(courseName: '当前学期新考')]
+            : const <ExamItem>[ExamItem(courseName: '历史学期考')];
+
+      final model = AppModel(
+        service: ScheduleService(
+          credentials: InMemoryCredentialStore(),
+          cookieStorage: FakeSessionRepository(),
+          backendFactory: (_) => backend,
+          baseUrl: _baseUrl,
+        ),
+        preferences: Preferences.inMemory(),
+        examCache: examCache,
+        gradesCache: gradesCache,
+        schoolBaseUrl: _baseUrl,
+      );
+      addTearDown(model.dispose);
+      model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
+
+      // 切换到历史学期并命中缓存
+      model.setAcademicTerm('2025-2026-2');
+      await Future<void>.delayed(Duration.zero);
+      expect(model.academicTermId, '2025-2026-2');
+      expect(model.exams.single.courseName, '历史学期考');
+
+      // 触发自动同步（目标为当前课表学期 2026-2027-1）
+      await model.syncSilently();
+      await model.academicSyncForTest;
+
+      // 历史学期内存数据与学业页局部气泡未被污染
+      expect(model.academicTermId, '2025-2026-2');
+      expect(model.exams.single.courseName, '历史学期考');
+      expect(model.academicHint, isEmpty);
+      // 当前学期缓存已更新，且跨页全局喜报正常触发
+      final cachedCurrent = await examCache.load('2026-2027-1');
+      expect(cachedCurrent?.items.single.courseName, '当前学期新考');
+      expect(model.globalHint, '考试安排有更新');
+      expect(model.isAcademicUpdateHint, isTrue);
+    });
+
+    test('boot() 命中到期课表缓存但无 Cookie 快照、仅存凭据时自动拉起 syncSilently()', () async {
+      final backend = FakeBackend();
+      final credentials = InMemoryCredentialStore();
+      await credentials.save(
+        '${_baseUrl.toLowerCase()}|20240001',
+        const Credentials('20240001', 'pw'),
+      );
+      final prefs = Preferences.inMemory(autoRefresh: true);
+      await prefs.setIdentityOf(_baseUrl, studentId: '20240001');
+      final cache = FakeScheduleCache(
+        CachedSchedule(
+          baseUrl: _baseUrl,
+          schedule: sampleSchedule('2026-2027-1'),
+          fetchedAt: DateTime.now().subtract(const Duration(hours: 6)),
+        ),
+      );
+      final model = AppModel(
+        service: ScheduleService(
+          credentials: credentials,
+          cookieStorage: FakeSessionRepository(), // 无 Cookie 快照
+          backendFactory: (_) => backend,
+          baseUrl: _baseUrl,
+        ),
+        repository: FakeSessionRepository(),
+        preferences: prefs,
+        scheduleCache: cache,
+        examCache: InMemoryExamCache(),
+        gradesCache: InMemoryGradesCache(),
+        schoolBaseUrl: _baseUrl,
+      );
+      addTearDown(model.dispose);
+
+      await model.boot();
+      await model.academicSyncForTest;
+      await Future<void>.delayed(Duration.zero);
+
+      expect(model.status, AppStatus.ready);
+      expect(backend.fetchCount, 1);
+      expect(backend.examsCount, 1);
+      expect(backend.gradesCount, 1);
     });
 
     test(

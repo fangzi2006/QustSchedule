@@ -120,7 +120,7 @@ class AppModel extends ChangeNotifier {
 3. `rebind` 到各子控制器；若 `Preferences.didResetFromCorruption`，调 `hints.emitStorageNotice('本地设置文件已损坏且无法恢复，已重置为默认设置')`；置 `prefs.preferencesLoaded = true`（此前 `ReminderService` 禁因默认 `reminderEnabled == false` 清空闹钟）。
 4. `session.restoreSavedSchoolIfNeeded()`（同步 `service.switchSchool`）与 `session.restoreAccount()`（从 `accountOf`/`studentNameOf` 恢复 `_username`/`_studentId`/`_studentName`/`service.accountHint`）。
 5. 并发执行 `session.service.bootstrap()` 与 `scheduleState.scheduleCache.load()`。
-6. **分支 A（`cached != null && sameSchool(cached.baseUrl, schoolBaseUrl)`）**：`_restoreCachedSchedule(cached)` 直达 `ready`（0 延迟）；若需静默同步则由 `syncSilently()` 并行拉起课表与学业（学业线先读旧缓存兜底并比对），否则 `Timer(Duration.zero)` 恢复 `academic.restoreCachedData(termId)`；若 `snapshot != null` 且姓名/学号空则 `unawaited(session.syncIdentityQuietly())`；直接返回。
+6. **分支 A（`cached != null && sameSchool(cached.baseUrl, schoolBaseUrl)`）**：`_restoreCachedSchedule(cached)` 直达 `ready`（0 延迟）；若到期且满足自动同步（有 Cookie 快照，或无快照但 `readSavedCredentials()` 命中已存凭据）则由 `syncSilently()` 并行拉起课表与学业（学业线先读旧缓存兜底并比对），否则 `Timer(Duration.zero)` 恢复 `academic.restoreCachedData(termId)`；若 `snapshot != null` 且姓名/学号空则 `unawaited(session.syncIdentityQuietly())`；直接返回。
 7. **分支 B（无缓存）**：`snapshot == null` 时调 `session.service.readSavedCredentials()`（含规范化键与兼容键回退），有则恢复 `session.username` 并 `_loadSchedule()`，无则置 `needLogin`；`snapshot != null` 直接 `await _loadSchedule()`。
 
 ### 1.4 五大子控制器契约 (`lib/src/state/*`)
@@ -139,12 +139,13 @@ class AppModel extends ChangeNotifier {
   - `academicTermId` 优先级：显式选中 `_academicTermId` > `_fallbackTermIdReader()` (`scheduleState.termId`) > `_termsReader()?.currentId` > `''`。
   - `loadedAcademicTerm` 防串台：切到无缓存新学期拉取前立即清空 `_exams`/`_grades`、置 `_isNotEvaluated = false`、更新 `_loadedAcademicTerm = target`。
   - 错误处理：考试 `ErrorCode.notOpen` 静默；成绩 `ErrorCode.notEvaluated` 置 `_isNotEvaluated = true`、保留 `existingGrades` 并写回 `GradesCache`、不写 `_academicError`；其余经 `humanizeError` 写 `_academicError`，若 `sessionExpired`/`invalidCredentials` 置 `_academicNeedsRelogin = true`。
-  - `_diffChangeMessage`：原有缓存 (`hasOldExams || hasOldGrades`) 或 `_academicDataClearedForDebug` 且 `!listEquals` 时弹 2s 全局提示（`isAcademicUpdate: true`）。
+  - `syncQuietly(termId)`：单飞防重入，与 `loadAcademicData()` 共享 `_academicLoadSeq`（停在目标学期时置 `_academicLoading = true` 并在 `HintScope.academic` 走 `更新中... → 已更新 (1.5s)` / `更新失败：... (3s)`，避免切入空页重复发请求；停在历史学期时仅后台刷当前学期缓存与全局喜报，不污染历史学期 UI；遇真实错误仅空页时同步写 `_academicError`；重登保持 `reportReloginStage: false`）。
+  - `_diffChangeMessage`：原有缓存 (`hasOldExams || hasOldGrades`) 或 `_academicDataClearedForDebug` 且 `!listEquals` 时弹 3s 全局喜报（`isAcademicUpdate: true`，点击切回当前课表学期并跳转学业页）。
 - **`PreferencesController` (`preferences_controller.dart`)**：
   - 300ms 防抖草稿：`setCellHeight` / `setCourseTextScale` 仅更 `_cellHeightDraft` / `_courseTextScaleDraft` 并重置 `_appearanceTimer`，到期或 `flushAppearance()` 合并调 `Preferences.setAppearance()` 落盘；`dispose()` 置 `_disposed = true`、取消定时器并清空草稿（**不触发落盘**）。
   - `checkAutoUpdate`：`!_hasCheckedAutoUpdate && autoCheckUpdate && !_disposed` 时延迟 `initialDelay = 1s` 执行（`updateService == null` 时委托 `_updateFlow.checkForUpdates`）；遇 `UpdateStatus.networkError`/异常重试 2 次（间隔 2s）；`hasUpdate` 调 `_updateFlow.setAvailableUpdate` + `onHasUpdate`。
 - **`HintNoticeController` (`hint_notice_controller.dart`)**：
-  - 四槽独立隔离与显示优先级：`systemGlobalHint` > `academicUpdateHint` > `scheduleHint` > `academicHint`；`clearGlobalHint()` 仅清系统全局槽、绝不误清 `academicUpdateHint`；`setSystemStatusBusy()` 联动系统忙碌/错误态，使跨页喜报在被系统层遮挡时延后至真正露面才启动 2s 倒计时；`isGlobalPopupActive`：`AppStatus` 为 `booting`/`loading`/`signingIn`/`failed` 或 `_globalHint`/`_academicUpdateHint` 非空。
+  - 四槽独立隔离与显示优先级：`systemGlobalHint` > `academicUpdateHint` > `scheduleHint` > `academicHint`；`clearGlobalHint()` 仅清系统全局槽、绝不误清 `academicUpdateHint`；`setSystemStatusBusy()` 联动系统忙碌/错误态，使跨页喜报在被系统层遮挡时延后至真正露面才启动 3s 倒计时；`isGlobalPopupActive`：`AppStatus` 为 `booting`/`loading`/`signingIn`/`failed` 或 `_globalHint`/`_academicUpdateHint` 非空。
   - `humanizeError(AcademicError)` 映射：
 
 | `ErrorCode` | 中文文案 |

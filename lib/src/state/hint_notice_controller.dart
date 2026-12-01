@@ -40,7 +40,7 @@ class HintNoticeController extends ChangeNotifier {
 
   /// 独立的跨页学业变动喜报槽位（与系统忙碌/重登槽位物理隔离，互不覆写误清）。
   String _academicUpdateHint = '';
-  Duration _academicUpdateDuration = const Duration(seconds: 2);
+  Duration _academicUpdateDuration = const Duration(seconds: 3);
   Timer? _academicUpdateTimer;
 
   /// 外部顶层路由状态是否正处于忙碌/错误遮挡（booting/loading/signingIn/failed）。
@@ -134,7 +134,7 @@ class HintNoticeController extends ChangeNotifier {
 
   void showAcademicUpdateHint(
     String message, {
-    Duration duration = const Duration(seconds: 2),
+    Duration duration = const Duration(seconds: 3),
   }) {
     if (_disposed) return;
     _academicUpdateHint = message;
@@ -156,7 +156,7 @@ class HintNoticeController extends ChangeNotifier {
     if (isAcademicUpdate) {
       showAcademicUpdateHint(
         message,
-        duration: clearAfter ?? const Duration(seconds: 2),
+        duration: clearAfter ?? const Duration(seconds: 3),
       );
       return;
     }

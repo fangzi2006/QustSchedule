@@ -1195,4 +1195,43 @@ void main() {
     expect(find.widgetWithText(TextButton, '重试'), findsOneWidget);
     expect(tester.widget<IconButton>(refreshBtnFinder).onPressed, isNotNull);
   });
+
+  testWidgets('自动更新 syncSilently 在途时切入空态学业页，不重复发请求并展示更新中→已更新', (tester) async {
+    final examsGate = Completer<List<ExamItem>>();
+    final gradesGate = Completer<List<GradeItem>>();
+    final backend = FakeBackend()
+      ..examsBehavior = ((_, _) => examsGate.future)
+      ..gradesBehavior = ((_, _) => gradesGate.future);
+    final model = _buildTestModel(backend: backend);
+    addTearDown(model.dispose);
+    model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
+
+    // 启动自动同步（学业线挂起中）
+    await model.syncSilently();
+    await tester.pump();
+    expect(backend.examsCount, 1);
+    expect(backend.gradesCount, 1);
+    expect(model.academicLoading, isTrue);
+    expect(model.academicHint, '更新中...');
+
+    // 切入空态学业页：应直接复用在途同步，不重复发起网络请求，并显示「更新中...」
+    await tester.pumpWidget(_wrap(AcademicPage(model: model)));
+    await tester.pump();
+    expect(backend.examsCount, 1);
+    expect(backend.gradesCount, 1);
+    expect(find.text('更新中...'), findsOneWidget);
+
+    // 同步完成：展示「已更新」并渲染数据
+    examsGate.complete(sampleExams('2026-2027-1'));
+    gradesGate.complete(sampleGrades('2026-2027-1'));
+    await model.academicSyncForTest;
+    await tester.pump();
+    expect(model.academicHint, '已更新');
+    expect(find.text('已更新'), findsOneWidget);
+    expect(model.exams, isNotEmpty);
+
+    // 1.5s 后自动清除「已更新」
+    await tester.pump(const Duration(milliseconds: 1600));
+    expect(model.academicHint, isEmpty);
+  });
 }

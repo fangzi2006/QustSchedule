@@ -506,10 +506,21 @@ class AppModel extends ChangeNotifier {
       final cached = await cachedFuture;
 
       if (cached != null && sameSchool(cached.baseUrl, schoolBaseUrl)) {
-        final willSilentSync =
-            snapshot != null &&
+        final bool dueForSilentSync =
             prefs.autoRefresh &&
             scheduleState.shouldSilentRefresh(cached.fetchedAt);
+        bool willSilentSync = snapshot != null && dueForSilentSync;
+        if (!willSilentSync && dueForSilentSync) {
+          final saved = await session.service.readSavedCredentials(
+            username: session.username,
+          );
+          if (saved != null) {
+            if (session.username.isEmpty) {
+              session.username = saved.username;
+            }
+            willSilentSync = true;
+          }
+        }
         _restoreCachedSchedule(
           cached,
           scheduleIdleAcademicRestore: !willSilentSync,

@@ -241,13 +241,22 @@ class _HomeShellState extends State<HomeShell> {
                 model: widget.model,
                 scope: HintScope.global,
                 onOpenDebug: _openDebug,
-                onNavigateToAcademic: () => _switchToPage(1),
+                onNavigateToAcademic: _navigateToAcademicFromUpdateHint,
               ),
             ),
           ),
         ],
       ),
     );
+  }
+
+  void _navigateToAcademicFromUpdateHint() {
+    final currentTermId = widget.model.termId;
+    if (currentTermId.isNotEmpty &&
+        widget.model.academicTermId != currentTermId) {
+      widget.model.setAcademicTerm(currentTermId);
+    }
+    _switchToPage(1);
   }
 
   void _switchToPage(int targetIndex) {
