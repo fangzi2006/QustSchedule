@@ -16,9 +16,10 @@ import '../widgets/status_popup.dart';
 import '../widgets/tactile_button.dart';
 
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key, required this.model});
+  const LoginPage({super.key, required this.model, this.onOpenDebug});
 
   final AppModel model;
+  final VoidCallback? onOpenDebug;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -265,6 +266,21 @@ class _LoginPageState extends State<LoginPage> {
                                       style: theme.textTheme.bodySmall
                                           ?.copyWith(color: theme.hintColor),
                                     ),
+                                    if (widget.onOpenDebug != null) ...<Widget>[
+                                      const SizedBox(height: 6),
+                                      Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: TactileActionButton(
+                                          variant: TactileActionVariant.text,
+                                          icon: const Icon(
+                                            Icons.bug_report_outlined,
+                                            size: 16,
+                                          ),
+                                          label: const Text('打开调试信息'),
+                                          onPressed: widget.onOpenDebug,
+                                        ),
+                                      ),
+                                    ],
                                   ],
                                 )
                               : const SizedBox(width: double.infinity),
@@ -294,7 +310,8 @@ class _LoginPageState extends State<LoginPage> {
                 model.hints,
                 model.routeNotifier,
               ]),
-              builder: (context, _) => StatusPopup(model: model),
+              builder: (context, _) =>
+                  StatusPopup(model: model, onOpenDebug: widget.onOpenDebug),
             ),
           ),
         ],

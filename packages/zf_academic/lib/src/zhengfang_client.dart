@@ -670,9 +670,9 @@ class ZhengfangClient {
     lastScheduleRows = rows;
     final entries = jsonSchedule(rows);
     // 备注：实践课程 / 其他课程（sjkList，可能没有——取不到就是空，不影响主流程）。
-    final remarks = jsonScheduleRemarks(
-      listRowsOrEmpty(page.body, const ['sjkList', 'data']),
-    );
+    final remarkRows = listRowsOrEmpty(page.body, const ['sjkList', 'data']);
+    lastScheduleRemarkRows = remarkRows;
+    final remarks = jsonScheduleRemarks(remarkRows);
     _debug('schedule:parsed', <String, Object?>{
       'termId': id,
       'bodyLength': page.body.length,
@@ -696,6 +696,10 @@ class ZhengfangClient {
 
   /// 最近一次课表查询解析出的 `kbList` 原始行（字段未归一化）。调试用。
   List<Map<String, dynamic>> lastScheduleRows = const <Map<String, dynamic>>[];
+
+  /// 最近一次课表查询解析出的 `sjkList` 原始行（实践/其他课程）。调试用。
+  List<Map<String, dynamic>> lastScheduleRemarkRows =
+      const <Map<String, dynamic>>[];
 
   /// 最近一次学期列表查询的原始页面（可能是课表页或成绩页，取决于哪个先成功）。
   String? lastTermsRawBody;

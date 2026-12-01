@@ -10,15 +10,21 @@ library;
 import 'dart:async';
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
+    show
+        FlutterExceptionHandler,
+        PlatformDispatcher,
+        TargetPlatform,
+        defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'pages/captcha_page.dart';
+import 'pages/debug_page.dart';
 import 'pages/home_shell.dart';
 import 'pages/login_page.dart';
 import 'src/app_model.dart';
 import 'src/app_version.dart';
+import 'src/diagnostics/diagnostic_models.dart';
 import 'src/reminder_service.dart';
 import 'src/widget_service.dart';
 import 'theme/app_theme.dart';
@@ -96,6 +102,7 @@ class _AppShellState extends State<_AppShell> {
   @override
   void initState() {
     super.initState();
+    _installErrorHooks();
     // 在 boot() 之前初始化并挂载监听，避免冷启动或首登完成时错过首次 ready 通知。
     _reminders = defaultTargetPlatform == TargetPlatform.android
         ? ReminderService(model: _model)
@@ -200,8 +207,54 @@ class _AppShellState extends State<_AppShell> {
     });
   }
 
+  FlutterExceptionHandler? _prevFlutterError;
+  bool Function(Object, StackTrace)? _prevPlatformError;
+
+  void _installErrorHooks() {
+    _prevFlutterError = FlutterError.onError;
+    FlutterError.onError = (FlutterErrorDetails details) {
+      _model.diagnostics.record(
+        DiagnosticCategory.error,
+        'flutter:error',
+        level: DiagLevel.error,
+        message: details.exceptionAsString(),
+        data: <String, Object?>{
+          'library': details.library ?? '',
+          'stack': _headStack(details.stack),
+        },
+      );
+      _prevFlutterError?.call(details);
+    };
+
+    _prevPlatformError = PlatformDispatcher.instance.onError;
+    PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+      _model.diagnostics.record(
+        DiagnosticCategory.error,
+        'platform:error',
+        level: DiagLevel.error,
+        message: '$error',
+        data: <String, Object?>{'stack': _headStack(stack)},
+      );
+      return _prevPlatformError?.call(error, stack) ?? false;
+    };
+  }
+
+  void _restoreErrorHooks() {
+    FlutterError.onError = _prevFlutterError;
+    PlatformDispatcher.instance.onError = _prevPlatformError;
+    _prevFlutterError = null;
+    _prevPlatformError = null;
+  }
+
+  static String _headStack(StackTrace? stack) {
+    if (stack == null) return '';
+    final lines = '$stack'.split('\n');
+    return lines.take(12).join('\n');
+  }
+
   @override
   void dispose() {
+    _restoreErrorHooks();
     _cancelForegroundSyncTimer();
     _lifecycle.dispose();
     _model.hints.removeListener(_onModelChanged);
@@ -236,24 +289,39 @@ Widget pageForStatus(
   ReminderService? reminders,
   DesktopWidgetService? desktopWidgets,
 }) {
+  Widget buildLoginPage() => Builder(
+    builder: (context) => LoginPage(
+      model: model,
+      onOpenDebug: () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => DebugPage(
+            model: model,
+            reminders: reminders,
+            desktopWidgets: desktopWidgets,
+          ),
+        ),
+      ),
+    ),
+  );
+
   switch (model.status) {
     case AppStatus.booting:
       return const _BootScreen();
     case AppStatus.needLogin:
-      return LoginPage(model: model);
+      return buildLoginPage();
     case AppStatus.needCaptcha:
       return CaptchaPage(model: model);
     case AppStatus.signingIn:
       // 登录还没成功：留在原地。验证码挑战还在就回验证码页。
       return model.captcha != null
           ? CaptchaPage(model: model)
-          : LoginPage(model: model);
+          : buildLoginPage();
     case AppStatus.failed:
       // 压根没拿到过课表 → 回登录页（错误以弹窗显示）；
       // 有课表就留在课表页，错误弹窗浮在上面提供「重试 / 重新登录」，
       // 仅在用户主动点「重新登录」进入 needLogin 后才跳转登录页。
       if (model.schedule == null) {
-        return LoginPage(model: model);
+        return buildLoginPage();
       }
       return HomeShell(
         model: model,

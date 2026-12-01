@@ -505,12 +505,44 @@ final class RequestLog {
   /// 这里的值在**收到响应时**就算好，和状态码一起展示。
   final String? issue;
 
+  /// 请求完成时间戳（Unix 毫秒）。
+  final int? timestampMs;
+
+  /// 单跳网络耗时（毫秒）。
+  final int? durationMs;
+
+  /// 3xx 重定向解析后的绝对目标 URL。
+  final String? redirectTo;
+
+  /// 响应 Content-Type（去掉 charset 等参数）。
+  final String? contentType;
+
+  /// 响应体字节数。
+  final int? responseBytes;
+
+  /// 脱敏后的响应正文前段摘要（仅文本/JSON/HTML，不含密码或凭证）。
+  final String? bodyPreview;
+
+  /// 抛出 [AcademicError] 时的错误码 wire 值。
+  final String? errorCode;
+
+  /// 异常简述（如超时或网络错误详情）。
+  final String? errorMessage;
+
   const RequestLog({
     required this.method,
     required this.url,
     required this.status,
     required this.purpose,
     this.issue,
+    this.timestampMs,
+    this.durationMs,
+    this.redirectTo,
+    this.contentType,
+    this.responseBytes,
+    this.bodyPreview,
+    this.errorCode,
+    this.errorMessage,
   });
 }
 

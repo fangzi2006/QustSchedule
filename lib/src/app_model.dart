@@ -16,6 +16,8 @@ import 'package:zf_academic/zf_academic.dart';
 import 'academic_cache.dart';
 import 'academic_service.dart';
 import 'app_version.dart';
+import 'diagnostics/diagnostic_controller.dart';
+import 'diagnostics/diagnostic_models.dart';
 import 'preferences_repository.dart';
 import 'reminder_planner.dart';
 import 'reschedule.dart';
@@ -115,6 +117,18 @@ class AppModel extends ChangeNotifier {
     );
     session.service.captchaHandler = _handleCaptcha;
     session.service.onStage = _onServiceStage;
+    session.service.onDebugEvent = _onServiceDebugEvent;
+    prefs.updateFlow.onDebugEvent = (event, data) {
+      final level = event.contains('error') || event.contains('fail')
+          ? DiagLevel.error
+          : DiagLevel.info;
+      diagnostics.record(
+        DiagnosticCategory.updater,
+        event,
+        level: level,
+        data: data,
+      );
+    };
   }
 
   final bool _repositoryReady;
@@ -130,6 +144,9 @@ class AppModel extends ChangeNotifier {
 
   /// 全局与页面级提示气泡控制器。
   final HintNoticeController hints;
+
+  /// 运行时诊断事件总线与存储体检控制器。
+  final DiagnosticController diagnostics = DiagnosticController();
 
   /// 用户偏好与外观防抖控制器。
   late final PreferencesController prefs;
@@ -454,6 +471,9 @@ class AppModel extends ChangeNotifier {
       final supportDir = needsSupportDir
           ? await (supportDirectoryLoader ?? getApplicationSupportDirectory)()
           : null;
+      if (supportDir != null) {
+        unawaited(diagnostics.bindDirectory(supportDir));
+      }
 
       final sessionFuture = _repositoryReady
           ? null
@@ -521,6 +541,15 @@ class AppModel extends ChangeNotifier {
             willSilentSync = true;
           }
         }
+        diagnostics.record(
+          DiagnosticCategory.app,
+          'boot:cache-hit',
+          data: <String, Object?>{
+            'termId': cached.schedule.termId,
+            'willSilentSync': willSilentSync,
+            'hasCookies': snapshot != null,
+          },
+        );
         _restoreCachedSchedule(
           cached,
           scheduleIdleAcademicRestore: !willSilentSync,
@@ -1320,6 +1349,7 @@ class AppModel extends ChangeNotifier {
   List<Map<String, dynamic>> get rawScheduleRows => session.rawScheduleRows;
   List<String> get cookieNames => session.cookieNames;
   int get weekEntryCount => weekEntries.length;
+  int get authEpochForDebug => _authEpoch;
 
   @visibleForTesting
   void hydrateForTest({
@@ -1419,10 +1449,32 @@ class AppModel extends ChangeNotifier {
   void clearGlobalHint() => hints.clearGlobalHint();
   void clearHint([HintScope? scope]) => hints.clearHint(scope);
 
+  void _onServiceDebugEvent(String event, Map<String, Object?> data) {
+    if (_disposed) return;
+    final DiagnosticCategory category;
+    if (event.startsWith('auth:') || event.startsWith('relogin')) {
+      category = DiagnosticCategory.auth;
+    } else if (event.startsWith('schedule:')) {
+      category = DiagnosticCategory.schedule;
+    } else if (event.startsWith('exams:') || event.startsWith('grades:')) {
+      category = DiagnosticCategory.academic;
+    } else {
+      category = DiagnosticCategory.network;
+    }
+    diagnostics.record(category, event, data: data);
+  }
+
   void _setStatus(AppStatus status, {String message = '', String code = ''}) {
     _status = status;
     _message = message;
     _errorCode = code;
+    diagnostics.record(
+      DiagnosticCategory.app,
+      'status:${status.name}',
+      level: status == AppStatus.failed ? DiagLevel.error : DiagLevel.info,
+      message: message,
+      data: <String, Object?>{if (code.isNotEmpty) 'code': code},
+    );
     hints.setSystemStatusBusy(
       status == AppStatus.booting ||
           status == AppStatus.loading ||
@@ -1470,6 +1522,7 @@ class AppModel extends ChangeNotifier {
     prefs.dispose();
     session.dispose();
     updateFlow.dispose();
+    diagnostics.dispose();
     routeNotifier.dispose();
     super.dispose();
   }

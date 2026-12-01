@@ -10,6 +10,7 @@ library;
 import 'dart:async';
 
 import 'app_model.dart';
+import 'diagnostics/diagnostic_models.dart';
 import 'reminder_gateway.dart';
 import 'reminder_planner.dart';
 
@@ -59,6 +60,9 @@ class ReminderService {
 
   /// 最近一次查到的原生状态（页面打开时刷新）。
   ReminderRuntimeStatus? get lastStatus => _lastStatus;
+
+  /// 最近一次成功同步的指纹。
+  String? get lastFingerprint => _lastFingerprint;
 
   /// 模型变了：防抖后排一次。
   ///
@@ -201,6 +205,19 @@ class ReminderService {
     _lastPlan = plan;
     // 只有真的排上了才记住指纹：失败了下次还得重试。
     if (result.ok) _lastFingerprint = plan.fingerprint;
+    model.diagnostics.record(
+      DiagnosticCategory.reminder,
+      result.ok ? 'reminder:synced' : 'reminder:sync-failed',
+      level: result.ok ? DiagLevel.info : DiagLevel.warning,
+      message: result.error ?? '',
+      data: <String, Object?>{
+        'scheduled': result.scheduled,
+        'events': plan.events.length,
+        'skipped': plan.skipped,
+        'fingerprint': plan.fingerprint,
+        'force': force,
+      },
+    );
     return result;
   }
 

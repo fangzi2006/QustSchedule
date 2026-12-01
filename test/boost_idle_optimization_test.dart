@@ -811,7 +811,7 @@ void main() {
       await tester.pumpWidget(_wrapApp(DebugPage(model: model)));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('原始课表'));
+      await tester.tap(find.widgetWithText(Tab, '课表与学业'));
       await tester.pumpAndSettle();
 
       // 折叠态看不到内部缩进字段名。
@@ -1362,11 +1362,11 @@ void main() {
         Navigator.of(tester.element(find.byType(WidgetSettingsPage))).pop();
         await tester.pumpAndSettle();
 
-        // 2. DebugPage 在 240ms（TabBarView 挂载前 20ms）点击「原始课表」Tab，落稳后准确落在目标页签
+        // 2. DebugPage 在 240ms（TabBarView 挂载前 20ms）点击「课表与学业」Tab，落稳后准确落在目标页签
         await tester.tap(find.text('push-debug-tab'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 240));
-        await tester.tap(find.text('原始课表'));
+        await tester.tap(find.widgetWithText(Tab, '课表与学业'));
         await tester.pump(const Duration(milliseconds: 20));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);

@@ -791,35 +791,38 @@ void main() {
           status: 200,
           purpose: RequestPurpose.query,
           issue: '返回错误页',
+          durationMs: 42,
         ),
       );
       await tester.pumpWidget(wrap(DebugPage(model: model)));
 
       expect(find.widgetWithText(Tab, '概览'), findsOneWidget);
-      expect(find.widgetWithText(Tab, '请求'), findsOneWidget);
-      expect(find.widgetWithText(Tab, '原始课表'), findsOneWidget);
-      expect(find.widgetWithText(Tab, '解析结果'), findsOneWidget);
+      expect(find.widgetWithText(Tab, '请求与事件'), findsOneWidget);
+      expect(find.widgetWithText(Tab, '课表与学业'), findsOneWidget);
+      expect(find.widgetWithText(Tab, '提醒与小组件'), findsOneWidget);
       expect(find.text('https://jw.example.edu.cn/jwglxt'), findsOneWidget);
 
       // 概览页底部清除学业数据按钮
-      await tester.drag(find.byType(ListView).first, const Offset(0, -400));
+      await tester.drag(find.byType(ListView).first, const Offset(0, -600));
       await tester.pumpAndSettle();
       final clearBtn = find.widgetWithText(FilledButton, '清除学业数据');
-      expect(find.text('学业数据与通知调试'), findsOneWidget);
+      expect(find.text('快捷调试工具箱'), findsOneWidget);
       await tester.tap(clearBtn);
       await tester.pump();
       expect(find.text('已清除学业缓存与内存数据，更新学业数据可查看通知'), findsOneWidget);
       await tester.pump(const Duration(seconds: 4));
 
-      await tester.tap(find.widgetWithText(Tab, '请求'));
+      await tester.tap(find.widgetWithText(Tab, '请求与事件'));
       await tester.pumpAndSettle();
       expect(find.textContaining('返回错误页'), findsOneWidget);
 
-      await tester.tap(find.widgetWithText(Tab, '原始课表'));
+      await tester.tap(find.widgetWithText(Tab, '课表与学业'));
       await tester.pumpAndSettle();
       expect(find.text('还没有获取过课表'), findsOneWidget);
 
-      await tester.tap(find.widgetWithText(Tab, '解析结果'));
+      await tester.tap(find.text('解析与调课'));
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView).first, const Offset(0, -300));
       await tester.pumpAndSettle();
       expect(find.text('期初课'), findsOneWidget);
       expect(find.textContaining('1-2 周'), findsOneWidget);

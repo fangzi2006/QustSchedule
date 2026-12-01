@@ -925,5 +925,42 @@ void main() {
         isTrue,
       );
     });
+
+    test('RequestLog 记录耗时/重定向/大小并在超时或断网时记录 status=0', () async {
+      final logs = <RequestLog>[];
+      final fake = FakeTransport(<RawHttpResponse>[
+        _response(
+          302,
+          location: '/jwglxt/xtgl/index_initMenu.html',
+          url: '$_root/xtgl/login_slogin.html',
+        ),
+        _response(200, body: 'ok', url: '$_root/xtgl/index_initMenu.html'),
+      ]);
+      final client = _client(fake, onRequest: logs.add);
+      await client.get('$_root/xtgl/login_slogin.html');
+
+      expect(logs.length, 2);
+      expect(logs[0].status, 302);
+      expect(logs[0].redirectTo, '$_root/xtgl/index_initMenu.html');
+      expect(logs[0].durationMs, isNotNull);
+      expect(logs[1].responseBytes, 2);
+      expect(logs[1].bodyPreview, 'ok');
+
+      final netLogs = <RequestLog>[];
+      final failing = AcademicHttpClient(AcademicHttpOptions(
+        cookies: CookieStore(baseUrl: _root),
+        allowedHosts: const <String>['jw.example.edu.cn'],
+        protocol: SchoolProtocol.https,
+        transport: (_) => Future<RawHttpResponse>.error(Exception('down')),
+        onRequest: netLogs.add,
+      ));
+      await expectLater(
+        failing.get('$_root/a'),
+        throwsA(isA<AcademicError>()),
+      );
+      expect(netLogs.length, 1);
+      expect(netLogs.last.status, 0);
+      expect(netLogs.last.errorCode, ErrorCode.networkRetryable.wire);
+    });
   });
 }

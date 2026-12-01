@@ -61,6 +61,9 @@ class ScheduleService {
   /// - `fetching_schedule`：课表自动重登成功，正在重新抓取课表。
   void Function(String stage)? onStage;
 
+  /// 结构化诊断事件回调（传给 `ZfClientConfig.onDebug` 与重登/熔断内部埋点）。
+  void Function(String event, Map<String, Object?> data)? onDebugEvent;
+
   static const String stageRelogin = 'relogin';
   static const String stageReloginFinished = 'relogin_finished';
   static const String stageFetchingSchedule = 'fetching_schedule';
@@ -139,8 +142,55 @@ class ScheduleService {
   List<Map<String, dynamic>> get lastScheduleRows =>
       _client?.lastScheduleRows ?? const <Map<String, dynamic>>[];
 
+  /// 最近一次课表查询解析出的 sjkList 原始行。
+  List<Map<String, dynamic>> get lastScheduleRemarkRows =>
+      _client?.lastScheduleRemarkRows ?? const <Map<String, dynamic>>[];
+
   /// 最近一次学期列表查询的原始页面。
   String? get lastTermsRawBody => _client?.lastTermsRawBody;
+
+  /// 最近一次考试查询的原始响应文本与原始行。
+  String? get lastExamsRawBody => _client?.lastExamsRawBody;
+  List<Map<String, dynamic>> get lastExamsRows =>
+      _client?.lastExamsRows ?? const <Map<String, dynamic>>[];
+
+  /// 最近一次成绩查询的原始响应文本与原始行。
+  String? get lastGradesRawBody => _client?.lastGradesRawBody;
+  List<Map<String, dynamic>> get lastGradesRows =>
+      _client?.lastGradesRows ?? const <Map<String, dynamic>>[];
+
+  List<DateTime> get autoLoginFailuresForDebug =>
+      List<DateTime>.unmodifiable(_autoLoginFailures);
+  int get sessionVersionForDebug => _sessionVersion;
+  int get reloginEpochForDebug => _reloginEpoch;
+  List<CookieRecord> get cookieRecordsForDebug =>
+      _client?.exportCookies().cookies ?? const <CookieRecord>[];
+
+  String canonicalAccountKeyForDebug({String? username}) =>
+      _accountKey(username: username);
+
+  List<String> fallbackAccountKeysForDebug({String? username}) =>
+      _fallbackAccountKeys(username: username);
+
+  Future<ZfProbeReport> probeSchool() async => (await _ensureClient()).probe();
+
+  Future<SessionState> checkSessionForDebug() async =>
+      (await _ensureClient()).checkSession();
+
+  /// 仅清除内存与磁盘 Cookie（保留安全存储密码），用于调试自动重登与熔断链路。
+  Future<void> clearSessionCookiesForDebug() async {
+    _client?.close();
+    _client = null;
+    _clientFlight = null;
+    _inFlight = null;
+    _reloginFlight = null;
+    _reloginStageNotified = false;
+    _sessionVersion++;
+    await cookieStorage.clear();
+    onDebugEvent?.call('auth:cookies-cleared', <String, Object?>{
+      'sessionVersion': _sessionVersion,
+    });
+  }
 
   // -------------------------------------------------------------------------
   // 生命周期
@@ -372,7 +422,12 @@ class ScheduleService {
 
     await _persist(client);
     _sessionVersion++;
-    return ++_reloginEpoch;
+    final epoch = ++_reloginEpoch;
+    onDebugEvent?.call('relogin:succeeded', <String, Object?>{
+      'reloginEpoch': epoch,
+      'sessionVersion': _sessionVersion,
+    });
+    return epoch;
   }
 
   // -------------------------------------------------------------------------
@@ -629,6 +684,7 @@ class ScheduleService {
         requestTimeoutMs: 10000,
         paceHosts: paceHosts,
         onRequest: _recordRequest,
+        onDebug: (event, data) => onDebugEvent?.call(event, data),
       ),
     );
     _client = client;
@@ -673,10 +729,17 @@ class ScheduleService {
     final academic = asAcademicError(error);
     if (academic.code == ErrorCode.invalidCredentials) {
       _breakerOpen = true;
+      onDebugEvent?.call('relogin:breaker-opened', <String, Object?>{
+        'reason': 'invalidCredentials',
+      });
       return;
     }
     if (_isRealAuthFailure(academic)) {
       _autoLoginFailures.add(DateTime.now());
+      onDebugEvent?.call('relogin:failure-recorded', <String, Object?>{
+        'code': academic.code.wire,
+        'windowFailures': _autoLoginFailures.length,
+      });
     }
   }
 

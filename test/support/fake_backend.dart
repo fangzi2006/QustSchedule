@@ -135,6 +135,7 @@ class FakeBackend implements ScheduleBackend {
   Future<AuthState> Function(int call, Credentials credentials)? loginBehavior;
   Future<AuthState> Function(int call, String code)? submitBehavior;
   Future<Terms> Function(int call)? termsBehavior;
+  Future<ZfProbeReport> Function()? probeBehavior;
 
   CookieStoreSnapshot cookies;
 
@@ -266,7 +267,41 @@ class FakeBackend implements ScheduleBackend {
   List<Map<String, dynamic>> lastScheduleRows = const <Map<String, dynamic>>[];
 
   @override
+  List<Map<String, dynamic>> lastScheduleRemarkRows =
+      const <Map<String, dynamic>>[];
+
+  @override
   String? lastTermsRawBody;
+
+  @override
+  String? lastExamsRawBody;
+
+  @override
+  List<Map<String, dynamic>> lastExamsRows = const <Map<String, dynamic>>[];
+
+  @override
+  String? lastGradesRawBody;
+
+  @override
+  List<Map<String, dynamic>> lastGradesRows = const <Map<String, dynamic>>[];
+
+  @override
+  Future<ZfProbeReport> probe() async {
+    final behavior = probeBehavior;
+    if (behavior != null) return behavior();
+    return const ZfProbeReport(
+      baseUrl: 'https://jw.example.edu.cn/jwglxt',
+      loginPageUrl: 'https://jw.example.edu.cn/jwglxt/xtgl/login_slogin.html',
+      reachable: true,
+      httpStatus: 200,
+      looksLikeZhengfang: true,
+      requiresCas: false,
+      captchaRequired: false,
+      passwordEncryption: true,
+      hasCookies: true,
+      notes: <String>['mock probe ok'],
+    );
+  }
 
   @override
   void close() => closeCount++;

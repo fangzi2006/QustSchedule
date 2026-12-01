@@ -44,8 +44,22 @@ abstract class ScheduleBackend {
   /// 最近一次课表查询解析出的 kbList 原始行（字段未归一化）。
   List<Map<String, dynamic>> get lastScheduleRows;
 
+  /// 最近一次课表查询解析出的 sjkList 原始行（实践/其他课程）。
+  List<Map<String, dynamic>> get lastScheduleRemarkRows;
+
   /// 最近一次学期列表查询的原始页面。
   String? get lastTermsRawBody;
+
+  /// 最近一次考试查询的原始响应文本与原始行。
+  String? get lastExamsRawBody;
+  List<Map<String, dynamic>> get lastExamsRows;
+
+  /// 最近一次成绩查询的原始响应文本与原始行。
+  String? get lastGradesRawBody;
+  List<Map<String, dynamic>> get lastGradesRows;
+
+  /// 探测当前教务地址协议特征（不提交任何账号密码）。
+  Future<ZfProbeReport> probe();
 
   void close();
 }
@@ -104,7 +118,26 @@ class ZfBackend implements ScheduleBackend {
   List<Map<String, dynamic>> get lastScheduleRows => _client.lastScheduleRows;
 
   @override
+  List<Map<String, dynamic>> get lastScheduleRemarkRows =>
+      _client.lastScheduleRemarkRows;
+
+  @override
   String? get lastTermsRawBody => _client.lastTermsRawBody;
+
+  @override
+  String? get lastExamsRawBody => _client.lastExamsRawBody;
+
+  @override
+  List<Map<String, dynamic>> get lastExamsRows => _client.lastExamsRows;
+
+  @override
+  String? get lastGradesRawBody => _client.lastGradesRawBody;
+
+  @override
+  List<Map<String, dynamic>> get lastGradesRows => _client.lastGradesRows;
+
+  @override
+  Future<ZfProbeReport> probe() => _client.probe();
 
   @override
   void close() => _client.close();

@@ -1,41 +1,351 @@
-/// 调试页：把"学校给的原样数据"和"我们解析出来的结果"摊开对照。
+/// 调试中心：覆盖环境体检、网络与事件时间线、课表/调课/学业对照、
+/// 提醒/小组件诊断与更新/存储审计，支持一键导出脱敏诊断包。
 ///
-/// 用途：
-///  - 课表显示不对时，先看这里的 `kbList` 原始行与解析结果，判断是数据问题还是解析问题；
-///  - 换个学校接入时，看学期列表怎么来的、请求打到哪、Cookie 在不在；
-///  - 反馈问题时一键复制，不需要截图。
-///
-/// 安全：不显示任何 Cookie **值**，也不显示密码；只显示 Cookie 名与请求元数据。
+/// 安全：严禁显示或导出任何密码、RSA 密文与 Cookie 值。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:zf_academic/zf_academic.dart';
 
+import '../src/academic_service.dart';
 import '../src/app_model.dart';
+import '../src/app_version.dart';
+import '../src/diagnostics/diagnostic_models.dart';
+import '../src/diagnostics/diagnostic_report.dart';
+import '../src/reminder_gateway.dart';
+import '../src/reminder_planner.dart';
+import '../src/reminder_service.dart';
+import '../src/reschedule.dart';
 import '../src/route_settled.dart';
-import '../src/term_calendar.dart' show formatIsoDate;
+import '../src/term_calendar.dart'
+    show conflictLayout, entriesOfWeek, formatIsoDate;
+import '../src/term_selector_helper.dart';
+import '../src/widget_planner.dart';
+import '../src/widget_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_bottom_sheet.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/course_detail_sheet.dart'
     show compressWeeks, showEntryDetails;
 import '../widgets/page_skeleton.dart';
 import '../widgets/tactile_button.dart';
 
-class DebugPage extends StatelessWidget {
-  const DebugPage({super.key, required this.model});
+part 'debug/debug_data_tab.dart';
+part 'debug/debug_network_tab.dart';
+part 'debug/debug_overview_tab.dart';
+part 'debug/debug_system_tab.dart';
+
+class DebugPage extends StatefulWidget {
+  const DebugPage({
+    super.key,
+    required this.model,
+    this.reminders,
+    this.desktopWidgets,
+  });
 
   final AppModel model;
+  final ReminderService? reminders;
+  final DesktopWidgetService? desktopWidgets;
+
+  @override
+  State<DebugPage> createState() => _DebugPageState();
+}
+
+class _DebugPageState extends State<DebugPage> {
+  final ValueNotifier<int> _refreshTick = ValueNotifier<int>(0);
+  StorageInspectionReport? _storageReport;
+  ReminderRuntimeStatus? _reminderStatus;
+  bool _sampling = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_sampleAsyncDiagnostics());
+  }
+
+  @override
+  void dispose() {
+    _refreshTick.dispose();
+    super.dispose();
+  }
+
+  Future<void> _sampleAsyncDiagnostics() async {
+    if (_sampling) return;
+    _sampling = true;
+    try {
+      final storageFuture = widget.model.diagnostics.inspectStorage(
+        prefs: widget.model.prefs.raw,
+        service: widget.model.service,
+        account: widget.model.username.isNotEmpty
+            ? widget.model.username
+            : widget.model.studentId,
+      );
+      final reminderFuture = widget.reminders?.refreshStatus();
+
+      final storage = await storageFuture;
+      final reminder = reminderFuture == null ? null : await reminderFuture;
+      if (!mounted) return;
+      setState(() {
+        _storageReport = storage;
+        _reminderStatus = reminder;
+      });
+      _refreshTick.value++;
+    } finally {
+      _sampling = false;
+    }
+  }
+
+  List<HealthCheckItem> _computeHealthChecks() {
+    final model = widget.model;
+    final termId = model.termId;
+    final termSaved =
+        termId.isNotEmpty && model.prefs.raw.hasSavedTermStart(termId);
+    final reminderPlan = widget.reminders?.buildPlan();
+    final pinned = widget.desktopWidgets?.livePinnedCounts.value;
+    final pinnedMap = pinned == null
+        ? null
+        : <String, int>{
+            for (final e in pinned.entries) e.key.wireName: e.value,
+          };
+    final widgetHasExams =
+        termId.isNotEmpty &&
+        model.loadedAcademicTerm == termId &&
+        model.exams.isNotEmpty;
+
+    return evaluateHealthChecks(
+      signedIn: model.signedIn,
+      hasCookies: model.cookieNames.isNotEmpty,
+      breakerOpen: model.session.breakerOpen,
+      recentAuthFailures: model.session.autoLoginFailures.length,
+      credentialMatchedKind:
+          _storageReport?.credentials.matchedKind ?? 'unknown',
+      scheduleTermId: termId,
+      academicTermId: model.academicTermId,
+      loadedAcademicTerm: model.loadedAcademicTerm,
+      hasTermStart: model.termStart != null,
+      termStartSaved: termSaved,
+      hasSectionsBeyondTimetable: model.hasSectionsBeyondTimetable,
+      preferencesCorrupted: model.prefs.raw.didResetFromCorruption,
+      reminderStatus: _reminderStatus ?? widget.reminders?.lastStatus,
+      reminderEnabled: model.reminderEnabled,
+      reminderDartFingerprint:
+          reminderPlan?.fingerprint ?? widget.reminders?.lastFingerprint,
+      widgetPinnedCounts: pinnedMap,
+      widgetHasExams: widgetHasExams,
+    );
+  }
+
+  Map<String, Object?> _buildExportPayload(DiagnosticExportOptions options) {
+    final model = widget.model;
+    final session = model.session;
+    final health = _computeHealthChecks();
+    final reminderPlan = widget.reminders?.buildPlan();
+    final pinned = widget.desktopWidgets?.livePinnedCounts.value;
+    final pinnedMap = pinned == null
+        ? null
+        : <String, int>{
+            for (final e in pinned.entries) e.key.wireName: e.value,
+          };
+
+    return buildDiagnosticJsonPayload(
+      options: options,
+      appVersion: appVersionFull,
+      platform: Theme.of(context).platform.name,
+      schoolBaseUrl: model.schoolBaseUrl,
+      appStatus: model.status.name,
+      errorCode: model.errorCode,
+      message: model.message,
+      studentId: model.studentId,
+      studentName: model.studentName,
+      termId: model.termId,
+      week: model.week,
+      maxWeek: model.maxWeek,
+      termStart: model.termStart,
+      authEpoch: model.authEpochForDebug,
+      sessionVersion: session.sessionVersion,
+      reloginEpoch: session.reloginEpoch,
+      breakerOpen: session.breakerOpen,
+      recentAuthFailures: session.autoLoginFailures.length,
+      cookieMeta: session.cookieMeta,
+      healthChecks: health,
+      requestLog: model.requestLog,
+      currentEvents: model.diagnostics.events,
+      previousEvents: model.diagnostics.previousSessionEvents,
+      storageReport: _storageReport,
+      preferencesJson: model.prefs.raw.toDebugJson(
+        redact: options.redactPersonalInfo,
+      ),
+      academicTermId: model.academicTermId,
+      loadedAcademicTerm: model.loadedAcademicTerm,
+      isNotEvaluated: model.isNotEvaluated,
+      academicError: model.academicError,
+      examsCount: model.exams.length,
+      gradesCount: model.grades.length,
+      gradeStats: model.grades.isEmpty ? null : model.gradeStats,
+      reminderPlan: reminderPlan,
+      reminderStatus: _reminderStatus ?? widget.reminders?.lastStatus,
+      widgetPinnedCounts: pinnedMap,
+      widgetFingerprint:
+          widget.desktopWidgets?.lastFingerprint ??
+          widget.desktopWidgets?.lastSnapshot?.fingerprint,
+      rawScheduleBody: options.includeRawBodies
+          ? session.rawScheduleBody
+          : null,
+      rawTermsBody: options.includeRawBodies ? session.rawTermsBody : null,
+      rawExamsBody: options.includeRawBodies ? session.rawExamsBody : null,
+      rawGradesBody: options.includeRawBodies ? session.rawGradesBody : null,
+    );
+  }
+
+  Future<void> _showExportSheet() async {
+    var redactPersonal = true;
+    var includeRaw = false;
+    var includePrevious = true;
+
+    await showAppModalBottomSheet<void>(
+      context: context,
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            return ScrollableBottomSheetFrame(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Text(
+                    '导出诊断包',
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '所有导出均自动过滤密码、RSA 密文与 Cookie 值。',
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: Theme.of(context).hintColor),
+                  ),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('脱敏学号与姓名'),
+                    subtitle: const Text('对学号/姓名打码后导出（推荐）'),
+                    value: redactPersonal,
+                    onChanged: (v) => setSheetState(() => redactPersonal = v),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('包含上一次会话事件'),
+                    value: includePrevious,
+                    onChanged: (v) => setSheetState(() => includePrevious = v),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('附带原始教务响应'),
+                    subtitle: const Text('体积较大，仅在排查解析问题时开启'),
+                    value: includeRaw,
+                    onChanged: (v) => setSheetState(() => includeRaw = v),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: <Widget>[
+                      TactileActionButton(
+                        variant: TactileActionVariant.filled,
+                        icon: const Icon(Icons.description_outlined, size: 16),
+                        label: const Text('复制 Markdown 摘要'),
+                        onPressed: () async {
+                          final options = DiagnosticExportOptions(
+                            redactPersonalInfo: redactPersonal,
+                            includeRawBodies: includeRaw,
+                            includePreviousSession: includePrevious,
+                          );
+                          final payload = _buildExportPayload(options);
+                          final health = _computeHealthChecks();
+                          final md = await runInBackground<String>(
+                            () => buildDiagnosticMarkdownSummary(
+                              jsonPayload: payload,
+                              healthChecks: health,
+                              requestLog: widget.model.requestLog,
+                              currentEvents: widget.model.diagnostics.events,
+                            ),
+                          );
+                          if (!context.mounted) return;
+                          Navigator.of(sheetCtx).pop();
+                          _copyText(context, md, 'Markdown 诊断摘要已复制');
+                        },
+                      ),
+                      TactileActionButton(
+                        variant: TactileActionVariant.tonal,
+                        icon: const Icon(Icons.data_object_rounded, size: 16),
+                        label: const Text('复制 JSON'),
+                        onPressed: () async {
+                          final options = DiagnosticExportOptions(
+                            redactPersonalInfo: redactPersonal,
+                            includeRawBodies: includeRaw,
+                            includePreviousSession: includePrevious,
+                          );
+                          final payload = _buildExportPayload(options);
+                          final jsonStr = await runInBackground<String>(
+                            () => encodePrettyJson(payload),
+                          );
+                          if (!context.mounted) return;
+                          Navigator.of(sheetCtx).pop();
+                          _copyText(context, jsonStr, '完整 JSON 诊断包已复制');
+                        },
+                      ),
+                      TactileActionButton(
+                        variant: TactileActionVariant.outlined,
+                        icon: const Icon(Icons.save_alt_rounded, size: 16),
+                        label: const Text('保存为文件'),
+                        onPressed: () async {
+                          final options = DiagnosticExportOptions(
+                            redactPersonalInfo: redactPersonal,
+                            includeRawBodies: includeRaw,
+                            includePreviousSession: includePrevious,
+                          );
+                          final payload = _buildExportPayload(options);
+                          final jsonStr = await runInBackground<String>(
+                            () => encodePrettyJson(payload),
+                          );
+                          try {
+                            final path = await widget.model.diagnostics
+                                .exportReportToFile(jsonStr);
+                            if (!context.mounted) return;
+                            Navigator.of(sheetCtx).pop();
+                            _copyText(context, path, '已保存并复制路径: $path');
+                          } catch (e) {
+                            if (!context.mounted) return;
+                            showAppSnackBar(
+                              context,
+                              message: '保存失败: $e',
+                              type: AppSnackBarType.error,
+                            );
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final tabs = <Widget>[
       const Tab(text: '概览'),
-      const Tab(text: '请求'),
-      const Tab(text: '原始课表'),
-      const Tab(text: '解析结果'),
+      const Tab(text: '请求与事件'),
+      const Tab(text: '课表与学业'),
+      const Tab(text: '提醒与小组件'),
     ];
     return DefaultTabController(
       length: tabs.length,
@@ -43,17 +353,43 @@ class DebugPage extends StatelessWidget {
         appBar: TactileAppBar(
           leading: const TactileBackButton(),
           title: const Text('调试信息'),
+          actions: <Widget>[
+            TactileActionButton(
+              variant: TactileActionVariant.text,
+              icon: const Icon(Icons.ios_share_rounded, size: 17),
+              label: const Text('导出'),
+              onPressed: _showExportSheet,
+            ),
+            const SizedBox(width: 4),
+          ],
           bottom: TabBar(isScrollable: true, tabs: tabs),
         ),
         body: RouteSettledGate(
           placeholder: const CardListTransitionPlaceholder(cardCount: 1),
-          builder: (_) => TabBarView(
-            children: <Widget>[
-              _OverviewTab(model: model),
-              _RequestsTab(model: model),
-              _RawTab(model: model),
-              _ParsedTab(model: model),
-            ],
+          builder: (_) => ValueListenableBuilder<int>(
+            valueListenable: _refreshTick,
+            builder: (context, _, _) => TabBarView(
+              children: <Widget>[
+                _OverviewTab(
+                  model: widget.model,
+                  reminders: widget.reminders,
+                  desktopWidgets: widget.desktopWidgets,
+                  healthChecks: _computeHealthChecks(),
+                  storageReport: _storageReport,
+                  onResample: _sampleAsyncDiagnostics,
+                ),
+                _NetworkAndEventsTab(model: widget.model),
+                _DataTab(model: widget.model),
+                _ReminderAndWidgetTab(
+                  model: widget.model,
+                  reminders: widget.reminders,
+                  desktopWidgets: widget.desktopWidgets,
+                  reminderStatus:
+                      _reminderStatus ?? widget.reminders?.lastStatus,
+                  onResample: _sampleAsyncDiagnostics,
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -62,578 +398,83 @@ class DebugPage extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// 概览
+// 公共小部件
 // ---------------------------------------------------------------------------
 
-class _OverviewTab extends StatelessWidget {
-  const _OverviewTab({required this.model});
+class _SectionCard extends StatelessWidget {
+  const _SectionCard({required this.title, this.trailing, required this.child});
 
-  final AppModel model;
+  final String title;
+  final Widget? trailing;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final rows = <(String, String)>[
-      ('教务地址', model.schoolBaseUrl),
-      ('状态', model.status.name),
-      ('错误码', model.errorCode.isEmpty ? '-' : model.errorCode),
-      ('提示', model.message.isEmpty ? '-' : model.message),
-      ('学号', model.studentId.isEmpty ? '-' : model.studentId),
-      ('姓名', model.studentName.isEmpty ? '-' : model.studentName),
-      ('当前学期', model.termId.isEmpty ? '-' : model.termId),
-      ('学期总数', model.terms == null ? '未加载' : '${model.terms!.items.length}'),
-      (
-        '课程条数',
-        model.schedule == null ? '未加载' : '${model.schedule!.entries.length}',
-      ),
-      ('最大周次', '${model.maxWeek}'),
-      ('正在查看', '第 ${model.week} 周（本周为第 ${model.currentWeekOfToday} 周）'),
-      ('本周课程', '${model.weekEntryCount} 条'),
-      (
-        '第 1 周周一',
-        model.termStart == null ? '未定位' : formatIsoDate(model.termStart!),
-      ),
-      ('本周范围', model.weekRange.isEmpty ? '-' : model.weekRange),
-      (
-        'Cookie 名',
-        model.cookieNames.isEmpty ? '无' : model.cookieNames.join(', '),
-      ),
-      ('请求记录', '${model.requestLog.length} 条'),
-      (
-        '原始响应',
-        model.rawScheduleBody == null
-            ? '未获取'
-            : '${model.rawScheduleBody!.length} 字符',
-      ),
-      ('kbList 行', '${model.rawScheduleRows.length} 行'),
-    ];
-
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: <Widget>[
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: SelectionArea(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            SelectionContainer.disabled(
+              child: Row(
                 children: <Widget>[
-                  SelectionContainer.disabled(
-                    child: Row(
-                      children: <Widget>[
-                        const Expanded(
-                          child: Text(
-                            '环境与状态',
-                            style: TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                        TactileIconButton(
-                          icon: const Icon(Icons.copy_all),
-                          size: 32,
-                          iconSize: 18,
-                          surfaceStyle: TactileSurfaceStyle.tinted,
-                          tooltip: '复制全部',
-                          onPressed: () => _copyText(
-                            context,
-                            rows
-                                .map((row) => '${row.$1}: ${row.$2}')
-                                .join('\n'),
-                            '概览已复制',
-                          ),
-                        ),
-                      ],
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
                   ),
-                  for (final (label, value) in rows)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          SizedBox(
-                            width: 92,
-                            child: SelectionContainer.disabled(
-                              child: Text(
-                                label,
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              value,
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                  ?trailing,
                 ],
               ),
             ),
-          ),
+            const SizedBox(height: 8),
+            child,
+          ],
         ),
-        const SizedBox(height: 12),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                const Text(
-                  '周次相关（教务不提供开学日期）',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  '第 1 周周一要么是按学期估算的，要么是你在课表页「校准当前周次」时反推出来的。'
-                  '若周视图与真实校历不符，先看这里的日期，再到课表页校准一次。',
-                  style: TextStyle(fontSize: 12),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '估算规则：秋季学期=该年 9 月 1 日所在周的周一；春季=次年 2 月 23 日所在周的周一。',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).hintColor,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                const Text(
-                  '学业数据与通知调试',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  '清除当前学期的学业本地缓存与内存数据。清除后在学业页刷新，可重新比对并触发全局更新气泡通知。',
-                  style: TextStyle(fontSize: 12),
-                ),
-                const SizedBox(height: 10),
-                TactileActionButton(
-                  variant: TactileActionVariant.tonal,
-                  icon: const Icon(Icons.cleaning_services_rounded, size: 16),
-                  label: const Text('清除学业数据'),
-                  onPressed: () async {
-                    await model.clearAcademicDataForDebug();
-                    if (context.mounted) {
-                      showAppSnackBar(
-                        context,
-                        message: '已清除学业缓存与内存数据，更新学业数据可查看通知',
-                        type: AppSnackBarType.success,
-                      );
-                    }
-                  },
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
+      ),
     );
   }
 }
 
-// ---------------------------------------------------------------------------
-// 请求
-// ---------------------------------------------------------------------------
+class _KeyValueRows extends StatelessWidget {
+  const _KeyValueRows({required this.rows});
 
-class _RequestsTab extends StatelessWidget {
-  const _RequestsTab({required this.model});
-
-  final AppModel model;
+  final List<(String, String)> rows;
 
   @override
   Widget build(BuildContext context) {
-    final log = model.requestLog;
-    if (log.isEmpty) {
-      return const Center(child: Text('还没有请求记录'));
-    }
+    final style = Theme.of(context).textTheme.bodySmall;
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
-          child: Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  '最近 ${log.length} 条（不含 Cookie 值与请求体）\n'
-                  '绿勾 = 状态码正常且正文不像错误页；红/橙 = 这一跳有问题',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ),
-              TactileActionButton(
-                variant: TactileActionVariant.text,
-                icon: const Icon(Icons.copy, size: 16),
-                label: const Text('复制'),
-                onPressed: () => _copyText(
-                  context,
-                  log
-                      .map(
-                        (item) =>
-                            '${item.method} ${item.url} '
-                            '[${item.status}${item.issue == null ? '' : ' ${item.issue}'}] '
-                            '${item.purpose.name}',
-                      )
-                      .join('\n'),
-                  '请求记录已复制',
-                ),
-              ),
-            ],
-          ),
-        ),
-        // 把"本次失败被归成哪一类"直接写在请求列表上方。
-        // 逐条看请求很难看出结论，而错误码正是用户反馈时最需要的那一条信息。
-        if (model.status == AppStatus.failed)
+        for (final (label, value) in rows)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            padding: const EdgeInsets.only(bottom: 5),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Icon(
-                  Icons.error_outline,
-                  size: 16,
-                  color: Theme.of(context).colorScheme.error,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    '本次失败：${model.errorCode.isEmpty ? '未分类' : model.errorCode}'
-                    '${model.message.isEmpty ? '' : ' · ${model.message}'}',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Theme.of(context).colorScheme.error,
+                SizedBox(
+                  width: 98,
+                  child: SelectionContainer.disabled(
+                    child: Text(
+                      label,
+                      style: style?.copyWith(
+                        color: Theme.of(context).hintColor,
+                      ),
                     ),
                   ),
                 ),
+                Expanded(child: Text(value, style: style)),
               ],
             ),
           ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-          child: Text(
-            '课表是走**数据接口**抓的（如 kbcx/xskbcx_cxXsKb.html?gnmkdm=N253508）：'
-            '它在浏览器里直接打开是空的——要登录态 + POST 才返回数据。'
-            '想人工核对课表，请在已登录的浏览器里打开「课表查询」页面（如 '
-            'kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=N2151）。',
-            style: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(color: Theme.of(context).hintColor),
-          ),
-        ),
-        Expanded(
-          child: ListView.separated(
-            itemCount: log.length,
-            separatorBuilder: (_, _) => const Divider(height: 1),
-            itemBuilder: (context, index) {
-              // 最新的在上。
-              final item = log[log.length - 1 - index];
-              // **不能只看状态码**：网关的错误页、运维的"系统维护"页都能带着
-              // HTTP 200 回来。只按 2xx 打绿勾，就会出现"请求记录显示正常、
-              // 右上角却说页面结构不一致"的矛盾。issue 在收到响应时就算好了。
-              final String? issue = item.issue;
-              final bool statusOk = item.status >= 200 && item.status < 400;
-              final bool ok = statusOk && issue == null;
-              // 4xx 是"这一跳的请求/权限问题"；5xx 与错误页才是服务端坏了。
-              final bool serverSide =
-                  issue != null && !issue.startsWith('HTTP 4');
-              final colors = AppColors.of(context);
-              final scheme = Theme.of(context).colorScheme;
-              return ListTile(
-                dense: true,
-                leading: Icon(
-                  ok ? Icons.check_circle_outline : Icons.error_outline,
-                  size: 18,
-                  color: ok
-                      ? colors.success
-                      : (serverSide ? scheme.error : colors.warning),
-                ),
-                title: Text(
-                  '${item.method} ${item.status}'
-                  '${issue == null ? '' : ' · $issue'}',
-                  style: const TextStyle(fontSize: 13),
-                ),
-                subtitle: Text(item.url, style: const TextStyle(fontSize: 11)),
-                trailing: Text(
-                  item.purpose.name,
-                  style: const TextStyle(fontSize: 10),
-                ),
-              );
-            },
-          ),
-        ),
       ],
     );
   }
 }
-
-// ---------------------------------------------------------------------------
-// 原始课表
-// ---------------------------------------------------------------------------
-
-class _RawTab extends StatelessWidget {
-  const _RawTab({required this.model});
-
-  final AppModel model;
-
-  @override
-  Widget build(BuildContext context) {
-    final body = model.rawScheduleBody;
-    final rows = model.rawScheduleRows;
-    if (body == null && rows.isEmpty) {
-      return const Center(child: Text('还没有获取过课表'));
-    }
-    return SelectionArea(
-      child: ListView.builder(
-        padding: const EdgeInsets.all(12),
-        itemCount: rows.length + 2,
-        itemBuilder: (context, index) {
-          if (index == 0) {
-            return Card(
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    SelectionContainer.disabled(
-                      child: Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: Text(
-                              '原始响应（${body?.length ?? 0} 字符）',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                          TactileActionButton(
-                            variant: TactileActionVariant.text,
-                            icon: const Icon(Icons.copy, size: 16),
-                            label: const Text('复制'),
-                            onPressed: body == null
-                                ? null
-                                : () => _copyText(context, body, '原始响应已复制'),
-                          ),
-                        ],
-                      ),
-                    ),
-                    _CollapsibleText(text: body ?? ''),
-                  ],
-                ),
-              ),
-            );
-          }
-          if (index == 1) {
-            return Padding(
-              padding: const EdgeInsets.only(top: 12, bottom: 4),
-              child: SelectionContainer.disabled(
-                child: Text(
-                  'kbList 行（${rows.length}）',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-              ),
-            );
-          }
-          final rowIndex = index - 2;
-          return _RawRowTile(index: rowIndex, row: rows[rowIndex]);
-        },
-      ),
-    );
-  }
-}
-
-class _RawRowTile extends StatefulWidget {
-  const _RawRowTile({required this.index, required this.row});
-
-  final int index;
-  final Map<String, dynamic> row;
-
-  @override
-  State<_RawRowTile> createState() => _RawRowTileState();
-}
-
-class _RawRowTileState extends State<_RawRowTile> {
-  bool _expanded = false;
-  String? _formattedJson;
-
-  @override
-  void didUpdateWidget(covariant _RawRowTile oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.row, widget.row)) {
-      _formattedJson = null;
-    }
-  }
-
-  String _ensureFormattedJson() =>
-      _formattedJson ??= const JsonEncoder.withIndent('  ').convert(widget.row);
-
-  @override
-  Widget build(BuildContext context) {
-    final row = widget.row;
-    final name = row['kcmc'] ?? row['KCMC'] ?? '(无课程名)';
-    final day = row['xqj'] ?? row['XQJ'] ?? '?';
-    final periods =
-        row['jcs'] ?? row['JCS'] ?? row['jcor'] ?? row['JCOR'] ?? '?';
-    final weeks = row['zcd'] ?? row['ZCD'] ?? '?';
-    return Card(
-      margin: const EdgeInsets.only(bottom: 6),
-      child: ExpansionTile(
-        dense: true,
-        initiallyExpanded: _expanded,
-        onExpansionChanged: (expanded) {
-          if (_expanded == expanded) return;
-          setState(() => _expanded = expanded);
-        },
-        title: SelectionContainer.disabled(
-          child: Text('$name', style: const TextStyle(fontSize: 13)),
-        ),
-        subtitle: SelectionContainer.disabled(
-          child: Text(
-            '#${widget.index}  周$day  第$periods节  $weeks',
-            style: const TextStyle(fontSize: 11),
-          ),
-        ),
-        children: !_expanded
-            ? const <Widget>[]
-            : <Widget>[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      SelectionContainer.disabled(
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: TactileActionButton(
-                            variant: TactileActionVariant.text,
-                            icon: const Icon(Icons.copy, size: 16),
-                            label: const Text('复制这行 JSON'),
-                            onPressed: () => _copyText(
-                              context,
-                              _ensureFormattedJson(),
-                              '已复制第 ${widget.index} 行',
-                            ),
-                          ),
-                        ),
-                      ),
-                      Text(
-                        _ensureFormattedJson(),
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontFamily: 'monospace',
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 解析结果
-// ---------------------------------------------------------------------------
-
-class _ParsedTab extends StatelessWidget {
-  const _ParsedTab({required this.model});
-
-  final AppModel model;
-
-  @override
-  Widget build(BuildContext context) {
-    final entries = model.schedule?.entries ?? const <ScheduleEntry>[];
-    if (entries.isEmpty) {
-      return const Center(child: Text('还没有解析结果'));
-    }
-    return Column(
-      children: <Widget>[
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
-          child: Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  '${entries.length} 条记录（同一门课跨节会拆成多条）',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ),
-              TactileActionButton(
-                variant: TactileActionVariant.text,
-                icon: const Icon(Icons.copy, size: 16),
-                label: const Text('复制'),
-                onPressed: () => _copyText(
-                  context,
-                  entries.map((entry) => _describe(entry)).join('\n'),
-                  '解析结果已复制',
-                ),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: ListView.separated(
-            itemCount: entries.length,
-            separatorBuilder: (_, _) => const Divider(height: 1),
-            itemBuilder: (context, index) {
-              final entry = entries[index];
-              final inWeek =
-                  entry.weeks.isEmpty || entry.weeks.contains(model.week);
-              return ListTile(
-                dense: true,
-                leading: Icon(
-                  inWeek
-                      ? Icons.radio_button_checked
-                      : Icons.radio_button_unchecked,
-                  size: 16,
-                  color: inWeek
-                      ? Theme.of(context).colorScheme.primary
-                      : Theme.of(context).hintColor,
-                ),
-                title: Text(entry.name, style: const TextStyle(fontSize: 13)),
-                subtitle: Text(
-                  '周${entry.day} 第 ${entry.startPeriod}-${entry.endPeriod} 节  '
-                  '${entry.weeks.isEmpty ? "每周" : (entry.weeks.length > 12 ? "${entry.weeks.first}-${entry.weeks.last} 周等 ${entry.weeks.length} 周" : compressWeeks(entry.weeks))}\n'
-                  '${entry.location ?? "-"}  ${entry.teacher ?? "-"}',
-                  style: const TextStyle(fontSize: 11),
-                ),
-                isThreeLine: true,
-                onTap: () => showEntryDetails(context, entry, model.week),
-              );
-            },
-          ),
-        ),
-      ],
-    );
-  }
-
-  static String _describe(ScheduleEntry entry) {
-    final buffer = StringBuffer()
-      ..write(
-        '${entry.name} | 周${entry.day} 第${entry.startPeriod}-${entry.endPeriod}节 | ',
-      )
-      ..write(entry.weeks.isEmpty ? '每周' : compressWeeks(entry.weeks))
-      ..write(' | 周次原始: [${entry.weeks.join(",")}]')
-      ..write(' | ${entry.teacher ?? "-"} | ${entry.location ?? "-"}')
-      ..write(' | id=${entry.id}');
-    for (final detail in entry.details ?? const <ScheduleDetail>[]) {
-      buffer.write(' | ${detail.label}=${detail.value}');
-    }
-    return buffer.toString();
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 小部件
-// ---------------------------------------------------------------------------
 
 /// 长文本：默认只显示前 1200 字符，可展开/折叠，避免一次性排版几十 KB 卡住。
 class _CollapsibleText extends StatefulWidget {
@@ -684,4 +525,38 @@ class _CollapsibleTextState extends State<_CollapsibleText> {
 void _copyText(BuildContext context, String text, String message) {
   Clipboard.setData(ClipboardData(text: text));
   showAppSnackBar(context, message: message, type: AppSnackBarType.copy);
+}
+
+Future<bool> _confirmAction(
+  BuildContext context, {
+  required String title,
+  required String content,
+}) async {
+  final result = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text(title),
+      content: Text(content),
+      actions: <Widget>[
+        TactileActionButton(
+          variant: TactileActionVariant.text,
+          onPressed: () => Navigator.of(ctx).pop(false),
+          label: const Text('取消'),
+        ),
+        TactileActionButton(
+          variant: TactileActionVariant.filled,
+          onPressed: () => Navigator.of(ctx).pop(true),
+          label: const Text('确认'),
+        ),
+      ],
+    ),
+  );
+  return result == true;
+}
+
+String _formatShortTime(int timestampMs) {
+  final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
+  String two(int v) => v.toString().padLeft(2, '0');
+  String three(int v) => v.toString().padLeft(3, '0');
+  return '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}.${three(dt.millisecond)}';
 }

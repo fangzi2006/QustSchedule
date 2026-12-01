@@ -1324,7 +1324,7 @@ void main() {
         findsWidgets,
       );
 
-      await tester.tap(find.widgetWithText(Tab, '原始课表'));
+      await tester.tap(find.widgetWithText(Tab, '课表与学业'));
       await tester.pumpAndSettle();
 
       expect(find.byType(SelectableText), findsNothing);

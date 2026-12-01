@@ -9,8 +9,10 @@ import 'package:flutter/services.dart';
 
 import '../src/app_model.dart';
 import '../src/app_version.dart';
+import '../src/reminder_service.dart';
 import '../src/route_settled.dart';
 import '../src/updater/update_models.dart';
+import '../src/widget_service.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/page_skeleton.dart';
 import '../widgets/tactile_button.dart';
@@ -23,9 +25,16 @@ import 'update_proxy_page.dart';
 const String kProjectHomeUrl = 'https://github.com/fangzi2006/QustSchedule';
 
 class AboutPage extends StatefulWidget {
-  const AboutPage({super.key, required this.model});
+  const AboutPage({
+    super.key,
+    required this.model,
+    this.reminders,
+    this.desktopWidgets,
+  });
 
   final AppModel model;
+  final ReminderService? reminders;
+  final DesktopWidgetService? desktopWidgets;
 
   @override
   State<AboutPage> createState() => _AboutPageState();
@@ -332,7 +341,11 @@ class _AboutPageState extends State<AboutPage> {
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
-                          builder: (_) => DebugPage(model: widget.model),
+                          builder: (_) => DebugPage(
+                            model: widget.model,
+                            reminders: widget.reminders,
+                            desktopWidgets: widget.desktopWidgets,
+                          ),
                         ),
                       ),
                     ),

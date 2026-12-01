@@ -554,6 +554,8 @@ class Preferences {
     return DateTime.tryParse(raw);
   }
 
+  bool hasSavedTermStart(String termId) => _termStarts.containsKey(termId);
+
   Future<void> setTermStart(String termId, DateTime value) async {
     _termStarts[termId] = DateTime(
       value.year,
@@ -1012,6 +1014,33 @@ class Preferences {
 
   Future<void> resetWidgetStyle(DesktopWidgetKind kind) async {
     await setWidgetStyle(kind, DesktopWidgetStyle.defaultsFor(kind));
+  }
+
+  /// 导出当前偏好设置 JSON 供调试面板与诊断包使用；默认对学号与姓名进行脱敏。
+  Map<String, Object?> toDebugJson({bool redact = true}) {
+    final json = _toJson();
+    if (!redact) return json;
+    json['lastAccounts'] = <String, String>{
+      for (final e in _lastAccounts.entries)
+        e.key: _maskAccountForDebug(e.value),
+    };
+    json['lastStudentNames'] = <String, String>{
+      for (final e in _lastStudentNames.entries)
+        e.key: _maskNameForDebug(e.value),
+    };
+    return json;
+  }
+
+  static String _maskAccountForDebug(String value) {
+    final trimmed = value.trim();
+    if (trimmed.length <= 4) return trimmed.isEmpty ? '' : '****';
+    return '${trimmed.substring(0, 4)}****${trimmed.substring(trimmed.length - 2)}';
+  }
+
+  static String _maskNameForDebug(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return '';
+    return '${trimmed.substring(0, 1)}**';
   }
 
   // ---------------------------------------------------------------------------

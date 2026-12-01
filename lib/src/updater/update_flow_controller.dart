@@ -76,6 +76,7 @@ class UpdateFlowController extends ChangeNotifier {
   ReleaseAsset? get targetAsset => _updateResult?.targetAsset;
   String get selectedProxy => _selectedProxy;
   List<String> get backupProxies => _backupProxies;
+  void Function(String event, Map<String, Object?> data)? onDebugEvent;
 
   UpdateFlowStage get stage => _stage;
   DownloadProgress? get progress => _progress;
@@ -360,6 +361,10 @@ class UpdateFlowController extends ChangeNotifier {
       _downloadedFile = file;
       _stage = UpdateFlowStage.readyToInstall;
       _errorMessage = null;
+      onDebugEvent?.call('updater:downloaded', <String, Object?>{
+        'asset': asset.name,
+        'proxy': _currentProxy,
+      });
 
       if (_isAndroid()) {
         bool canInstall = true;
@@ -397,6 +402,10 @@ class UpdateFlowController extends ChangeNotifier {
       _cancelToken = null;
       _stage = UpdateFlowStage.error;
       _errorMessage = '下载失败: $err';
+      onDebugEvent?.call('updater:download-failed', <String, Object?>{
+        'proxy': _currentProxy,
+        'error': '$err',
+      });
       if (!isDialogOpen) {
         _backgroundErrorEvent++;
       }

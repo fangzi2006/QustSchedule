@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:zf_academic/zf_academic.dart';
 
 import 'app_model.dart';
+import 'diagnostics/diagnostic_models.dart';
 import 'reschedule.dart';
 import 'timetable.dart';
 import 'widget_gateway.dart';
@@ -112,6 +113,8 @@ class DesktopWidgetService {
   WidgetSnapshot? _lastSnapshot;
 
   WidgetSnapshot? get lastSnapshot => _lastSnapshot;
+  String? get lastFingerprint => _lastFingerprint;
+  int get lastPayloadBytes => _lastPayloadJson?.length ?? 0;
 
   void _onChanged() {
     if (_disposed) return;
@@ -181,6 +184,20 @@ class DesktopWidgetService {
       _lastFingerprint = snapshot.fingerprint;
       _lastPayloadJson = payloadJson;
     }
+    model.diagnostics.record(
+      DiagnosticCategory.widget,
+      ok ? 'widget:synced' : 'widget:sync-failed',
+      level: ok ? DiagLevel.info : DiagLevel.warning,
+      data: <String, Object?>{
+        'signedIn': snapshot.signedIn,
+        'days': snapshot.days.length,
+        'exams': snapshot.upcomingExams.length,
+        'weeks': snapshot.weeks.length,
+        'bytes': payloadJson.length,
+        'fingerprint': snapshot.fingerprint,
+        'force': force,
+      },
+    );
     return ok;
   }
 

@@ -313,6 +313,7 @@ class AcademicHttpClient {
       }
 
       RawHttpResponse raw;
+      final stopwatch = Stopwatch()..start();
       try {
         raw = await _transport(RawHttpRequest(
           method: currentMethod,
@@ -321,26 +322,62 @@ class AcademicHttpClient {
           body: currentMethod == 'POST' ? body : null,
         )).timeout(Duration(milliseconds: _timeoutMs));
       } on TimeoutException catch (error) {
+        stopwatch.stop();
         _assertActive();
+        _emitLog(
+          method: currentMethod,
+          url: url,
+          status: 0,
+          purpose: options.purpose,
+          durationMs: stopwatch.elapsedMilliseconds,
+          issue: '请求超时（>${_timeoutMs}ms）',
+          errorCode: ErrorCode.timeout.wire,
+          errorMessage: error.message ?? 'TimeoutException',
+        );
         throw AcademicError(ErrorCode.timeout, '请求超时，请稍后重试', cause: error);
       } on AcademicError {
         rethrow;
       } catch (error) {
+        stopwatch.stop();
         _assertActive();
         if (!write && retries++ < 1) {
           await delay(250);
           _assertActive();
           continue;
         }
+        final code =
+            write ? ErrorCode.resultUnknown : ErrorCode.networkRetryable;
+        _emitLog(
+          method: currentMethod,
+          url: url,
+          status: 0,
+          purpose: options.purpose,
+          durationMs: stopwatch.elapsedMilliseconds,
+          issue: write ? '写请求网络中断' : '网络请求失败',
+          errorCode: code.wire,
+          errorMessage: '$error',
+        );
         throw AcademicError(
-          write ? ErrorCode.resultUnknown : ErrorCode.networkRetryable,
+          code,
           write ? '请求中断，结果尚未确认，请先刷新已选课程' : '无法连接教务系统，请检查网络或稍后重试',
           cause: error,
         );
       }
+      stopwatch.stop();
       _assertActive();
 
       if (raw.bytes.length > _maxBodyBytes) {
+        _emitLog(
+          method: currentMethod,
+          url: raw.url,
+          status: raw.status,
+          purpose: options.purpose,
+          durationMs: stopwatch.elapsedMilliseconds,
+          contentType: _shortContentType(raw),
+          responseBytes: raw.bytes.length,
+          issue: '响应体过大（${raw.bytes.length} B）',
+          errorCode: ErrorCode.pageChanged.wire,
+        );
         throw AcademicError(ErrorCode.pageChanged, '教务响应过大，已中止');
       }
 
@@ -350,17 +387,43 @@ class AcademicHttpClient {
         _cookies.setCookies(Uri.parse(raw.url), setCookie);
       }
 
-      _onRequest?.call(RequestLog(
+      final issue = _issueFor(raw);
+      final location = (raw.status >= 300 && raw.status <= 399)
+          ? _firstHeader(raw.headers, 'location')
+          : null;
+      final resolvedLocation = (location != null && location.isNotEmpty)
+          ? resolveUrl(raw.url, location)
+          : null;
+      final String? hopErrorCode;
+      if (raw.status == 403) {
+        hopErrorCode = ErrorCode.accessForbidden.wire;
+      } else if (raw.status == 401) {
+        hopErrorCode = ErrorCode.sessionExpired.wire;
+      } else if (raw.status == 429 || (raw.status >= 500 && !write)) {
+        hopErrorCode = ErrorCode.serverError.wire;
+      } else if (raw.status >= 500 && write) {
+        hopErrorCode = ErrorCode.resultUnknown.wire;
+      } else {
+        hopErrorCode = null;
+      }
+
+      _emitLog(
         method: currentMethod,
         url: raw.url,
         status: raw.status,
-        purpose: options.purpose == RequestPurpose.auth
-            ? RequestPurpose.auth
-            : RequestPurpose.query,
-        // 状态码看不出"200 的错误页"，这里一并判掉：调试页据此显示
-        // "HTTP 200 · 返回错误页"，而不是给个绿勾。
-        issue: _issueFor(raw),
-      ));
+        purpose: options.purpose,
+        durationMs: stopwatch.elapsedMilliseconds,
+        redirectTo: resolvedLocation,
+        contentType: _shortContentType(raw),
+        responseBytes: raw.bytes.length,
+        bodyPreview: _previewForLog(
+          raw,
+          method: currentMethod,
+          purpose: options.purpose,
+        ),
+        issue: issue,
+        errorCode: hopErrorCode,
+      );
 
       if (raw.status >= 300 && raw.status <= 399) {
         if (!options.followRedirects) return _finish(raw);
@@ -461,6 +524,88 @@ class AcademicHttpClient {
 
       return _finish(raw);
     }
+  }
+
+  void _emitLog({
+    required String method,
+    required String url,
+    required int status,
+    required RequestPurpose purpose,
+    int? durationMs,
+    String? redirectTo,
+    String? contentType,
+    int? responseBytes,
+    String? bodyPreview,
+    String? issue,
+    String? errorCode,
+    String? errorMessage,
+  }) {
+    _onRequest?.call(RequestLog(
+      method: method,
+      url: url,
+      status: status,
+      purpose: purpose == RequestPurpose.auth
+          ? RequestPurpose.auth
+          : RequestPurpose.query,
+      issue: issue,
+      timestampMs: DateTime.now().millisecondsSinceEpoch,
+      durationMs: durationMs,
+      redirectTo: redirectTo,
+      contentType: contentType,
+      responseBytes: responseBytes,
+      bodyPreview: bodyPreview,
+      errorCode: errorCode,
+      errorMessage: errorMessage,
+    ));
+  }
+
+  String? _shortContentType(RawHttpResponse raw) {
+    final ct = _firstHeader(raw.headers, 'content-type');
+    if (ct == null) return null;
+    final semi = ct.indexOf(';');
+    final clean = (semi >= 0 ? ct.substring(0, semi) : ct).trim().toLowerCase();
+    return clean.isEmpty ? null : clean;
+  }
+
+  String? _previewForLog(
+    RawHttpResponse raw, {
+    required String method,
+    required RequestPurpose purpose,
+  }) {
+    if (raw.bytes.isEmpty) return null;
+    final ct = _shortContentType(raw) ?? '';
+    if (ct.startsWith('image/') || ct == 'application/octet-stream') {
+      return null;
+    }
+    final text = _decodeWith(_charsetLabelOf(raw), _head(raw.bytes, 2048));
+    if (purpose == RequestPurpose.auth && method == 'POST') {
+      final titleMatch =
+          RegExp(r'<title[^>]*>([\s\S]*?)</title>', caseSensitive: false)
+              .firstMatch(text);
+      final title = titleMatch?.group(1)?.trim() ?? '';
+      final stripped = text
+          .replaceAll(RegExp(r'<[^>]+>'), ' ')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      final compact = title.isNotEmpty ? '[$title] $stripped' : stripped;
+      final scrubbed = _scrubPreview(compact);
+      return scrubbed.length > 240 ? scrubbed.substring(0, 240) : scrubbed;
+    }
+    final scrubbed = _scrubPreview(text.replaceAll(RegExp(r'\s+'), ' ').trim());
+    if (scrubbed.isEmpty) return null;
+    return scrubbed.length > 500 ? '${scrubbed.substring(0, 500)}…' : scrubbed;
+  }
+
+  static String _scrubPreview(String input) {
+    return input
+        .replaceAll(
+          RegExp(
+            r'(csrftoken|jsessionid|route|ticket|password|mm)\s*[:=]\s*["\x27]?[^"\x27\s;&,}]+',
+            caseSensitive: false,
+          ),
+          r'$1=[REDACTED]',
+        )
+        .trim();
   }
 
   /// 这条响应看起来哪里不对（null = 正常）。用于调试页的"请求记录"。
@@ -687,15 +832,16 @@ class AcademicHttpClient {
       );
 
       if (diag.isServerError) {
-        _onRequest?.call(RequestLog(
+        _emitLog(
           method: 'GET',
           url: probeRaw.url,
           status: probeRaw.status,
-          purpose: purpose == RequestPurpose.auth
-              ? RequestPurpose.auth
-              : RequestPurpose.query,
+          purpose: purpose,
+          contentType: _shortContentType(probeRaw),
+          responseBytes: probeRaw.bytes.length,
           issue: _issueFor(probeRaw),
-        ));
+          errorCode: ErrorCode.serverError.wire,
+        );
         throw AcademicError(
           ErrorCode.serverError,
           '教务系统服务端异常（HTTP ${probeRaw.status}），请稍后重试',
@@ -705,15 +851,16 @@ class AcademicHttpClient {
       }
 
       if (diag.isAccessForbidden || probeRaw.status == 403) {
-        _onRequest?.call(RequestLog(
+        _emitLog(
           method: 'GET',
           url: probeRaw.url,
           status: probeRaw.status,
-          purpose: purpose == RequestPurpose.auth
-              ? RequestPurpose.auth
-              : RequestPurpose.query,
+          purpose: purpose,
+          contentType: _shortContentType(probeRaw),
+          responseBytes: probeRaw.bytes.length,
           issue: '访问被拦截（403）',
-        ));
+          errorCode: ErrorCode.accessForbidden.wire,
+        );
         throw AcademicError(
           ErrorCode.accessForbidden,
           '访问被拒绝（403）：访问策略禁止外网访问，请连接校园网后重试',

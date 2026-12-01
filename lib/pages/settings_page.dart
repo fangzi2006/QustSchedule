@@ -257,7 +257,11 @@ class SettingsPage extends StatelessWidget {
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
-                          builder: (_) => AboutPage(model: model),
+                          builder: (_) => AboutPage(
+                            model: model,
+                            reminders: reminders,
+                            desktopWidgets: desktopWidgets,
+                          ),
                         ),
                       ),
                     ),

@@ -294,7 +294,13 @@ class _HomeShellState extends State<HomeShell> {
 
   void _openDebug() {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => DebugPage(model: widget.model)),
+      MaterialPageRoute<void>(
+        builder: (_) => DebugPage(
+          model: widget.model,
+          reminders: widget.reminders,
+          desktopWidgets: widget.desktopWidgets,
+        ),
+      ),
     );
   }
 }

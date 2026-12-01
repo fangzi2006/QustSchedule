@@ -280,7 +280,7 @@ class _Bubble extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: <Widget>[
-                  if (canRetry && onOpenDebug != null)
+                  if (onOpenDebug != null)
                     _TinyAction(label: '调试', onTap: onOpenDebug!),
                   _TinyAction(label: '关闭', onTap: onDismiss),
                   if (canRetry) ...<Widget>[

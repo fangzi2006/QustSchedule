@@ -56,6 +56,7 @@ class ScheduleController extends ChangeNotifier {
 
   DateTime _lastSeenDay = dayOnly(DateTime.now());
   DateTime? _lastFetchedAt;
+  DateTime? get lastFetchedAt => _lastFetchedAt;
 
   Schedule? _schedule;
   Schedule? get schedule => _schedule;
@@ -269,6 +270,8 @@ class ScheduleController extends ChangeNotifier {
     return max;
   }
 
+  int get dataMaxPeriod => _dataMaxPeriod;
+
   int get gridSectionCount {
     final dataMax = _dataMaxPeriod;
     return dataMax > _prefs.sectionCount ? dataMax : _prefs.sectionCount;
@@ -433,6 +436,13 @@ class ScheduleController extends ChangeNotifier {
     if (last == null) return true;
     return (now ?? DateTime.now()).difference(last) >=
         Duration(minutes: intervalMinutes);
+  }
+
+  /// 清除本地课表缓存并重置同步时间戳（调试专用）。
+  Future<void> clearCacheForDebug() async {
+    _lastFetchedAt = null;
+    await _scheduleCache.clear();
+    notifyListeners();
   }
 
   void seedLifecycleForTest({DateTime? lastSeenDay, DateTime? lastFetchedAt}) {

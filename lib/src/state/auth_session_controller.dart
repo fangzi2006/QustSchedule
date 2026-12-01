@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:zf_academic/zf_academic.dart';
 
 import '../credentials_repository.dart';
+import '../diagnostics/diagnostic_models.dart';
 import '../schedule_service.dart';
 import '../school.dart';
 import '../session_repository.dart';
@@ -288,6 +289,40 @@ class AuthSessionController {
   List<RequestLog> get requestLog => service.requestLog;
   String? get rawScheduleBody => service.lastScheduleRawBody;
   List<Map<String, dynamic>> get rawScheduleRows => service.lastScheduleRows;
+  List<Map<String, dynamic>> get rawScheduleRemarkRows =>
+      service.lastScheduleRemarkRows;
+  String? get rawTermsBody => service.lastTermsRawBody;
+  String? get rawExamsBody => service.lastExamsRawBody;
+  List<Map<String, dynamic>> get rawExamsRows => service.lastExamsRows;
+  String? get rawGradesBody => service.lastGradesRawBody;
+  List<Map<String, dynamic>> get rawGradesRows => service.lastGradesRows;
+
+  bool get breakerOpen => service.breakerOpen;
+  List<DateTime> get autoLoginFailures => service.autoLoginFailuresForDebug;
+  int get sessionVersion => service.sessionVersionForDebug;
+  int get reloginEpoch => service.reloginEpochForDebug;
+
+  List<CookieMeta> get cookieMeta => service.cookieRecordsForDebug
+      .map(
+        (c) => CookieMeta(
+          name: c.name,
+          domain: c.domain,
+          path: c.path,
+          hostOnly: c.hostOnly,
+          secure: c.secure,
+          httpOnly: c.httpOnly,
+          expiresAt: c.expiresAt,
+        ),
+      )
+      .toList(growable: false);
+
+  Future<ZfProbeReport> probeSchool() => service.probeSchool();
+
+  Future<SessionState> checkSessionForDebug() => service.checkSessionForDebug();
+
+  Future<void> clearCookiesForDebug() => service.clearSessionCookiesForDebug();
+
+  void resetBreakerForDebug() => service.resetBreaker();
 
   List<String> get cookieNames {
     final header = service.cookieHeaderForDebug;

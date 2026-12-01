@@ -63,6 +63,13 @@
 | [`lib/src/updater/app_installer.dart`](../../lib/src/updater/app_installer.dart) | `AppInstaller` | Android APK 安装（`com.fangzi.qustschedule/updater`）；Windows 安装版升级与便携版 `.update_staging` + VBS + `robocopy /mir` |
 | [`lib/src/updater/version_comparator.dart`](../../lib/src/updater/version_comparator.dart) | `compareSemanticVersions()`, `isVersionNewer()` | 语义化版本与预发布比较 |
 
+### 1.4.1 诊断与存储体检 (`lib/src/diagnostics/`，3 文件)
+| 文件 | 核心导出 | 职责 |
+|---|---|---|
+| [`lib/src/diagnostics/diagnostic_models.dart`](../../lib/src/diagnostics/diagnostic_models.dart) | `DiagnosticEvent`, `DiagLevel`, `DiagnosticCategory`, `HealthCheckItem`, `CookieMeta`, `StorageInspectionReport`, `DiagnosticExportOptions`, `redactSensitiveText()`, `redactSensitiveMap()` | 纯 Dart 诊断数据模型与隐私脱敏纯函数 |
+| [`lib/src/diagnostics/diagnostic_controller.dart`](../../lib/src/diagnostics/diagnostic_controller.dart) | `DiagnosticController` | 内存 250 条环形缓冲、跨会话 `debug-events.json` 持久化、存储体检与诊断包导出 |
+| [`lib/src/diagnostics/diagnostic_report.dart`](../../lib/src/diagnostics/diagnostic_report.dart) | `evaluateHealthChecks()`, `buildDiagnosticJsonPayload()`, `buildDiagnosticMarkdownSummary()`, `encodePrettyJson()` | 自动健康体检规则与脱敏 Markdown/JSON 报告生成 |
+
 ### 1.5 页面层 (`lib/pages/`，18 页)
 | 文件 | 核心组件 / 导出 | 职责 |
 |---|---|---|
@@ -79,7 +86,7 @@
 | [`lib/pages/captcha_page.dart`](../../lib/pages/captcha_page.dart) | `CaptchaPage` | 验证码输入（固定浅色画布） |
 | [`lib/pages/reminder_page.dart`](../../lib/pages/reminder_page.dart) | `ReminderPage` | Android 课程提醒配置、测试与诊断 |
 | [`lib/pages/widget_settings_page.dart`](../../lib/pages/widget_settings_page.dart) | `WidgetSettingsPage`, `computeWidgetSettingsSnapshots()` | Android 小组件配置、同构预览、60s 回前台冷却与一键固定 |
-| [`lib/pages/debug_page.dart`](../../lib/pages/debug_page.dart) | `DebugPage` | 脱敏调试信息（仅 Cookie 键名/状态/原始行，单层 `SelectionArea`） |
+| [`lib/pages/debug_page.dart`](../../lib/pages/debug_page.dart) | `DebugPage` | 4 页签调试中心外壳与导出抽屉（分 `part`：`lib/pages/debug/debug_overview_tab.dart`, `lib/pages/debug/debug_network_tab.dart`, `lib/pages/debug/debug_data_tab.dart`, `lib/pages/debug/debug_system_tab.dart`） |
 | [`lib/pages/about_page.dart`](../../lib/pages/about_page.dart) | `AboutPage`, `LicenseTextPage` | 关于页与 GPL-3.0 协议全文 |
 | [`lib/pages/changelog_page.dart`](../../lib/pages/changelog_page.dart) | `ChangelogPage` | 更新日志（后台 Isolate 解析 `CHANGELOG.md`） |
 | [`lib/pages/update_dialog.dart`](../../lib/pages/update_dialog.dart) | `UpdateDialog`, `showUpdateDialog()`, `showDownloadProgressDialog()` | 单弹窗更新全流程 |
@@ -156,6 +163,6 @@
 ## 五、测试与工程校验 (`test/`, `packages/zf_academic/test/`, `tool/`)
 | 目录 | 文件清单 | 详情 |
 |---|---|---|
-| 主工程 `test/` (30 + 5 替身/辅助) | `test/academic_cache_test.dart`, `test/academic_page_test.dart`, `test/academic_service_test.dart`, `test/app_model_test.dart`, `test/app_version_test.dart`, `test/architecture_guard_test.dart`, `test/auth_and_shell_widget_test.dart`, `test/boost_idle_optimization_test.dart`, `test/credentials_repository_test.dart`, `test/dock_transition_test.dart`, `test/formatted_text_span_test.dart`, `test/page_transition_test.dart`, `test/rebuild_scope_test.dart`, `test/reminder_planner_test.dart`, `test/reminder_service_test.dart`, `test/safe_json_file_test.dart`, `test/schedule_grid_widget_test.dart`, `test/schedule_menu_and_appearance_widget_test.dart`, `test/schedule_service_test.dart`, `test/settings_and_features_widget_test.dart`, `test/stable_hash_test.dart`, `test/term_calendar_test.dart`, `test/term_selector_helper_test.dart`, `test/timetable_test.dart`, `test/ui_components_widget_test.dart`, `test/updater_test.dart`, `test/widget_planner_test.dart`, `test/widget_service_test.dart`, `test/widget_settings_page_test.dart`, `test/widget_style_test.dart`, `test/support/fake_backend.dart`, `test/support/fake_reminder_gateway.dart`, `test/support/fake_updater_gateway.dart`, `test/support/fake_widget_gateway.dart`, `test/support/widget_test_helpers.dart` | [`UI_AND_TESTING.md`](UI_AND_TESTING.md) §6 |
+| 主工程 `test/` (31 + 5 替身/辅助) | `test/academic_cache_test.dart`, `test/academic_page_test.dart`, `test/academic_service_test.dart`, `test/app_model_test.dart`, `test/app_version_test.dart`, `test/architecture_guard_test.dart`, `test/auth_and_shell_widget_test.dart`, `test/boost_idle_optimization_test.dart`, `test/credentials_repository_test.dart`, `test/diagnostics_test.dart`, `test/dock_transition_test.dart`, `test/formatted_text_span_test.dart`, `test/page_transition_test.dart`, `test/rebuild_scope_test.dart`, `test/reminder_planner_test.dart`, `test/reminder_service_test.dart`, `test/safe_json_file_test.dart`, `test/schedule_grid_widget_test.dart`, `test/schedule_menu_and_appearance_widget_test.dart`, `test/schedule_service_test.dart`, `test/settings_and_features_widget_test.dart`, `test/stable_hash_test.dart`, `test/term_calendar_test.dart`, `test/term_selector_helper_test.dart`, `test/timetable_test.dart`, `test/ui_components_widget_test.dart`, `test/updater_test.dart`, `test/widget_planner_test.dart`, `test/widget_service_test.dart`, `test/widget_settings_page_test.dart`, `test/widget_style_test.dart`, `test/support/fake_backend.dart`, `test/support/fake_reminder_gateway.dart`, `test/support/fake_updater_gateway.dart`, `test/support/fake_widget_gateway.dart`, `test/support/widget_test_helpers.dart` | [`UI_AND_TESTING.md`](UI_AND_TESTING.md) §6 |
 | 协议包 `packages/zf_academic/test/` (9 + 1 替身) | `packages/zf_academic/test/cookie_isolate_test.dart`, `packages/zf_academic/test/cookies_test.dart`, `packages/zf_academic/test/credential_store_test.dart`, `packages/zf_academic/test/crypto_test.dart`, `packages/zf_academic/test/exams_test.dart`, `packages/zf_academic/test/grades_test.dart`, `packages/zf_academic/test/html_test.dart`, `packages/zf_academic/test/http_client_test.dart`, `packages/zf_academic/test/login_test.dart`, `packages/zf_academic/test/support/synthetic_zf.dart` | [`CORE_AND_STATE.md`](CORE_AND_STATE.md) §8 |
 | 工程脚本与配置 | [`tool/verify.dart`](../../tool/verify.dart), [`.gitattributes`](../../.gitattributes), [`.github/workflows/build-release.yml`](../../.github/workflows/build-release.yml) | 本地与 CI 共用统一验证入口、跨平台换行策略与发布流水线 |
