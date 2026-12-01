@@ -397,6 +397,7 @@ class AppModel extends ChangeNotifier {
 - `_reclassifyUntrustedRedirect`：非白名单拦截跳发最多 2 跳无 Cookie 纯 GET 探测，重分类为 `accessForbidden` (403) 或 `serverError` (5xx)。
 - 读请求 (`write == false`) 网络异常延迟 250ms 重试 1 次；写请求 (`write == true`) 禁重试，遇 3xx/5xx 抛 `resultUnknown`。响应体上限 `_defaultMaxBodyBytes = 5 * 1024 * 1024`（超限 `pageChanged`）。
 - `inspectResponse` 优先级：① HTTP `>=500` -> `serverError`；② 标题/正文含服务端崩溃维护词（`访问出错` 且不含 `403`、`bad gateway`、`whitelabel error page`、`系统维护`、`数据库连接异常`）-> `serverError`（**优先于 403**）；③ 防火墙词（`访问出错-403`、`访问策略禁止`、`仅限校园网`、含 `403`+`禁止访问`/`访问策略`）-> `accessForbidden`；④ 其余 `ok`。
+- 增强型 `RequestLog`：每跳附带 `timestampMs`/`durationMs`/`redirectTo`/`contentType`/`responseBytes`/脱敏 `bodyPreview`/`errorCode`/`errorMessage`；超时与网络失败记录 `status = 0`；`ZhengfangClient` 同步缓存 `lastScheduleRemarkRows` (`sjkList`) 与 `lastExams*`/`lastGrades*`。
 
 ### 8.4 解析器与确定性 ID (`schedule.dart`, `academic_query.dart`, `urls.dart`, `util.dart`)
 

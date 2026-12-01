@@ -206,7 +206,7 @@
 
 ### 4.6 其余公共组件契约
 
-- **`StatusPopup`**（`status_popup.dart`）：三作用域 `HintScope.global`（`HomeShell`/`LoginPage` 顶层不动）、`schedule`/`academic`（随页平移）。`isGlobalPopupActive == true` 时局部气泡返 `null` 退避；`needLogin`/`needCaptcha` 下 `global` 返 `null`。`failed` 时 `canRetry`（`academic` 恒 `true`；`global` 绑 `model.canRetryError`，即 `schedule != null && errorCode != 'WEB_LOGIN_REQUIRED'`）显示「调试」（`onOpenDebug`）与主按钮（`model.needsReloginError` 显 `'重新登录'` 否则 `'重试'`，统一调 `model.retry()`：先重试 `_pendingSchoolSwitchUrl` → `retryAfterSessionLoss()` → `_loadSchedule(forceForeground: true)` 成功保 1.5s `'已更新'`）。`isAcademicUpdateHint` 点击清提示并 `onNavigateToAcademic`（若停在历史学期先切回当前课表学期，再 `FloatingDock.animateToIndex(1)`）。
+- **`StatusPopup`**（`status_popup.dart`）：三作用域 `HintScope.global`（`HomeShell`/`LoginPage` 顶层不动）、`schedule`/`academic`（随页平移）。`isGlobalPopupActive == true` 时局部气泡返 `null` 退避；`needLogin`/`needCaptcha` 下 `global` 返 `null`。`failed` 时只要 `onOpenDebug != null` 即显「调试」（含 `LoginPage` 与 `WEB_LOGIN_REQUIRED`）；`canRetry`（`academic` 恒 `true`；`global` 绑 `model.canRetryError`，即 `schedule != null && errorCode != 'WEB_LOGIN_REQUIRED'`）控制主按钮（`model.needsReloginError` 显 `'重新登录'` 否则 `'重试'`，统一调 `model.retry()`：先重试 `_pendingSchoolSwitchUrl` → `retryAfterSessionLoss()` → `_loadSchedule(forceForeground: true)` 成功保 1.5s `'已更新'`）。`isAcademicUpdateHint` 点击清提示并 `onNavigateToAcademic`（若停在历史学期先切回当前课表学期，再 `FloatingDock.animateToIndex(1)`）。
 - **`AppSnackBar`**（`app_snack_bar.dart`）：弹前 `hideCurrentSnackBar()`；`_AppSnackBarPill`（最大宽 `420dp`）用 `TextPainter(maxLines: 1)` 测宽，单行 `999dp` 胶囊、多行 `20dp` 圆角卡；`aboveDock: true` 底距 `FloatingDock.contentInset(ctx) + 4`，否则 `40 + padding.bottom`。
 - **`TimeWheelPicker`**（`time_wheel_picker.dart`）：`_Wheel` 每项 `Listener` 经 `pointerSignalResolver.register` 抢占鼠标滚轮实现单格滚动（`120ms easeOut`）。7 选择器：`showTimeWheel`（分钟数 `snapToFiveMinutes`）、`showTimeRangeWheel`（`_end <= _start` 禁确定并提示 `'结束时间要晚于开始时间'`）、`showDurationWheel`（5 分步进默认 `5..180`）、`showMonthDayWheel`（`ValueKey<int>(_month)` 换月夹取天数）、`showBigBreakWheel`、`showSectionCountWheel`（校验 `1 <= total <= maxSections(20)`）、`showWeekCalibrationWheel`（`1..maxWeek`，恢复默认返 `0`，取消返 `null`）。
 - **`DesktopWidgetPreview`**（`desktop_widget_preview.dart`）：外包 `TextScaler.noScaling` 免疫系统大字；`_PreviewColors.resolve` 与 Android `WidgetThemeResolver.kt` 同构（`opacity <= 0.01` 透明无框 `_cornerClearance = 0`；`< 0.35` 用 `lowOpacityFactor = ((0.35 - opacity)/0.35).clamp(0,1)` 提纯色对比度，无文字阴影）。标准尺寸：今日 4×2 `336×176` / 2×2 `176×176`（底内边距 `0`）；本周 4×4 `316×316`；下一节 2×2 `176×176` / 4×1 `336×76`。`buildSampleWidgetSnapshot` 固定 `10:40` 第 2 周，含已结束（1-2 节 `08:30-10:05`）、进行中（3-4 节 `10:25-12:00`）、第 1 周周日调入待上（5-6 节 `13:30-15:05`, `rescheduled: true`）、当天下午考（`16:00-17:40`）与 3 天后未来考。
@@ -234,7 +234,7 @@
 | `AppearanceSheet` / `ReschedulePage` / `TimetableListPage` / `SchoolAddressPage` | `prefsNotifier` | 对应偏好项（外观/调课/作息与节数/地址簿与线路） | 气泡、切周、后台刷新、学业 |
 | `AboutPage` / `UpdateProxyPage` | `prefsNotifier` | `selectedUpdateProxy` / `customUpdateProxies` | 课表、周次、学业 |
 | `LoginPage` / `CaptchaPage` | `LoginPage` 横幅 `routeNotifier`、气泡 `hints + routeNotifier`；`CaptchaPage` `routeNotifier` | 登录态/验证码/全局错误提示 | 偏好、切周、学业 |
-| `TimetableEditPage` / `ChangelogPage` / `DebugPage` | `TimetableEditPage` 本地 `_draft`；`ChangelogPage` 本地 `_releases` + `RouteSettledStateMixin`；`DebugPage` 静态读 `model` + `RouteSettledGate` | 仅局部交互 / 路由落稳 | 不订阅 `AppModel` 通道 |
+| `TimetableEditPage` / `ChangelogPage` / `DebugPage` | `TimetableEditPage` 本地 `_draft`；`ChangelogPage` 本地 `_releases` + `RouteSettledStateMixin`；`DebugPage` 本地 `_refreshTick` + `RouteSettledGate`（事件时间线局部听 `model.diagnostics`） | 仅局部交互 / 路由落稳 / 诊断事件追加 | 不订阅根 `AppModel` 通道 |
 | `ReminderPage` | 设置卡：`prefsNotifier + _statusNotifier`；权限/诊断卡：仅 `_statusNotifier` | 提前量拖动仅局部 `_leadDraft`；原生状态仅刷权限/诊断卡 | 三卡互不波及，不整页 rebuild |
 | `WidgetSettingsPage` | 主体：`prefsNotifier`（State 听 `model + academicNotifier` 仅源 key 变才刷新 `_cachedRealSnapshot`）；计数：`_pinnedCounts` | 滑块拖动仅改局部草稿（**0 次 `buildSnapshot()`**），`onChangeEnd` 持久化 | 滑块拖动不重算 14 天快照 |
 
@@ -247,7 +247,7 @@
 - **`ReschedulePage`**：月日整体挪课列表、`showMonthDayWheel` 弹窗、同日拦截。
 - **`TimetableListPage` & `TimetableEditPage`**：三段节数入口 `showSectionCountWheel`；多作息表上限 `maxTimetables = 20`，新建草稿不落盘直传 `initial`；编辑页 `PopScope(canPop: !_dirty)` 拦未保存改动、快捷生成 `buildSections` 预览确认、点对勾 `upsertTimetable`。
 - **`SchoolAddressPage`**：内置 `presetSchoolUrls` 与当前线路隐藏删除；`knownSchools` 快捷 Chip；`MediaQuery.removeViewInsets` 防软键盘挤压；切换地址 `popUntil(isFirst)` + `changeSchool`。
-- **`LoginPage` & `CaptchaPage`**：`LoginPage` 学号经 `model.loginPrefillUsername` 预填最近历史账号、可折叠高级教务地址面板（`changeSchool(address, relogin: false)` + `signIn`）；`CaptchaPage` `_cachedImageBase64` 记忆化防重复 `base64Decode`、固定 `captchaSurface`、输入框派生淡化提示色并锁 `letterSpacing: 0`。
+- **`LoginPage` & `CaptchaPage`**：`LoginPage` 学号经 `model.loginPrefillUsername` 预填最近历史账号、可折叠高级教务地址面板（`changeSchool(address, relogin: false)` + `signIn`），并接受 `main.dart` 注入的 `onOpenDebug` 供报错气泡与高级面板直达调试页；`CaptchaPage` `_cachedImageBase64` 记忆化防重复 `base64Decode`、固定 `captchaSurface`、输入框派生淡化提示色并锁 `letterSpacing: 0`。
 - **`DebugPage`**：四页签调试中心（概览/请求与事件/课表与学业/提醒与小组件）、自动健康体检、线路协议 `probe()` 探测、增强型 `RequestLog` 详情、`_RawRowTile` 展开懒格式化 JSON、顶栏一键导出脱敏 Markdown/JSON 诊断包。`LoginPage` 报错与高级展开区可直达。
 - **`AboutPage` / `ChangelogPage` / `LicenseTextPage`**：`AboutPage` 经 `model.cleanOldUpdateFiles()`/`checkForUpdates()`/`openExternalUrl()` 查更与开链（用 `Theme.of(context).platform` 判平台，禁引 `dart:io`/`url_launcher`/`UpdateService()`）；`ChangelogPage` / `LicenseTextPage` `initState` 并行读 asset + `runInBackground`（`parseChangelogBytes` / `reflowLicenseBytes`），260ms 滑行期（`!isRouteSettled`）仅显 `CardListTransitionPlaceholder` / `DocumentTransitionPlaceholder` 且不 `setState`，`onRouteSettled` 一次性挂载 `SelectionArea` + `ListView`。
 - **`UpdateDialog`**：`barrierDismissible: false`；四阶段：`available`（清洗 CI 表 `_ReleaseNotesView`，Android 先检 `canInstallPackages()` 并在 `resumed` 调 `refreshInstallPermissionAndAutoInstall()`）→ `downloading`（后台下载仅收起、顶栏 `_UpdateStatusButton` 显进度；「取消下载」调 `cancelDownload()`）→ `readyToInstall`（Android「立即安装」/ Windows「立即重启更新」）→ `error`（经 `controller.openExternalUrl(fallbackDownloadUrl)` 浏览器下载 / 重试）。
@@ -270,7 +270,7 @@
 
 > 铁律：① 均在 `qustschedule/` 根目录执行；② 单次进程并发跑全量 `flutter test`（禁循环逐文件启动）；③ 优先向现有测试文件补用例，临时专项放 `test/custom/*_test.dart`。
 
-### 6.2 主工程测试套件（`test/*.dart`，30 文件）
+### 6.2 主工程测试套件（`test/*.dart`，31 文件）
 
 | 测试文件 | 层 | 守护契约 |
 | :--- | :---: | :--- |
@@ -283,6 +283,7 @@
 | `test/auth_and_shell_widget_test.dart` | L3 | 登录页、验证码页容错与样式统一、顶层状态路由、`HomeShell` 外壳懒建、Dock 按住滑动与液态透镜、调试页 |
 | `test/boost_idle_optimization_test.dart` | L2/L3 | `scheduleAfterRouteSettled`（含 `forward->reverse->forward` 恢复）、`SecureCredentialStore.get` 双 Key 并发、`SafeJsonFile` `>16KB` Isolate + `.bak` 自愈、`boot` 单次目录查询与空闲恢复学业、`ScheduleController`/`AcademicController` 记忆化、邻近周切片预热（`CourseBlock.debugBlockPlanSolveCountForTest` 0 新增）、`HomeShell` 懒建、`CaptchaPage` Base64 缓存、`DebugPage` 懒格式化、`ReminderPage`/`WidgetSettingsPage` 入场并行查询与骨架门控 |
 | `test/credentials_repository_test.dart` | L1/L2 | `SecureCredentialStore` `credentialStoreKey` 哈希键名、多账号隔离、`get`/`save`/`remove` 与异常降级 |
+| `test/diagnostics_test.dart` | L1/L2 | 脱敏红线（密码/`mm`/Cookie/`csrftoken`/学号姓名）、`DiagnosticController` 250 条环形截断与跨会话轮转持久化、文件导出、`evaluateHealthChecks`、`ScheduleService.clearSessionCookiesForDebug` 与 `probeSchool` |
 | `test/dock_transition_test.dart` | L3 | 滑行中途抢跑交互、零时长不透明路由静默收敛、离场锁死、按住 Dock 锁内容、`0<->2` 单调不误停、反向零反冲、同向续速无跳变、`AppMenuScope` 随页滑入/划走收起、190ms 长按切页不误弹 |
 | `test/formatted_text_span_test.dart` | L1/L3 | `parseFormattedSegments`（`formatted_text.dart`）与 `buildFormattedTextSpan`（`widgets/formatted_text_span.dart`）`加粗`/`` `代码` `` 容错、`parseChangelogBytes` 真实 Isolate、`ChangelogPage` 渲染、当前版描边、`ListView.separated` 懒建 |
 | `test/page_transition_test.dart` | L3 | `_SlideTransitionsBuilder` 全宽位移 + `-0.24` 视差、`_ContinuousCurveAnimation` 正反减速与折返零跳变、入场抢跑交互、`ChangelogPage`/`LicenseTextPage` 骨架与重试、`RepaintBoundary` 0 重绘、路由切走自动收 `AppMenu` |
@@ -316,7 +317,7 @@
 | `exams_test.dart` | `parseExamTime`、`jsonExams` 别名（`cdxqmc`/`xqmc`, `cdmc`/`jxcdmc`）、空课过滤与去重、`effectiveEndTime`（显式/+2h/当日终）、`fetchExams`(`showCount=500`)、`calendarTerm` 东八区防回退 |
 | `grades_test.dart` | `jsonGrades`/`GradeItem` 往返、`fetchGrades`(`showCount=500`)、`ErrorCode.notEvaluated` 识别（不误伤含“教学质量评价”的正常列表） |
 | `html_test.dart` | 零依赖 HTML 解析器：`closingIndex`/`innerOf` 同名嵌套、自闭合/void、属性引号及 `script`/`style`/注释抗干扰、姓名学号提取 |
-| `http_client_test.dart` | `ZfHttpClient`：Cookie、表单空格 `+`、双 `name=mm`、302 POST→GET、`UNTRUSTED_URL`、统一认证归 `SESSION_EXPIRED`、同主机 http 升 https、`inspectResponse` 区分 200 下 `SERVER_ERROR`/`ACCESS_FORBIDDEN`/`PAGE_CHANGED`、读重试 1 次/写不重试 `RESULT_UNKNOWN`、GBK/latin1、可注入 `paceHosts`、真实 `dart:io`、`close()` 幂等与关闭后拦截 |
+| `http_client_test.dart` | `ZfHttpClient`：Cookie、表单空格 `+`、双 `name=mm`、302 POST→GET、`UNTRUSTED_URL`、统一认证归 `SESSION_EXPIRED`、同主机 http 升 https、`inspectResponse` 区分 200 下 `SERVER_ERROR`/`ACCESS_FORBIDDEN`/`PAGE_CHANGED`、读重试 1 次/写不重试 `RESULT_UNKNOWN`、GBK/latin1、可注入 `paceHosts`、真实 `dart:io`、`close()` 幂等与关闭后拦截、增强 `RequestLog`（耗时/重定向/大小与断网 `status=0`） |
 | `login_test.dart` | `ZhengfangClient`：URL 推导、`probe()`、表单 RSA 登录（`?time=`/双 `mm`/复用公钥/密码错优先）、验证码、Cookie 免登与 `0600`、`checkSession` 三态、`fetchTerms`/`lastTermsRawBody` 刷新/`fetchSchedule`（`kbList`+`sjkList`+`cxXsgrkb`）、`dispose()`/`close()` 取消在途请求、`httpStatus` 透传、`FileCookieStorage` 合并与容错 |
 
 ### 6.4 测试替身与公共辅助（`test/support/*`，5 文件）
