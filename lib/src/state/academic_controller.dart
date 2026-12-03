@@ -168,22 +168,22 @@ class AcademicController extends ChangeNotifier {
         return;
       }
       if (cachedExams != null || cachedGrades != null) {
-        _exams = cachedExams?.items ?? const <ExamItem>[];
-        _grades = cachedGrades?.items ?? const <GradeItem>[];
-        _isNotEvaluated = cachedGrades?.isNotEvaluated ?? false;
-        _loadedAcademicTerm = termId;
-        _academicError = null;
-        _academicNeedsRelogin = false;
+        _applySnapshot(
+          termId: termId,
+          exams: cachedExams?.items ?? const <ExamItem>[],
+          grades: cachedGrades?.items ?? const <GradeItem>[],
+          isNotEvaluated: cachedGrades?.isNotEvaluated ?? false,
+        );
         notifyListeners();
       } else if (_loadedAcademicTerm.isNotEmpty &&
           _loadedAcademicTerm != termId &&
           academicTermId == termId) {
-        _exams = const <ExamItem>[];
-        _grades = const <GradeItem>[];
-        _isNotEvaluated = false;
-        _loadedAcademicTerm = termId;
-        _academicError = null;
-        _academicNeedsRelogin = false;
+        _applySnapshot(
+          termId: termId,
+          exams: const <ExamItem>[],
+          grades: const <GradeItem>[],
+          isNotEvaluated: false,
+        );
         notifyListeners();
       }
     } catch (_) {}
@@ -197,171 +197,12 @@ class AcademicController extends ChangeNotifier {
     String? termId,
     bool forceRefresh = false,
     bool showHint = false,
-  }) async {
-    var target = termId ?? academicTermId;
-    if (_academicLoading &&
-        !forceRefresh &&
-        target.isNotEmpty &&
-        target == _loadingAcademicTerm) {
-      return;
-    }
-
-    final seq = ++_academicLoadSeq;
-    try {
-      if (target.isEmpty) {
-        final existingTerms = _termsReader();
-        if (existingTerms != null && existingTerms.currentId.isNotEmpty) {
-          target = existingTerms.currentId;
-          _academicTermId = target;
-        } else {
-          try {
-            final fetched = await _service.fetchTerms();
-            if (_disposed || seq != _academicLoadSeq) return;
-            _termsSetter(fetched);
-            target = fetched.currentId;
-            _academicTermId = target;
-          } catch (_) {}
-        }
-      }
-      if (_disposed || seq != _academicLoadSeq || target.isEmpty) return;
-
-      final bool termChanged = target != _loadedAcademicTerm;
-
-      // 单次加载仅读取一次本地缓存，避免未命中或未评教时重复读盘。
-      final existingExams = await _examCache.load(target);
-      final existingGrades = await _gradesCache.load(target);
-      if (_disposed || seq != _academicLoadSeq) return;
-
-      if (!forceRefresh && (existingExams != null || existingGrades != null)) {
-        final bool wasLoading = _academicLoading;
-        _exams = existingExams?.items ?? const <ExamItem>[];
-        _grades = existingGrades?.items ?? const <GradeItem>[];
-        _isNotEvaluated = existingGrades?.isNotEvaluated ?? false;
-        _loadedAcademicTerm = target;
-        _academicError = null;
-        _academicNeedsRelogin = false;
-        _academicLoading = false;
-        _loadingAcademicTerm = null;
-        if (wasLoading) _hints.clearAcademicHint();
-        notifyListeners();
-        return;
-      }
-
-      if (termChanged) {
-        // 切换到无缓存的新学期：清空上一学期的残留数据，避免画面串台
-        _exams = const <ExamItem>[];
-        _grades = const <GradeItem>[];
-        _isNotEvaluated = false;
-        _loadedAcademicTerm = target;
-      }
-
-      final bool isDebugCleared = _academicDataClearedForDebug;
-      _academicDataClearedForDebug = false;
-
-      final bool wasLoading = _academicLoading;
-      _loadingAcademicTerm = target;
-      _academicLoading = true;
-      _academicError = null;
-      _academicNeedsRelogin = false;
-      notifyListeners();
-      if (showHint) {
-        _hints.showHint('更新中...', scope: HintScope.academic);
-      } else if (wasLoading) {
-        _hints.clearAcademicHint();
-      }
-      String? changeMsg;
-
-      try {
-        Future<dynamic> safeRun(Future<dynamic> f) async {
-          try {
-            return await f;
-          } catch (e) {
-            return e;
-          }
-        }
-
-        bool canCache() =>
-            !_disposed && seq == _academicLoadSeq && !_isNeedLoginReader();
-
-        final results = await Future.wait<dynamic>(<Future<dynamic>>[
-          safeRun(_academicService.fetchExams(target, shouldCache: canCache)),
-          safeRun(_academicService.fetchGrades(target, shouldCache: canCache)),
-        ]);
-        if (_disposed || seq != _academicLoadSeq) return;
-
-        final examRes = results[0];
-        final gradeRes = results[1];
-
-        if (examRes is List<ExamItem>) {
-          _exams = examRes;
-          _networkSyncedRevision++;
-        } else if (examRes is AcademicError &&
-            examRes.code == ErrorCode.notOpen) {
-          // 考试安排未开放属于正常学期周期状态，保持静默，不提示错误
-        } else if (examRes != null) {
-          if (_isReloginRequiredError(examRes)) {
-            _academicNeedsRelogin = true;
-          }
-          _academicError ??= _describeAcademicError(examRes);
-        }
-
-        if (gradeRes is List<GradeItem>) {
-          _grades = gradeRes;
-          _isNotEvaluated = false;
-          _networkSyncedRevision++;
-        } else if (gradeRes is AcademicError &&
-            gradeRes.code == ErrorCode.notEvaluated) {
-          _isNotEvaluated = true;
-          if (existingGrades != null && existingGrades.items.isNotEmpty) {
-            _grades = existingGrades.items;
-          }
-        } else if (gradeRes != null) {
-          if (_isReloginRequiredError(gradeRes)) {
-            _academicNeedsRelogin = true;
-          }
-          _academicError ??= _describeAcademicError(gradeRes);
-        }
-
-        changeMsg = _diffChangeMessage(
-          existingExams: existingExams?.items,
-          freshExams: examRes is List<ExamItem> ? examRes : null,
-          existingGrades: existingGrades?.items,
-          freshGrades: gradeRes is List<GradeItem> ? gradeRes : null,
-          hasOldExams: existingExams != null,
-          hasOldGrades: existingGrades != null,
-          isDebugCleared: isDebugCleared,
-        );
-      } catch (e) {
-        if (!_disposed && seq == _academicLoadSeq) {
-          if (_isReloginRequiredError(e)) {
-            _academicNeedsRelogin = true;
-          }
-          _academicError ??= _describeAcademicError(e);
-        }
-      } finally {
-        if (!_disposed && seq == _academicLoadSeq) {
-          _academicLoading = false;
-          _loadingAcademicTerm = null;
-          notifyListeners();
-          if (_isNeedLoginReader()) {
-            _hints.clearAcademicHint();
-          } else if (_academicError != null) {
-            // 学业失败统一由页面顶部红底横幅展示，收起进行中气泡避免重复报错。
-            _hints.clearAcademicHint();
-          } else if (changeMsg != null) {
-            _hints.clearAcademicHint();
-            _hints.showAcademicUpdateHint(changeMsg);
-          } else if (showHint) {
-            _hints.showHint(
-              '已更新',
-              clearAfter: const Duration(milliseconds: 1500),
-              scope: HintScope.academic,
-            );
-          }
-        }
-      }
-    } catch (_) {}
-  }
+  }) => _syncTerm(
+    termId: termId,
+    forceRefresh: forceRefresh,
+    showHint: showHint,
+    silentAutoSync: false,
+  );
 
   /// 手动刷新当前学业数据。
   Future<void> refreshAcademicData({bool showHint = true}) => loadAcademicData(
@@ -370,13 +211,11 @@ class AcademicController extends ChangeNotifier {
     showHint: showHint,
   );
 
-  /// 独立静默学业同步线：先读本地缓存兜底并留作对比基准，再并行拉取考试与成绩。
+  /// 独立静默学业同步线：与 [loadAcademicData] 共用同一套拉取、状态与气泡状态机。
   ///
-  /// - 与课表静默线对称：若当前查看的正是目标学期，在学业专属槽 (`HintScope.academic`)
-  ///   展示 `更新中... → 已更新 (1.5s)` 或 `更新失败：... (3s)`，且设置 `academicLoading`
-  ///   防止切入空态学业页时重复发请求打断在途同步；
-  /// - 保持静默重登 (`reportReloginStage: false`)，且不干扰停留在课表页或其他历史学期的 UI；
-  /// - 当原有缓存且内容确有变化时，清学业局部提示并发送跨页全局喜报 (`academicUpdateHint`)。
+  /// - 停在目标学期时置 `academicLoading` 并在 `HintScope.academic` 走 `更新中... → 已更新/更新失败`；
+  /// - 停在历史学期时仅后台更新目标学期缓存与跨页喜报，不干扰历史学期 UI；
+  /// - 保持静默重登 (`reportReloginStage: false`)，有旧缓存且内容变动时发跨页全局喜报。
   Future<void> syncQuietly(String termId) {
     if (termId.isEmpty || _disposed) return Future<void>.value();
     if (_activeQuietSyncTerm == termId && _academicSync != null) {
@@ -385,136 +224,152 @@ class AcademicController extends ChangeNotifier {
     if (_academicLoading && _loadingAcademicTerm == termId) {
       return _academicSync ?? Future<void>.value();
     }
-    late final Future<void> future;
-    future = _runQuietSync(termId);
+    final future = _syncTerm(
+      termId: termId,
+      forceRefresh: true,
+      showHint: true,
+      silentAutoSync: true,
+    );
     _academicSync = future;
     return future;
   }
 
-  Future<void> _runQuietSync(String termId) async {
-    final bool drivesUi = academicTermId == termId;
+  Future<void> _syncTerm({
+    String? termId,
+    required bool forceRefresh,
+    required bool showHint,
+    required bool silentAutoSync,
+  }) async {
+    var target = silentAutoSync ? (termId ?? '') : (termId ?? academicTermId);
+    if (silentAutoSync && target.isEmpty) return;
+    if (!silentAutoSync &&
+        !forceRefresh &&
+        _academicLoading &&
+        target.isNotEmpty &&
+        target == _loadingAcademicTerm) {
+      return;
+    }
+
+    final bool drivesUi = !silentAutoSync || academicTermId == target;
     final int seq = drivesUi ? ++_academicLoadSeq : _academicLoadSeq;
     final int resetEpoch = _resetEpoch;
-    _activeQuietSyncTerm = termId;
+    if (silentAutoSync) _activeQuietSyncTerm = target;
 
     bool isStillValid() =>
         !_disposed &&
         resetEpoch == _resetEpoch &&
-        !_isNeedLoginReader() &&
+        (!silentAutoSync || !_isNeedLoginReader()) &&
         (!drivesUi || seq == _academicLoadSeq);
+
+    bool canCache() => isStillValid() && !_isNeedLoginReader();
 
     bool startedUiLoading = false;
     try {
-      if (drivesUi) {
-        _loadingAcademicTerm = termId;
+      if (!silentAutoSync && target.isEmpty) {
+        final existingTerms = _termsReader();
+        if (existingTerms != null && existingTerms.currentId.isNotEmpty) {
+          target = existingTerms.currentId;
+          _academicTermId = target;
+        } else {
+          try {
+            final fetched = await _service.fetchTerms();
+            if (!isStillValid()) return;
+            _termsSetter(fetched);
+            target = fetched.currentId;
+            _academicTermId = target;
+          } catch (_) {}
+        }
+      }
+      if (!isStillValid() || target.isEmpty) return;
+
+      if (silentAutoSync && drivesUi) {
+        _loadingAcademicTerm = target;
         _academicLoading = true;
         startedUiLoading = true;
         notifyListeners();
         _hints.showHint('更新中...', scope: HintScope.academic);
       }
 
-      final existingExamsFuture = _examCache.load(termId);
-      final existingGradesFuture = _gradesCache.load(termId);
+      // 单次加载仅读取一次本地缓存，兼作兜底展示与变更对比基准。
+      final existingExamsFuture = _examCache.load(target);
+      final existingGradesFuture = _gradesCache.load(target);
       final existingExams = await existingExamsFuture;
       final existingGrades = await existingGradesFuture;
       if (!isStillValid()) return;
 
-      // 冷启动先以旧缓存兜底展示（避免空闲缓存恢复与网络静默同步赛跑）。
-      final bool restoredFromCache =
-          _loadedAcademicTerm != termId &&
-          academicTermId == termId &&
-          (existingExams != null || existingGrades != null);
-      if (restoredFromCache) {
-        _exams = existingExams?.items ?? const <ExamItem>[];
-        _grades = existingGrades?.items ?? const <GradeItem>[];
-        _isNotEvaluated = existingGrades?.isNotEvaluated ?? false;
-        _loadedAcademicTerm = termId;
+      if (!forceRefresh && (existingExams != null || existingGrades != null)) {
+        final bool wasLoading = _academicLoading;
+        _applySnapshot(
+          termId: target,
+          exams: existingExams?.items ?? const <ExamItem>[],
+          grades: existingGrades?.items ?? const <GradeItem>[],
+          isNotEvaluated: existingGrades?.isNotEvaluated ?? false,
+        );
+        _academicLoading = false;
+        _loadingAcademicTerm = null;
+        if (wasLoading) _hints.clearAcademicHint();
+        notifyListeners();
+        return;
+      }
+
+      if (silentAutoSync) {
+        if (_loadedAcademicTerm != target &&
+            academicTermId == target &&
+            (existingExams != null || existingGrades != null)) {
+          _applySnapshot(
+            termId: target,
+            exams: existingExams?.items ?? const <ExamItem>[],
+            grades: existingGrades?.items ?? const <GradeItem>[],
+            isNotEvaluated: existingGrades?.isNotEvaluated ?? false,
+          );
+          notifyListeners();
+        }
+      } else {
+        if (target != _loadedAcademicTerm) {
+          _applySnapshot(
+            termId: target,
+            exams: const <ExamItem>[],
+            grades: const <GradeItem>[],
+            isNotEvaluated: false,
+          );
+        }
+        final bool wasLoading = _academicLoading;
+        _loadingAcademicTerm = target;
+        _academicLoading = true;
+        startedUiLoading = true;
         _academicError = null;
         _academicNeedsRelogin = false;
         notifyListeners();
+        if (showHint) {
+          _hints.showHint('更新中...', scope: HintScope.academic);
+        } else if (wasLoading) {
+          _hints.clearAcademicHint();
+        }
       }
 
       final bool isDebugCleared = _academicDataClearedForDebug;
       _academicDataClearedForDebug = false;
 
-      Future<dynamic> safeRun(Future<dynamic> f) async {
-        try {
-          return await f;
-        } catch (e) {
-          return e;
-        }
-      }
-
-      final results = await Future.wait<dynamic>(<Future<dynamic>>[
-        safeRun(
-          _academicService.fetchExams(
-            termId,
-            shouldCache: isStillValid,
-            reportReloginStage: false,
-          ),
-        ),
-        safeRun(
-          _academicService.fetchGrades(
-            termId,
-            shouldCache: isStillValid,
-            reportReloginStage: false,
-          ),
-        ),
-      ]);
+      final outcome = await _fetchTermBundle(
+        target,
+        existingGrades: existingGrades,
+        shouldCache: canCache,
+        reportReloginStage: !silentAutoSync,
+        silentAutoSync: silentAutoSync,
+      );
       if (!isStillValid()) return;
 
-      final examRes = results[0];
-      final gradeRes = results[1];
-
-      List<ExamItem>? freshExams;
-      List<GradeItem>? freshGrades;
-      String? syncError;
-      bool syncNeedsRelogin = false;
-      bool captchaCanceled = false;
-
-      if (examRes is List<ExamItem>) {
-        freshExams = examRes;
-      } else if (examRes is AcademicError &&
-          examRes.code == ErrorCode.notOpen) {
-        // 考试安排未开放属于正常学期周期状态，保持静默
-      } else if (examRes is AcademicError &&
-          examRes.code == ErrorCode.captchaRequired) {
-        captchaCanceled = true;
-      } else if (examRes != null) {
-        if (_isReloginRequiredError(examRes)) {
-          syncNeedsRelogin = true;
-        }
-        syncError ??= _describeAcademicError(examRes);
-      }
-
-      bool nextIsNotEvaluated = existingGrades?.isNotEvaluated ?? false;
-      final bool isNotEvaluatedNow =
-          gradeRes is AcademicError && gradeRes.code == ErrorCode.notEvaluated;
-      if (gradeRes is List<GradeItem>) {
-        freshGrades = gradeRes;
-        nextIsNotEvaluated = false;
-      } else if (isNotEvaluatedNow) {
-        nextIsNotEvaluated = true;
-        if (existingGrades != null && existingGrades.items.isNotEmpty) {
-          freshGrades = existingGrades.items;
-        }
-      } else if (gradeRes is AcademicError &&
-          gradeRes.code == ErrorCode.captchaRequired) {
-        captchaCanceled = true;
-      } else if (gradeRes != null) {
-        if (_isReloginRequiredError(gradeRes)) {
-          syncNeedsRelogin = true;
-        }
-        syncError ??= _describeAcademicError(gradeRes);
-      }
-
-      final bool viewingNow = academicTermId == termId;
+      final bool viewingNow = !silentAutoSync || academicTermId == target;
       if (viewingNow &&
-          (freshExams != null || freshGrades != null || isNotEvaluatedNow)) {
-        if (freshExams != null) _exams = freshExams;
-        if (freshGrades != null) _grades = freshGrades;
-        _isNotEvaluated = nextIsNotEvaluated;
-        _loadedAcademicTerm = termId;
+          (outcome.exams != null ||
+              outcome.grades != null ||
+              outcome.notEvaluated)) {
+        if (outcome.exams != null) _exams = outcome.exams!;
+        if (outcome.grades != null) _grades = outcome.grades!;
+        if (outcome.grades != null || outcome.notEvaluated) {
+          _isNotEvaluated = outcome.notEvaluated;
+        }
+        _loadedAcademicTerm = target;
         _academicError = null;
         _academicNeedsRelogin = false;
         _networkSyncedRevision++;
@@ -522,16 +377,18 @@ class AcademicController extends ChangeNotifier {
 
       final bool hasAnyDataNow =
           _exams.isNotEmpty || _grades.isNotEmpty || _isNotEvaluated;
-      if (viewingNow && syncError != null && !hasAnyDataNow) {
-        _academicError = syncError;
-        _academicNeedsRelogin = syncNeedsRelogin;
+      if (viewingNow &&
+          outcome.error != null &&
+          (!silentAutoSync || !hasAnyDataNow)) {
+        _academicError = outcome.error;
+        _academicNeedsRelogin = outcome.needsRelogin;
       }
 
       final changeMsg = _diffChangeMessage(
         existingExams: existingExams?.items,
-        freshExams: examRes is List<ExamItem> ? examRes : null,
+        freshExams: outcome.exams,
         existingGrades: existingGrades?.items,
-        freshGrades: gradeRes is List<GradeItem> ? gradeRes : null,
+        freshGrades: outcome.notEvaluated ? null : outcome.grades,
         hasOldExams: existingExams != null,
         hasOldGrades: existingGrades != null,
         isDebugCleared: isDebugCleared,
@@ -542,24 +399,30 @@ class AcademicController extends ChangeNotifier {
         _loadingAcademicTerm = null;
         startedUiLoading = false;
       }
-      if (viewingNow) {
-        notifyListeners();
-      }
+      if (viewingNow) notifyListeners();
 
-      if (changeMsg != null) {
+      if (_isNeedLoginReader()) {
+        if (drivesUi) _hints.clearAcademicHint();
+      } else if (changeMsg != null &&
+          (silentAutoSync || outcome.error == null)) {
         if (drivesUi) _hints.clearAcademicHint();
         _hints.showAcademicUpdateHint(changeMsg);
       } else if (drivesUi) {
-        if (syncError != null) {
-          _hints.showHint(
-            '更新失败：$syncError',
-            error: true,
-            clearAfter: const Duration(seconds: 3),
-            scope: HintScope.academic,
-          );
-        } else if (captchaCanceled) {
+        if (outcome.error != null) {
+          if (silentAutoSync) {
+            _hints.showHint(
+              '更新失败：${outcome.error}',
+              error: true,
+              clearAfter: const Duration(seconds: 3),
+              scope: HintScope.academic,
+            );
+          } else {
+            // 手动加载失败由顶部红底横幅展示，收起进行中气泡避免重复报错。
+            _hints.clearAcademicHint();
+          }
+        } else if (outcome.captchaCanceled) {
           _hints.clearAcademicHint();
-        } else {
+        } else if (showHint) {
           _hints.showHint(
             '已更新',
             clearAfter: const Duration(milliseconds: 1500),
@@ -567,16 +430,13 @@ class AcademicController extends ChangeNotifier {
           );
         }
       }
-    } catch (_) {
-      if (startedUiLoading && isStillValid()) {
-        _academicLoading = false;
-        _loadingAcademicTerm = null;
-        startedUiLoading = false;
-        notifyListeners();
-        _hints.clearAcademicHint();
+    } catch (e) {
+      if (!silentAutoSync && isStillValid()) {
+        if (_isReloginRequiredError(e)) _academicNeedsRelogin = true;
+        _academicError ??= _describeAcademicError(e);
       }
     } finally {
-      if (_activeQuietSyncTerm == termId) {
+      if (silentAutoSync && _activeQuietSyncTerm == target) {
         _activeQuietSyncTerm = null;
       }
       if (startedUiLoading && !_disposed && seq == _academicLoadSeq) {
@@ -586,6 +446,111 @@ class AcademicController extends ChangeNotifier {
         _hints.clearAcademicHint();
       }
     }
+  }
+
+  void _applySnapshot({
+    required String termId,
+    required List<ExamItem> exams,
+    required List<GradeItem> grades,
+    required bool isNotEvaluated,
+  }) {
+    _exams = exams;
+    _grades = grades;
+    _isNotEvaluated = isNotEvaluated;
+    _loadedAcademicTerm = termId;
+    _academicError = null;
+    _academicNeedsRelogin = false;
+  }
+
+  Future<
+    ({
+      List<ExamItem>? exams,
+      List<GradeItem>? grades,
+      bool notEvaluated,
+      String? error,
+      bool needsRelogin,
+      bool captchaCanceled,
+    })
+  >
+  _fetchTermBundle(
+    String termId, {
+    required CachedTermGrades? existingGrades,
+    required bool Function() shouldCache,
+    required bool reportReloginStage,
+    required bool silentAutoSync,
+  }) async {
+    Future<Object?> safeRun(Future<Object?> f) async {
+      try {
+        return await f;
+      } catch (e) {
+        return e;
+      }
+    }
+
+    final results = await Future.wait<Object?>(<Future<Object?>>[
+      safeRun(
+        _academicService.fetchExams(
+          termId,
+          shouldCache: shouldCache,
+          reportReloginStage: reportReloginStage,
+        ),
+      ),
+      safeRun(
+        _academicService.fetchGrades(
+          termId,
+          shouldCache: shouldCache,
+          reportReloginStage: reportReloginStage,
+        ),
+      ),
+    ]);
+
+    final Object? examRes = results[0];
+    final Object? gradeRes = results[1];
+    List<ExamItem>? exams;
+    List<GradeItem>? grades;
+    String? error;
+    bool needsRelogin = false;
+    bool captchaCanceled = false;
+
+    void recordError(Object err) {
+      if (silentAutoSync &&
+          err is AcademicError &&
+          err.code == ErrorCode.captchaRequired) {
+        captchaCanceled = true;
+        return;
+      }
+      if (_isReloginRequiredError(err)) needsRelogin = true;
+      error ??= _describeAcademicError(err);
+    }
+
+    if (examRes is List<ExamItem>) {
+      exams = examRes;
+    } else if (examRes is AcademicError && examRes.code == ErrorCode.notOpen) {
+      // 考试安排未开放属于正常学期周期状态，保持静默
+    } else if (examRes != null) {
+      recordError(examRes);
+    }
+
+    final bool notEvaluated =
+        gradeRes is AcademicError && gradeRes.code == ErrorCode.notEvaluated;
+    if (gradeRes is List<GradeItem>) {
+      grades = gradeRes;
+    } else if (notEvaluated) {
+      if (existingGrades != null && existingGrades.items.isNotEmpty) {
+        grades = existingGrades.items;
+      }
+    } else if (gradeRes != null) {
+      recordError(gradeRes);
+    }
+
+    return (
+      exams: exams,
+      grades: grades,
+      notEvaluated: notEvaluated,
+      error: error,
+      needsRelogin: needsRelogin,
+      captchaCanceled: captchaCanceled,
+    );
   }
 
   /// 清除当前学期的学业数据与缓存（调试专用）。
