@@ -7,6 +7,8 @@
 /// 采用独立状态订阅，滚动底部留足 [FloatingDock.contentInset] 避开悬浮胶囊。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:zf_academic/zf_academic.dart';
 
@@ -21,12 +23,21 @@ import '../widgets/status_popup.dart';
 import '../widgets/tactile_button.dart';
 
 class AcademicPage extends StatefulWidget {
-  const AcademicPage({super.key, required this.model, this.isActive = true});
+  const AcademicPage({
+    super.key,
+    required this.model,
+    this.isActive = true,
+    @visibleForTesting this.nowProvider,
+  });
 
   final AppModel model;
 
   /// 当前标签页是否处于激活展示态；离屏预挂载时传入 `false`，延迟到真正切入再触发网络加载。
   final bool isActive;
+
+  /// 仅测试注入时钟用；生产环境默认使用 [DateTime.now]。
+  @visibleForTesting
+  final DateTime Function()? nowProvider;
 
   @override
   State<AcademicPage> createState() => _AcademicPageState();
@@ -36,15 +47,19 @@ class _AcademicPageState extends State<AcademicPage> {
   AppModel get model => widget.model;
   bool _loadCheckScheduled = false;
 
-  // 考试排序与状态缓存：避免滚动或局部通知重建时重复排序、重复编译正则。
-  List<ExamItem>? _cachedExamsSource;
-  DateTime? _cachedSortedAt;
-  DateTime? _cachedNextTransitionAt;
-  _ExamPresentation? _cachedPresentation;
+  _ExamPresentation? _presentation;
+  Timer? _transitionTimer;
+  late final AppLifecycleListener _lifecycle;
+
+  DateTime _now() => widget.nowProvider?.call() ?? DateTime.now();
 
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(
+      onShow: _onAppForeground,
+      onResume: _onAppForeground,
+    );
     if (widget.isActive) {
       _scheduleInitialLoadCheck();
     }
@@ -55,7 +70,43 @@ class _AcademicPageState extends State<AcademicPage> {
     super.didUpdateWidget(oldWidget);
     if (!oldWidget.isActive && widget.isActive) {
       _scheduleInitialLoadCheck();
+      _onAppForeground();
     }
+  }
+
+  @override
+  void dispose() {
+    _transitionTimer?.cancel();
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  void _onAppForeground() {
+    final p = _presentation;
+    if (!mounted || p == null) return;
+    final now = _now();
+    if (!p.isFresh(model.exams, now)) {
+      _transitionTimer?.cancel();
+      _transitionTimer = null;
+      setState(() => _presentation = null);
+    } else if (p.nextTransitionAt != null) {
+      // 休眠醒来后重新按当前剩余时长对齐定时器，防止系统挂起导致漂移。
+      _armTimer(now, p.nextTransitionAt);
+    }
+  }
+
+  void _armTimer(DateTime now, DateTime? target) {
+    _transitionTimer?.cancel();
+    _transitionTimer = null;
+    if (target == null) return;
+    final raw = target.difference(now);
+    final delay = raw > Duration.zero
+        ? raw + const Duration(milliseconds: 50)
+        : const Duration(milliseconds: 200);
+    _transitionTimer = Timer(delay, () {
+      _transitionTimer = null;
+      if (mounted) setState(() => _presentation = null);
+    });
   }
 
   void _scheduleInitialLoadCheck() {
@@ -73,63 +124,21 @@ class _AcademicPageState extends State<AcademicPage> {
     });
   }
 
-  _ExamPresentation _getExamPresentation(List<ExamItem> exams) {
-    final now = DateTime.now();
-    final cached = _cachedPresentation;
-    final cachedAt = _cachedSortedAt;
-    if (cached != null &&
-        cachedAt != null &&
-        identical(_cachedExamsSource, exams) &&
-        cachedAt.year == now.year &&
-        cachedAt.month == now.month &&
-        cachedAt.day == now.day &&
-        now.difference(cachedAt).abs() < const Duration(seconds: 30) &&
-        (_cachedNextTransitionAt == null ||
-            now.isBefore(_cachedNextTransitionAt!))) {
-      return cached;
+  _ExamPresentation? _resolvePresentation(List<ExamItem> exams, bool loading) {
+    if (loading || exams.isEmpty) {
+      _presentation = null;
+      _transitionTimer?.cancel();
+      _transitionTimer = null;
+      return null;
     }
-
-    final sortedExams = sortAcademicExams(exams, now: now);
-    ExamItem? nextUpcoming;
-    DateTime? earliestTransition;
-
-    void considerTransition(ExamItem item) {
-      final end = item.effectiveEndTime;
-      if (end != null && !end.isBefore(now)) {
-        if (earliestTransition == null || end.isBefore(earliestTransition!)) {
-          earliestTransition = end;
-        }
-      }
-      final start = item.startTime;
-      if (start != null && start.isAfter(now)) {
-        if (earliestTransition == null || start.isBefore(earliestTransition!)) {
-          earliestTransition = start;
-        }
-      }
+    final now = _now();
+    final current = _presentation;
+    if (current != null && current.isFresh(exams, now)) {
+      return current;
     }
-
-    for (final e in sortedExams) {
-      considerTransition(e);
-      if (nextUpcoming == null && !isExamPast(e, now) && e.startTime != null) {
-        nextUpcoming = e;
-      }
-    }
-
-    final remaining = nextUpcoming != null
-        ? sortedExams.where((e) => e != nextUpcoming).toList(growable: false)
-        : sortedExams;
-    final remainingPast = <bool>[for (final e in remaining) isExamPast(e, now)];
-
-    final next = _ExamPresentation(
-      now: now,
-      nextUpcoming: nextUpcoming,
-      remainingExams: remaining,
-      remainingPastFlags: remainingPast,
-    );
-    _cachedExamsSource = exams;
-    _cachedSortedAt = now;
-    _cachedNextTransitionAt = earliestTransition;
-    _cachedPresentation = next;
+    final next = _ExamPresentation.from(exams, now);
+    _presentation = next;
+    _armTimer(now, next.nextTransitionAt);
     return next;
   }
 
@@ -149,6 +158,13 @@ class _AcademicPageState extends State<AcademicPage> {
                 model.loadedAcademicTerm == model.termId)
             ? model.termStart
             : null;
+
+        final bool showExamsLoading =
+            model.academicLoading && model.exams.isEmpty;
+        final examPresentation = _resolvePresentation(
+          model.exams,
+          showExamsLoading,
+        );
 
         return Scaffold(
           appBar: TactileAppBar(
@@ -215,14 +231,8 @@ class _AcademicPageState extends State<AcademicPage> {
                           ..._buildExamSectionSlivers(
                             context,
                             exams: model.exams,
-                            loading:
-                                model.academicLoading && model.exams.isEmpty,
-                            presentation:
-                                (model.academicLoading &&
-                                        model.exams.isEmpty) ||
-                                    model.exams.isEmpty
-                                ? null
-                                : _getExamPresentation(model.exams),
+                            loading: showExamsLoading,
+                            presentation: examPresentation,
                             currentTermStart: currentTermStart,
                           ),
                           const SliverToBoxAdapter(child: SizedBox(height: 20)),
@@ -451,7 +461,7 @@ class _TermSelectorButton extends StatelessWidget {
 bool isExamPast(ExamItem exam, DateTime now) {
   final end = exam.effectiveEndTime;
   if (end != null) {
-    return end.isBefore(now);
+    return !end.isAfter(now);
   }
   return false;
 }
@@ -494,16 +504,63 @@ String formatExamTimeLabel(ExamItem exam, {DateTime? currentTermStart}) {
 
 class _ExamPresentation {
   const _ExamPresentation({
+    required this.source,
     required this.now,
+    required this.nextTransitionAt,
     required this.nextUpcoming,
     required this.remainingExams,
     required this.remainingPastFlags,
   });
 
+  factory _ExamPresentation.from(List<ExamItem> exams, DateTime now) {
+    final sorted = sortAcademicExams(exams, now: now);
+    ExamItem? nextUpcoming;
+    DateTime? nextTransitionAt;
+
+    void consider(DateTime? moment) {
+      if (moment == null || !moment.isAfter(now)) return;
+      if (nextTransitionAt == null || moment.isBefore(nextTransitionAt!)) {
+        nextTransitionAt = moment;
+      }
+    }
+
+    for (final e in sorted) {
+      consider(e.effectiveEndTime);
+      consider(e.startTime);
+      if (nextUpcoming == null && !isExamPast(e, now) && e.startTime != null) {
+        nextUpcoming = e;
+      }
+    }
+    if (nextUpcoming != null) {
+      // 有未结束且带日期的考试时纳入次日零点，覆盖「还剩 N 天 → 明天考试 → 今天考试」。
+      consider(DateTime(now.year, now.month, now.day + 1));
+    }
+
+    final remaining = nextUpcoming != null
+        ? sorted.where((e) => e != nextUpcoming).toList(growable: false)
+        : sorted;
+    return _ExamPresentation(
+      source: exams,
+      now: now,
+      nextTransitionAt: nextTransitionAt,
+      nextUpcoming: nextUpcoming,
+      remainingExams: remaining,
+      remainingPastFlags: <bool>[for (final e in remaining) isExamPast(e, now)],
+    );
+  }
+
+  final List<ExamItem> source;
   final DateTime now;
+  final DateTime? nextTransitionAt;
   final ExamItem? nextUpcoming;
   final List<ExamItem> remainingExams;
   final List<bool> remainingPastFlags;
+
+  /// 当数据引用未变、时钟未回拨且尚未到达下一次状态跃迁时刻时，展示快照严格有效。
+  bool isFresh(List<ExamItem> exams, DateTime t) =>
+      identical(source, exams) &&
+      !t.isBefore(now) &&
+      (nextTransitionAt == null || t.isBefore(nextTransitionAt!));
 }
 
 /// 考试安排列表排序规则：
@@ -722,7 +779,9 @@ class NextExamHeroCard extends StatelessWidget {
       final nowDate = DateTime(now.year, now.month, now.day);
       final dayDiff = startDate.difference(nowDate).inDays;
 
-      if (hasSpecificTime && now.isAfter(start) && now.isBefore(effectiveEnd)) {
+      if (hasSpecificTime &&
+          !now.isBefore(start) &&
+          now.isBefore(effectiveEnd)) {
         countdownLabel = '正在进行';
         badgeColor = colors.examOngoingBg;
         badgeTextColor = colors.onExamAccentBadge;

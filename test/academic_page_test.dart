@@ -1234,4 +1234,134 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1600));
     expect(model.academicHint, isEmpty);
   });
+
+  group('考试状态边界与实时刷新', () {
+    test(
+      'isExamPast 与 NextExamHeroCard 临界时刻：start 含左端点、effectiveEnd 不含右端点',
+      () {
+        final exam = ExamItem(
+          courseName: '计算机网络',
+          startTime: DateTime(2026, 11, 4, 9, 0),
+          endTime: DateTime(2026, 11, 4, 11, 0),
+          rawTimeStr: '2026-11-04(09:00-11:00)',
+        );
+        // 正好到达结束时刻：立即判为已结束（不再残留为进行中或闪回今天考试）
+        expect(isExamPast(exam, DateTime(2026, 11, 4, 11, 0)), isTrue);
+        // 结束前 1 毫秒：仍未结束
+        expect(
+          isExamPast(exam, DateTime(2026, 11, 4, 10, 59, 59, 999)),
+          isFalse,
+        );
+      },
+    );
+
+    testWidgets('NextExamHeroCard 在正好到达开考时刻时立即显示「正在进行」', (tester) async {
+      final exam = ExamItem(
+        courseName: '操作系统',
+        startTime: DateTime(2026, 11, 4, 9, 0),
+        endTime: DateTime(2026, 11, 4, 11, 0),
+        rawTimeStr: '2026-11-04(09:00-11:00)',
+      );
+      await tester.pumpWidget(
+        _wrap(NextExamHeroCard(exam: exam, now: DateTime(2026, 11, 4, 9, 0))),
+      );
+      expect(find.text('正在进行'), findsOneWidget);
+      expect(find.text('今天考试'), findsNothing);
+    });
+
+    testWidgets('同日内考试结束后从后台切回前台，无需重启即自动变为「已结束」', (tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      DateTime fakeNow = DateTime(2026, 11, 4, 10, 0);
+      final exam = ExamItem(
+        courseName: '数据结构',
+        startTime: DateTime(2026, 11, 4, 9, 0),
+        endTime: DateTime(2026, 11, 4, 11, 0),
+        rawTimeStr: '2026-11-04(09:00-11:00)',
+      );
+      final model = _buildTestModel();
+      addTearDown(model.dispose);
+      model.hydrateForTest(
+        schedule: sampleSchedule('2026-2027-1'),
+        exams: <ExamItem>[exam],
+      );
+
+      await tester.pumpWidget(
+        _wrap(AcademicPage(model: model, nowProvider: () => fakeNow)),
+      );
+      expect(find.byType(NextExamHeroCard), findsOneWidget);
+      expect(find.text('正在进行'), findsOneWidget);
+      expect(find.text('已结束'), findsNothing);
+
+      // 模拟退到后台后考试结束（同日内 11:05），再切回前台
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      fakeNow = DateTime(2026, 11, 4, 11, 5);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+
+      expect(find.byType(NextExamHeroCard), findsNothing);
+      expect(find.text('正在进行'), findsNothing);
+      expect(find.text('已结束'), findsOneWidget);
+      expect(find.text('数据结构'), findsOneWidget);
+    });
+
+    testWidgets('停留在学业页时按精确跃迁时刻自动从「今天考试」→「正在进行」→「已结束」并切换下一场', (tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      DateTime fakeNow = DateTime(2026, 11, 4, 8, 59, 55);
+      final exams = <ExamItem>[
+        ExamItem(
+          courseName: '上午考试',
+          startTime: DateTime(2026, 11, 4, 9, 0),
+          endTime: DateTime(2026, 11, 4, 9, 0, 10),
+          rawTimeStr: '2026-11-04(09:00-09:00)',
+        ),
+        ExamItem(
+          courseName: '下午考试',
+          startTime: DateTime(2026, 11, 4, 14, 0),
+          endTime: DateTime(2026, 11, 4, 16, 0),
+          rawTimeStr: '2026-11-04(14:00-16:00)',
+        ),
+      ];
+      final model = _buildTestModel();
+      addTearDown(model.dispose);
+      model.hydrateForTest(
+        schedule: sampleSchedule('2026-2027-1'),
+        exams: exams,
+      );
+
+      await tester.pumpWidget(
+        _wrap(AcademicPage(model: model, nowProvider: () => fakeNow)),
+      );
+      expect(find.text('今天考试'), findsOneWidget);
+      expect(find.text('正在进行'), findsNothing);
+
+      // 推进 6 秒到 09:00:01：应自动从「今天考试」跃迁为「正在进行」
+      fakeNow = DateTime(2026, 11, 4, 9, 0, 1);
+      await tester.pump(const Duration(seconds: 6));
+      expect(find.text('正在进行'), findsOneWidget);
+      expect(find.text('今天考试'), findsNothing);
+
+      // 再推进 10 秒到 09:00:11：上午考试结束沉底，Hero 自动切换为「下午考试（今天考试）」
+      fakeNow = DateTime(2026, 11, 4, 9, 0, 11);
+      await tester.pump(const Duration(seconds: 10));
+      expect(find.text('正在进行'), findsNothing);
+      expect(find.text('已结束'), findsOneWidget);
+      expect(find.text('今天考试'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(NextExamHeroCard),
+          matching: find.text('下午考试'),
+        ),
+        findsOneWidget,
+      );
+    });
+  });
 }
