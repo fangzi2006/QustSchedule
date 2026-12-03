@@ -116,22 +116,7 @@ jobs:
       - name: "Test: Protocol, Main suite & Architecture guard"
         run: dart run tool/verify.dart --tests-only
 
-      # --- fail-fast：测试失败时取消整个运行，并行中的打包随之中止（PR 无并行打包，跳过） ---
-      - name: Cancel workflow on test failure
-        if: failure() && github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
-
-  # ================= 1b. PR 阶段 Android Manifest、Kotlin 编译与 JVM 单测 =================
-  verify-android:
-    name: "Verify Android (Manifest, Kotlin & Unit Tests)"
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
+      # --- Android 原生门禁（置后于 Dart 测试，确保 Dart 报错时优先秒级 Fail-Fast） ---
       - name: Set up JDK 21
         uses: actions/setup-java@v6
         with:
@@ -146,19 +131,18 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
 
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: 'stable'
-          cache: true
+      # android/gradlew 与 local.properties 被 .gitignore 排除，先由 Flutter 生成配置再跑原生校验与单测。
+      - name: "Test: Android Manifest, Kotlin compile & JVM unit tests"
+        run: |
+          flutter build apk --debug --config-only
+          dart run tool/verify.dart --android
 
-      # android/gradlew 与 local.properties 被 .gitignore 排除，先由 Flutter 生成配置再编译 Kotlin。
-      - name: Generate Android Gradle wrapper & config
-        run: flutter build apk --debug --config-only
-
-      - name: Verify Android Manifest, Kotlin & Unit Tests
-        run: ./android/gradlew -p android :app:processDebugManifest :app:compileDebugKotlin :app:testDebugUnitTest
+      # --- fail-fast：任意测试失败时取消整个运行，并行中的打包随之中止（PR 无并行打包，跳过） ---
+      - name: Cancel workflow on test failure
+        if: failure() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
 
   # ================= 2. 编译 Android APK（与测试、Windows 同时起跑） =================
   build-android:
@@ -218,12 +202,6 @@ jobs:
           else
             echo "未配置 KEYSTORE_BASE64 secret，将使用 debug 签名。"
           fi
-
-      # 先生成 Gradle wrapper 并执行 Kotlin JVM 单元测试，失败即中止打包。
-      - name: Run Android Kotlin unit tests
-        run: |
-          flutter build apk --debug --config-only
-          ./android/gradlew -p android :app:testDebugUnitTest
 
       # flutter build 会自动执行 pub get，不再单独跑一步。
       - name: "Build APK (release, split by ABI: arm64-v8a + armeabi-v7a)"
