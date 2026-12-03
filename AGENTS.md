@@ -83,7 +83,7 @@
 ## 四、CI 与一键验证命令
 
 - **统一验证入口（[`tool/verify.dart`](tool/verify.dart)）**：本地开发与 CI `test` job 共用同一套门禁逻辑，避免命令漂移。
-- **CI（[`.github/workflows/build-release.yml`](.github/workflows/build-release.yml)）**：改 `**.md` 不触发；非 PR 触发 `test` + `build-android` + `build-windows` 并行（`test` 失败即 `fail-fast` 中止打包），`test` 依次执行 `dart run tool/verify.dart --lint-only`、`--tests-only` 与 `--android`（Manifest、Kotlin 编译与 JVM 单测）；`v*` 标签全绿校验版本号一致后发 Release（代理域名经 `env.RELEASE_PROXY` 统一配置）。
+- **CI（[`.github/workflows/build-release.yml`](.github/workflows/build-release.yml)）**：改 `**.md` 不触发；非 PR 触发 `test` + `test-android` + `build-android` + `build-windows` 四路并行（`test` 或 `test-android` 失败均 `fail-fast` 中止打包），`test` 跑 `--lint-only` + `--tests-only`，`test-android` 跑 `--android`（Manifest、Kotlin 编译与 JVM 单测）；`v*` 标签全绿校验版本号一致后发 Release（代理域名经 `env.RELEASE_PROXY` 统一配置）。
 - **代理 502 处理**：`$env:HTTP_PROXY=''; $env:HTTPS_PROXY=''; $env:NO_PROXY='127.0.0.1,localhost'`。
 
 ```powershell
