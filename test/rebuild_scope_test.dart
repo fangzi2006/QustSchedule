@@ -8,7 +8,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qustschedule/main.dart' show pageForStatus;
 import 'package:qustschedule/pages/academic_page.dart';
+import 'package:qustschedule/pages/appearance_sheet.dart';
 import 'package:qustschedule/pages/home_shell.dart';
+import 'package:qustschedule/pages/reschedule_page.dart';
 import 'package:qustschedule/pages/schedule_page.dart';
 import 'package:qustschedule/pages/settings_page.dart';
 import 'package:qustschedule/src/app_model.dart';
@@ -379,5 +381,50 @@ void main() {
     expect(dockTapCapture.types.contains(CourseBlock), isFalse);
     expect(dockTapCapture.rebuiltTexts.contains('校准当前周次'), isFalse);
     expect(dockTapCapture.rebuiltTexts.contains('外观'), isFalse);
+  });
+
+  testWidgets('AppearanceSheet 与 ReschedulePage 仅响应 prefsNotifier，隔离无关模型通知', (
+    tester,
+  ) async {
+    final model = _buildReadyModel();
+    addTearDown(model.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Column(
+              children: <Widget>[
+                ElevatedButton(
+                  onPressed: () => showAppearanceSheet(context, model),
+                  child: const Text('open-sheet'),
+                ),
+                Expanded(child: ReschedulePage(model: model)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // 1. 验证 ReschedulePage 对提示与周次通知零重建，对调课偏好变化正常更新。
+    model.hints.showHint('无关提示', error: true);
+    model.goToWeek(3);
+    await tester.pump();
+    expect(find.text('暂无调课记录'), findsOneWidget);
+
+    await model.addReschedule(fromMonth: 10, fromDay: 1, toMonth: 10, toDay: 8);
+    await tester.pump();
+    expect(find.text('暂无调课记录'), findsNothing);
+    expect(find.textContaining('10 月 1 日'), findsOneWidget);
+
+    // 2. 打开 AppearanceSheet 后验证 Slider 渲染且可关闭清理。
+    await tester.tap(find.text('open-sheet'));
+    await tester.pumpAndSettle();
+    final sliders = find.byType(Slider);
+    expect(sliders, findsNWidgets(2));
+
+    Navigator.of(tester.element(sliders.first)).pop();
+    await tester.pumpAndSettle();
   });
 }

@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -6,11 +8,53 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qustschedule/pages/about_page.dart';
 import 'package:qustschedule/pages/changelog_page.dart';
+import 'package:qustschedule/pages/debug_page.dart';
+import 'package:qustschedule/pages/reminder_page.dart';
+import 'package:qustschedule/pages/widget_settings_page.dart';
+import 'package:qustschedule/src/academic_cache.dart';
+import 'package:qustschedule/src/app_model.dart';
+import 'package:qustschedule/src/preferences_repository.dart';
+import 'package:qustschedule/src/reminder_gateway.dart';
+import 'package:qustschedule/src/reminder_service.dart';
+import 'package:qustschedule/src/route_settled.dart';
+import 'package:qustschedule/src/schedule_service.dart';
+import 'package:qustschedule/src/widget_planner.dart';
+import 'package:qustschedule/src/widget_service.dart';
+import 'package:qustschedule/src/widget_style.dart';
 import 'package:qustschedule/theme/app_theme.dart';
 import 'package:qustschedule/widgets/app_menu.dart'
     show AppMenuItem, AppMenuScope, showAppMenu;
+import 'package:qustschedule/widgets/desktop_widget_preview.dart';
 import 'package:qustschedule/widgets/page_skeleton.dart';
 import 'package:qustschedule/widgets/tactile_button.dart';
+import 'package:zf_academic/zf_academic_io.dart';
+
+import 'support/fake_backend.dart';
+import 'support/fake_reminder_gateway.dart';
+import 'support/fake_widget_gateway.dart';
+
+const String _transitionBaseUrl = 'https://jw.example.edu.cn/jwglxt';
+
+AppModel _buildTransitionTestModel() {
+  final fake = FakeBackend();
+  final repo = FakeSessionRepository();
+  final creds = InMemoryCredentialStore();
+  return AppModel(
+    service: ScheduleService(
+      credentials: creds,
+      cookieStorage: repo,
+      backendFactory: (_) => fake,
+      baseUrl: _transitionBaseUrl,
+    ),
+    repository: repo,
+    credentials: creds,
+    preferences: Preferences.inMemory(),
+    scheduleCache: FakeScheduleCache(),
+    examCache: InMemoryExamCache(),
+    gradesCache: InMemoryGradesCache(),
+    schoolBaseUrl: _transitionBaseUrl,
+  );
+}
 
 void main() {
   group('二级页平滑转场与交互测试', () {
@@ -21,6 +65,7 @@ void main() {
 
     tearDown(() {
       ChangelogPage.resetCache();
+      LicenseTextPage.resetCache();
       rootBundle.evict('CHANGELOG.md');
     });
 
@@ -1057,6 +1102,602 @@ void main() {
         findsAtLeastNWidgets(1),
       );
     });
+
+    testWidgets(
+      'scheduleAfterRouteSettled 等待入场转场完成，中途退场取消、取消返回（reverse -> forward）仍正常触发',
+      (tester) async {
+        late _ExposedControllerRoute<void> controlledRoute;
+        await tester.pumpWidget(
+          buildTestApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: Column(
+                  children: <Widget>[
+                    ElevatedButton(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const _RouteSettledProbePage(),
+                          ),
+                        );
+                      },
+                      child: const Text('push'),
+                    ),
+                    ElevatedButton(
+                      onPressed: () {
+                        controlledRoute = _ExposedControllerRoute<void>(
+                          builder: (_) => const _RouteSettledProbePage(),
+                        );
+                        Navigator.of(context).push(controlledRoute);
+                      },
+                      child: const Text('push-controlled'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+
+        _RouteSettledProbePage.ranCount = 0;
+        await tester.tap(find.text('push'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
+        // 入场动画未结束前绝不抢跑执行。
+        expect(_RouteSettledProbePage.ranCount, 0);
+
+        // 在转场中途直接 pop 退场，已注册任务应立即取消，之后也不会补跑。
+        Navigator.of(tester.element(find.byType(_RouteSettledProbePage))).pop();
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(_RouteSettledProbePage.ranCount, 0);
+
+        // 入场中途触发取消返回（forward -> reverse -> forward -> completed），不应作废任务。
+        await tester.tap(find.text('push-controlled'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(_RouteSettledProbePage.ranCount, 0);
+        controlledRoute.exposedController!.reverse();
+        await tester.pump(const Duration(milliseconds: 30));
+        controlledRoute.exposedController!.forward();
+        await tester.pumpAndSettle();
+        expect(_RouteSettledProbePage.ranCount, 1);
+
+        // 若调用方未显式 cancel 但 isMounted 变为 false，回调阶段应安全忽略并不再触发。
+        var simulatedMounted = true;
+        var orphanRan = false;
+        final orphanHandle = scheduleAfterRouteSettled(
+          context: tester.element(find.byType(_RouteSettledProbePage)),
+          isMounted: () => simulatedMounted,
+          task: () => orphanRan = true,
+        );
+        simulatedMounted = false;
+        await tester.pump();
+        expect(orphanRan, isFalse);
+        expect(orphanHandle.isDone, isTrue);
+      },
+    );
+
+    testWidgets('LicenseTextPage 分段重排预处理、支持 loadParagraphs 缓存复用与懒列表渲染', (
+      tester,
+    ) async {
+      final paragraphs = LicenseTextPage.reflowParagraphs(
+        'Line one\r\ncontinued.\r\n\r\nSecond paragraph\nline two.\n\n  \nThird.\n',
+      );
+      expect(paragraphs, <String>[
+        'Line one continued.',
+        'Second paragraph line two.',
+        'Third.',
+      ]);
+
+      LicenseTextPage.resetCache();
+      final first = await tester.runAsync(
+        () => LicenseTextPage.loadParagraphs(),
+      );
+      final second = await tester.runAsync(
+        () => LicenseTextPage.loadParagraphs(),
+      );
+      expect(first, isNotNull);
+      expect(first, isNotEmpty);
+      expect(identical(first, second), isTrue);
+
+      await tester.pumpWidget(buildTestApp(home: const LicenseTextPage()));
+      // 命中缓存后首帧直接渲染文本，不先展示全屏转圈。
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.textContaining('GNU GENERAL PUBLIC LICENSE'), findsOneWidget);
+      expect(find.byType(ListView), findsOneWidget);
+    });
+
+    test('reflowLicenseBytes 可在真实后台 Isolate 中解码并分段重排协议全文', () async {
+      final rawBytes = Uint8List.fromList(
+        utf8.encode('First line\r\nwrapped.\r\n\r\nSecond\nparagraph.\n'),
+      );
+      final paragraphs = await Isolate.run(() => reflowLicenseBytes(rawBytes));
+      expect(paragraphs, <String>['First line wrapped.', 'Second paragraph.']);
+    });
+
+    testWidgets('ReminderPage 入场动画与原生状态查询并行执行：滑入期不抢跑重绘，落稳瞬间直出结果', (
+      tester,
+    ) async {
+      final model = _buildTransitionTestModel();
+      final gateway = FakeReminderGateway();
+      final service = ReminderService(
+        model: model,
+        gateway: gateway,
+        debounce: const Duration(milliseconds: 1),
+      );
+      addTearDown(() {
+        service.dispose();
+        model.dispose();
+      });
+
+      await tester.pumpWidget(
+        buildTestApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          ReminderPage(model: model, service: service),
+                    ),
+                  );
+                },
+                child: const Text('open-reminder'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(gateway.statusCount, 0);
+      await tester.tap(find.text('open-reminder'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      // 后台线程状态查询立即与 260ms 滑入动画并行启动，但动画期间不提前提交 UI 状态变更。
+      expect(gateway.statusCount, 1);
+      expect(find.text('查询中...'), findsWidgets);
+
+      await tester.pumpAndSettle();
+      // 落稳瞬间直接消费并行查询结果，不发起二次查询，UI 立刻展示真实权限状态。
+      expect(gateway.statusCount, 1);
+      expect(find.text('查询中...'), findsNothing);
+    });
+
+    testWidgets('ReminderPage 慢速初始查询晚于落稳返回时不丢失，且不会覆盖中途用户触发的新状态', (
+      tester,
+    ) async {
+      final model = _buildTransitionTestModel();
+      final firstCompleter = Completer<ReminderRuntimeStatus>();
+      final gateway = _SlowFirstStatusGateway(firstCompleter);
+      final service = ReminderService(
+        model: model,
+        gateway: gateway,
+        debounce: const Duration(milliseconds: 1),
+      );
+
+      await tester.pumpWidget(
+        buildTestApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          ReminderPage(model: model, service: service),
+                    ),
+                  );
+                },
+                child: const Text('open-slow-reminder'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('open-slow-reminder'));
+      await tester.pumpAndSettle();
+      // 初始查询仍未返回，落稳后继续显示查询中。
+      expect(gateway.statusCount, 1);
+      expect(find.text('查询中...'), findsWidgets);
+
+      // 慢查询在落稳后完成，UI 立即更新（scheduled = 7, exactAlarmAllowed = true）。
+      firstCompleter.complete(
+        const ReminderRuntimeStatus(
+          notificationPermission: true,
+          notificationsEnabled: true,
+          exactAlarmAllowed: true,
+          batteryOptimizationIgnored: true,
+          scheduled: 7,
+          style: 'banner',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('查询中...'), findsNothing);
+      expect(find.text('7 条'), findsOneWidget);
+      expect(find.text('精确闹钟'), findsOneWidget);
+
+      // 退回后再测一次：慢初始查询尚未返回时用户主动切换开关，晚到的旧结果不得覆盖新状态。
+      Navigator.of(tester.element(find.byType(ReminderPage))).pop();
+      await tester.pumpAndSettle();
+
+      final staleCompleter = Completer<ReminderRuntimeStatus>();
+      final gateway2 = _SlowFirstStatusGateway(
+        staleCompleter,
+        statusValue: const ReminderRuntimeStatus(
+          notificationPermission: true,
+          notificationsEnabled: true,
+          exactAlarmAllowed: false,
+          batteryOptimizationIgnored: false,
+          scheduled: 2,
+          style: 'banner',
+        ),
+      );
+      final service2 = ReminderService(
+        model: model,
+        gateway: gateway2,
+        debounce: const Duration(milliseconds: 1),
+      );
+      addTearDown(() {
+        service2.dispose();
+        service.dispose();
+        model.dispose();
+      });
+      await tester.pumpWidget(
+        buildTestApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          ReminderPage(model: model, service: service2),
+                    ),
+                  );
+                },
+                child: const Text('open-race-reminder'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('open-race-reminder'));
+      await tester.pumpAndSettle();
+      expect(gateway2.statusCount, 1);
+
+      // 用户点击开关触发新一次刷新（返回 scheduled = 2, exactAlarmAllowed = false）。
+      await tester.tap(find.byType(Switch).first);
+      await tester.pumpAndSettle();
+      expect(gateway2.statusCount, 2);
+      expect(find.text('2 条'), findsOneWidget);
+      expect(find.text('精确闹钟'), findsNothing);
+
+      // 此时初始慢查询携带过期 scheduled = 99 / exactAlarmAllowed = true 晚到，应被 epoch 守卫丢弃。
+      staleCompleter.complete(
+        const ReminderRuntimeStatus(
+          notificationPermission: true,
+          notificationsEnabled: true,
+          exactAlarmAllowed: true,
+          batteryOptimizationIgnored: true,
+          scheduled: 99,
+          style: 'banner',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('2 条'), findsOneWidget);
+      expect(find.text('99 条'), findsNothing);
+      expect(find.text('精确闹钟'), findsNothing);
+    });
+
+    testWidgets(
+      'ChangelogPage、WidgetSettingsPage 与 DebugPage 推入期间保持轻量骨架零重子树干扰，落稳直出完整内容',
+      (tester) async {
+        final model = _buildTransitionTestModel();
+        await model.boot();
+        final widgetGateway = FakeDesktopWidgetGateway(
+          pinnedCounts: const <DesktopWidgetKind, int>{
+            DesktopWidgetKind.today: 2,
+          },
+        );
+        final widgetService = DesktopWidgetService(
+          model: model,
+          gateway: widgetGateway,
+          debounce: const Duration(milliseconds: 1),
+        );
+        addTearDown(() {
+          widgetService.dispose();
+          model.dispose();
+        });
+
+        final releases = <ReleaseLog>[
+          for (var i = 1; i <= 6; i++)
+            ReleaseLog(
+              version: '1.$i.0',
+              date: '2026-0$i-01',
+              description: '版本说明_$i',
+              sections: <LogSection>[
+                LogSection(title: '优化', items: <String>['改进项_$i']),
+              ],
+            ),
+        ];
+
+        await tester.pumpWidget(
+          buildTestApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: Column(
+                  children: <Widget>[
+                    ElevatedButton(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                ChangelogPage(initialReleases: releases),
+                          ),
+                        );
+                      },
+                      child: const Text('open-changelog'),
+                    ),
+                    ElevatedButton(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => WidgetSettingsPage(
+                              model: model,
+                              widgetService: widgetService,
+                            ),
+                          ),
+                        );
+                      },
+                      child: const Text('open-widget-settings'),
+                    ),
+                    ElevatedButton(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => DebugPage(model: model),
+                          ),
+                        );
+                      },
+                      child: const Text('open-debug'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // 1. ChangelogPage：滑入期间仅骨架占位，绝不提前挂载 SelectionArea 或大段文本
+        await tester.tap(find.text('open-changelog'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.byType(CardListTransitionPlaceholder), findsOneWidget);
+        expect(find.byType(SelectionArea), findsNothing);
+        expect(find.text('v1.1.0'), findsNothing);
+
+        await tester.pumpAndSettle();
+        expect(find.byType(SelectionArea), findsOneWidget);
+        expect(find.text('v1.1.0'), findsOneWidget);
+        expect(find.text('v1.3.0'), findsOneWidget);
+
+        Navigator.of(tester.element(find.byType(ChangelogPage))).pop();
+        await tester.pumpAndSettle();
+
+        // 2. WidgetSettingsPage：滑入期间并行查询已添加数量且不构建重预览舞台，落稳瞬间直出
+        expect(widgetGateway.pinnedQueryCount, 0);
+        await tester.tap(find.text('open-widget-settings'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(widgetGateway.pinnedQueryCount, 1);
+        expect(
+          find.byType(PreviewSettingsTransitionPlaceholder),
+          findsOneWidget,
+        );
+        expect(find.byType(DesktopWidgetPreview), findsNothing);
+
+        await tester.pumpAndSettle();
+        expect(widgetGateway.pinnedQueryCount, 1);
+        expect(find.byType(DesktopWidgetPreview), findsOneWidget);
+        expect(find.textContaining('桌面上已有 2 个'), findsOneWidget);
+
+        Navigator.of(tester.element(find.byType(WidgetSettingsPage))).pop();
+        await tester.pumpAndSettle();
+
+        // 3. DebugPage：滑入期间不构建 TabBarView/SelectionArea，落稳后直出
+        await tester.tap(find.text('open-debug'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.byType(CardListTransitionPlaceholder), findsOneWidget);
+        expect(find.byType(TabBarView), findsNothing);
+
+        await tester.pumpAndSettle();
+        expect(find.byType(TabBarView), findsOneWidget);
+        expect(find.byType(SelectionArea), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'RouteSettledStateMixin 处于 offstage 时保持未落稳，解除 offstage 后必定触发一次 onRouteSettled 且 ReminderPage 安全提交',
+      (tester) async {
+        var settledCalls = 0;
+        final model = _buildTransitionTestModel();
+        final completer = Completer<ReminderRuntimeStatus>();
+        final gateway = _SlowFirstStatusGateway(completer);
+        final service = ReminderService(
+          model: model,
+          gateway: gateway,
+          debounce: const Duration(milliseconds: 1),
+        );
+        addTearDown(() {
+          service.dispose();
+          model.dispose();
+        });
+
+        late MaterialPageRoute<void> offstageRoute;
+        await tester.pumpWidget(
+          buildTestApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: ElevatedButton(
+                  onPressed: () {
+                    offstageRoute = MaterialPageRoute<void>(
+                      builder: (_) => _OffstageSettledSpyPage(
+                        onSettled: () => settledCalls++,
+                        child: ReminderPage(model: model, service: service),
+                      ),
+                    );
+                    Navigator.of(context).push(offstageRoute);
+                  },
+                  child: const Text('push-offstage'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('push-offstage'));
+        await tester.pump();
+        // 模拟 Hero 预测量或外部将路由置为 offstage（此时 animationProxy 切换为 kAlwaysCompleteAnimation）
+        offstageRoute.offstage = true;
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(settledCalls, 0);
+
+        // 路由仍处于 offstage 期间异步查询完成，不得提前提交 UI
+        completer.complete(
+          const ReminderRuntimeStatus(
+            notificationPermission: true,
+            notificationsEnabled: true,
+            exactAlarmAllowed: true,
+            batteryOptimizationIgnored: true,
+            scheduled: 5,
+            style: 'banner',
+          ),
+        );
+        await tester.pump();
+        expect(settledCalls, 0);
+
+        // 解除 offstage 后必须稳定触发一次 onRouteSettled 且 ReminderPage 正常提交状态
+        offstageRoute.offstage = false;
+        await tester.pumpAndSettle();
+
+        expect(settledCalls, 1);
+        expect(find.text('5 条'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'WidgetSettingsPage 推入路由走后台并行快照准备（0 次同步 buildSnapshot），DebugPage 滑入末期切换 Tab 落稳一致',
+      (tester) async {
+        final model = _buildTransitionTestModel();
+        await model.boot();
+        final gateway = FakeDesktopWidgetGateway(
+          pinnedCounts: const <DesktopWidgetKind, int>{
+            DesktopWidgetKind.today: 2,
+          },
+        );
+        final widgetService = _SpySnapshotWidgetService(
+          model: model,
+          gateway: gateway,
+        );
+        addTearDown(() {
+          widgetService.dispose();
+          model.dispose();
+        });
+
+        await tester.pumpWidget(
+          buildTestApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: Column(
+                  children: <Widget>[
+                    ElevatedButton(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => WidgetSettingsPage(
+                              model: model,
+                              widgetService: widgetService,
+                            ),
+                          ),
+                        );
+                      },
+                      child: const Text('push-widget-bg'),
+                    ),
+                    ElevatedButton(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => DebugPage(model: model),
+                          ),
+                        );
+                      },
+                      child: const Text('push-debug-tab'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // 1. 推入 WidgetSettingsPage：滑入期间并行走 captureSnapshotInput，落稳时不阻塞 UI 线程同步构建
+        await tester.tap(find.text('push-widget-bg'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(widgetService.captureInputCalls, 1);
+        expect(widgetService.syncBuildCalls, 0);
+
+        await tester.pumpAndSettle();
+        expect(widgetService.syncBuildCalls, 0);
+        expect(find.byType(DesktopWidgetPreview), findsOneWidget);
+
+        Navigator.of(tester.element(find.byType(WidgetSettingsPage))).pop();
+        await tester.pumpAndSettle();
+
+        // 2. DebugPage 在 240ms（TabBarView 挂载前 20ms）点击「课表与学业」Tab，落稳后准确落在目标页签
+        await tester.tap(find.text('push-debug-tab'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 240));
+        await tester.tap(find.widgetWithText(Tab, '课表与学业'));
+        await tester.pump(const Duration(milliseconds: 20));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('还没有获取过课表'), findsOneWidget);
+      },
+    );
+
+    testWidgets('过渡占位骨架在 200px 极窄分屏下零溢出且屏蔽无障碍语义遍历', (tester) async {
+      tester.view.physicalSize = const Size(200, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      for (final placeholder in const <Widget>[
+        CardListTransitionPlaceholder(),
+        DocumentTransitionPlaceholder(),
+        PreviewSettingsTransitionPlaceholder(),
+      ]) {
+        await tester.pumpWidget(
+          buildTestApp(home: Scaffold(body: placeholder)),
+        );
+        expect(tester.takeException(), isNull);
+        expect(
+          find.descendant(
+            of: find.byWidget(placeholder),
+            matching: find.byType(ExcludeSemantics),
+          ),
+          findsOneWidget,
+        );
+      }
+    });
   });
 }
 
@@ -1099,5 +1740,100 @@ class _ExposedControllerRoute<T> extends MaterialPageRoute<T> {
   AnimationController createAnimationController() {
     exposedController = super.createAnimationController();
     return exposedController!;
+  }
+}
+
+class _OffstageSettledSpyPage extends StatefulWidget {
+  const _OffstageSettledSpyPage({required this.onSettled, required this.child});
+
+  final VoidCallback onSettled;
+  final Widget child;
+
+  @override
+  State<_OffstageSettledSpyPage> createState() =>
+      _OffstageSettledSpyPageState();
+}
+
+class _OffstageSettledSpyPageState extends State<_OffstageSettledSpyPage>
+    with RouteSettledStateMixin<_OffstageSettledSpyPage> {
+  @override
+  void onRouteSettled() {
+    widget.onSettled();
+    super.onRouteSettled();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+class _SpySnapshotWidgetService extends DesktopWidgetService {
+  _SpySnapshotWidgetService({required super.model, required super.gateway});
+
+  int captureInputCalls = 0;
+  int syncBuildCalls = 0;
+
+  @override
+  WidgetSnapshotInput? captureSnapshotInput() {
+    captureInputCalls++;
+    return super.captureSnapshotInput();
+  }
+
+  @override
+  WidgetSnapshot? buildSnapshot() {
+    syncBuildCalls++;
+    return super.buildSnapshot();
+  }
+}
+
+class _SlowFirstStatusGateway extends FakeReminderGateway {
+  _SlowFirstStatusGateway(this._firstCompleter, {super.statusValue});
+
+  final Completer<ReminderRuntimeStatus> _firstCompleter;
+
+  @override
+  Future<ReminderRuntimeStatus> status() {
+    if (statusCount == 0) {
+      statusCount++;
+      return _firstCompleter.future;
+    }
+    return super.status();
+  }
+}
+
+class _RouteSettledProbePage extends StatefulWidget {
+  const _RouteSettledProbePage();
+
+  static int ranCount = 0;
+
+  @override
+  State<_RouteSettledProbePage> createState() => _RouteSettledProbePageState();
+}
+
+class _RouteSettledProbePageState extends State<_RouteSettledProbePage> {
+  RouteSettledHandle? _handle;
+  bool _scheduled = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_scheduled) return;
+    _scheduled = true;
+    _handle = scheduleAfterRouteSettled(
+      context: context,
+      isMounted: () => mounted,
+      task: () => _RouteSettledProbePage.ranCount++,
+    );
+  }
+
+  @override
+  void dispose() {
+    _handle?.cancel();
+    _handle = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return const Scaffold(body: Center(child: Text('probe')));
   }
 }

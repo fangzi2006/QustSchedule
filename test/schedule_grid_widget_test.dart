@@ -10,8 +10,10 @@ import 'package:qustschedule/main.dart' show pageForStatus;
 import 'package:qustschedule/pages/home_shell.dart';
 import 'package:qustschedule/pages/login_page.dart';
 import 'package:qustschedule/pages/schedule_page.dart';
+import 'package:qustschedule/src/academic_cache.dart';
 import 'package:qustschedule/src/app_model.dart';
 import 'package:qustschedule/src/preferences_repository.dart';
+import 'package:qustschedule/src/schedule_cache.dart';
 import 'package:qustschedule/src/schedule_service.dart';
 import 'package:qustschedule/src/term_calendar.dart';
 import 'package:qustschedule/widgets/course_tile.dart';
@@ -1206,6 +1208,146 @@ void main() {
       await tester.pump();
       await tester.pumpAndSettle();
       expect(shellPagePosition(tester), 0);
+    });
+  });
+
+  group('课表邻近周空闲帧预热', () {
+    const baseUrl = 'https://jw.example.edu.cn/jwglxt';
+
+    AppModel buildCachedModel(Schedule schedule) {
+      final repo = FakeSessionRepository(snapshotOf(baseUrl));
+      final creds = InMemoryCredentialStore();
+      return AppModel(
+        service: ScheduleService(
+          credentials: creds,
+          cookieStorage: repo,
+          backendFactory: (_) => FakeBackend(),
+          baseUrl: baseUrl,
+        ),
+        repository: repo,
+        credentials: creds,
+        preferences: Preferences.inMemory(),
+        scheduleCache: FakeScheduleCache(
+          CachedSchedule(
+            baseUrl: baseUrl,
+            schedule: schedule,
+            fetchedAt: DateTime.now(),
+          ),
+        ),
+        examCache: InMemoryExamCache(),
+        gradesCache: InMemoryGradesCache(),
+        schoolBaseUrl: baseUrl,
+      );
+    }
+
+    tearDown(CourseBlock.clearBlockPlanCacheForTest);
+
+    testWidgets('课表页静止后空闲帧预热第 2 周课程块，左滑翻周直接命中布局缓存', (tester) async {
+      const schedule = Schedule(
+        termId: '2026-2027-1',
+        maxWeeks: 8,
+        entries: <ScheduleEntry>[
+          ScheduleEntry(
+            id: 'c1',
+            name: '大学物理A',
+            teacher: '赵老师',
+            location: '高密校区 M2-105',
+            day: 2,
+            startPeriod: 3,
+            endPeriod: 4,
+            weeks: <int>[1],
+          ),
+          ScheduleEntry(
+            id: 'c2',
+            name: '数据结构与算法设计实践',
+            teacher: '钱老师',
+            location: '崂山校区 D3-402',
+            day: 3,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[2],
+          ),
+        ],
+      );
+      final model = buildCachedModel(schedule);
+      addTearDown(model.dispose);
+      await model.boot();
+      model.goToWeek(1);
+
+      CourseBlock.clearBlockPlanCacheForTest();
+      final baseline = CourseBlock.debugBlockPlanSolveCountForTest;
+      await tester.pumpWidget(wrap(SchedulePage(model: model)));
+      await tester.pump();
+      final afterWeek1 = CourseBlock.debugBlockPlanSolveCountForTest;
+      expect(afterWeek1, baseline + 1);
+
+      // 等待邻近周空闲帧分片预热完成第 2 周的排版计算。
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      final afterPrewarm = CourseBlock.debugBlockPlanSolveCountForTest;
+      expect(afterPrewarm, greaterThanOrEqualTo(baseline + 2));
+
+      // 切到第 2 周并稳定渲染时，不再产生新的 _BlockPlan.solve 计算。
+      await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('数据结构与算法设计实践'), findsOneWidget);
+      expect(CourseBlock.debugBlockPlanSolveCountForTest, afterPrewarm);
+    });
+
+    testWidgets('邻近周预热被轻滑取消并回弹同一周后仍能恢复完成预热', (tester) async {
+      const schedule = Schedule(
+        termId: '2026-2027-1',
+        maxWeeks: 8,
+        entries: <ScheduleEntry>[
+          ScheduleEntry(
+            id: 'c1',
+            name: '高等数学A',
+            teacher: '赵老师',
+            location: '高密校区 M2-105',
+            day: 1,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[1],
+          ),
+          ScheduleEntry(
+            id: 'c2',
+            name: '离散数学实验',
+            teacher: '孙老师',
+            location: '崂山校区 S1-301',
+            day: 4,
+            startPeriod: 5,
+            endPeriod: 6,
+            weeks: <int>[2],
+          ),
+        ],
+      );
+      final model = buildCachedModel(schedule);
+      addTearDown(model.dispose);
+      await model.boot();
+      model.goToWeek(1);
+
+      CourseBlock.clearBlockPlanCacheForTest();
+      final baseline = CourseBlock.debugBlockPlanSolveCountForTest;
+      await tester.pumpWidget(wrap(SchedulePage(model: model)));
+      await tester.pump();
+      expect(CourseBlock.debugBlockPlanSolveCountForTest, baseline + 1);
+
+      // 预热句柄尚未完成时轻微拖动页面后松手回弹停回第 1 周。
+      await tester.drag(find.byType(PageView), const Offset(-20, 0));
+      await tester.pumpAndSettle();
+      expect(model.week, 1);
+      expect(
+        CourseBlock.debugBlockPlanSolveCountForTest,
+        greaterThanOrEqualTo(baseline + 2),
+      );
+
+      // 再翻到第 2 周应直接命中预热缓存。
+      final solvedBeforeFlip = CourseBlock.debugBlockPlanSolveCountForTest;
+      await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('离散数学实验'), findsOneWidget);
+      expect(CourseBlock.debugBlockPlanSolveCountForTest, solvedBeforeFlip);
     });
   });
 }

@@ -263,35 +263,34 @@
 
 | 层级 | 内容 | 目录 / 命令 |
 | :---: | :--- | :--- |
-| **L0** | 静态门禁（`<15s`） | `dart run tool/verify.dart --lint-only`（涵盖主工程/`tool/`/`zf_academic` 格式与静态分析、Windows 编码/C4819 校验）；日常快检用 `dart run tool/verify.dart --quick`（额外跑 `architecture_guard_test.dart`） |
-| **L1** | 协议与纯算法单测 | `packages/zf_academic/test/*_test.dart`（9 文件）+ 主工程纯算法/静态守卫 11 文件（`flutter test -j 2 --timeout 30s`） |
+| **L0** | 静态门禁（`<15s`） | `dart run tool/verify.dart --lint-only`（涵盖主工程/`tool/`/`zf_academic` 格式与静态分析）；日常快检用 `dart run tool/verify.dart --quick`（额外跑 `architecture_guard_test.dart`，含 Windows C4819/BOM 校验） |
+| **L1** | 协议与纯算法单测 | `packages/zf_academic/test/*_test.dart`（9 文件）+ 主工程纯算法/静态守卫 11 文件 + Android Kotlin JVM 单测 2 文件（`dart run tool/verify.dart --tests-only`，默认按 CPU 自动并发，可用 `-j N` 覆盖） |
 | **L2** | 服务编排与状态机 | 注入 `FakeBackend` / `FakeReminderGateway` / `FakeDesktopWidgetGateway` / `FakeUpdaterGateway` 测单 flight 重登、熔断、`_authEpoch`、防抖与指纹去重 |
 | **L3** | UI、物理动效与重建隔离 | `flutter_test` 虚拟时钟帧进，断言弹簧单调、`RepaintBoundary` 0 重绘、`debugOnRebuildDirtyWidget` 0 重建、跨屏 0 溢出 |
 
-> 铁律：① 均在 `qustschedule/` 根目录执行；② 单次进程并发跑全量 `flutter test`（禁循环逐文件启动）；③ 优先向现有测试文件补用例，临时专项放 `test/custom/*_test.dart`。
+> 铁律：① 均在 `qustschedule/` 根目录执行；② 单次进程并发跑全量 `flutter test`（禁循环逐文件启动）；③ 新增用例按功能域归入现有测试文件。
 
-### 6.2 主工程测试套件（`test/*.dart`，31 文件）
+### 6.2 主工程测试套件（`test/*.dart`，30 文件）
 
 | 测试文件 | 层 | 守护契约 |
 | :--- | :---: | :--- |
 | `test/academic_cache_test.dart` | L1 | `CachedTermExams`/`CachedTermGrades` JSON（含 `isNotEvaluated`）、`InMemoryExamCache`/`FileExamCache`/`FileGradesCache` 多学期并发不互覆、损坏容错、`LateExamCache` |
-| `test/academic_page_test.dart` | L3 | 空态/刷新/未评教/错误横幅、定性及免修成绩、学期人性化标签与过滤、`sortAcademicExams`/`isExamPast`、`NextExamHeroCard`、`formatExamTimeLabel` 隔离、后台学业差异触发全局气泡 |
+| `test/academic_page_test.dart` | L3 | 空态/刷新/未评教/错误横幅、定性及免修成绩、大量成绩 Sliver 懒加载、学期人性化标签与过滤、`sortAcademicExams`/`isExamPast`、`NextExamHeroCard`、`formatExamTimeLabel` 隔离、后台学业差异触发全局气泡 |
 | `test/academic_service_test.dart` | L2 | `GradeStats.calculate` 加权 GPA 与扩展及格词表、`AcademicService` 拉取/缓存、`notEvaluated` 保留旧缓存、`syncCurrentTermAsync` 后台同步与并发共享单次重登 |
-| `test/app_model_test.dart` | L2 | 冷启动恢复、登录/退登清理、周次/校历/`gridSectionCount` 动态托底、后台刷新与重登流转、改密（`sessionInfo.username` 空回退本地）、切校原地加载与回滚、静默间隔与串联学业、调课 overlay、`_authEpoch`/`_academicLoadSeq` 防写脏、`accountKey` 大小写无关恢复与登出清理 |
+| `test/app_model_test.dart` | L2 | 冷启动恢复（单次目录查询、免重复 `credentials.has()`、空闲帧恢复学业）、登录/退登清理、周次/校历/`gridSectionCount` 动态托底、`ScheduleController`/`AcademicController` 记忆化失效、后台刷新与重登流转、改密（`sessionInfo.username` 空回退本地）、切校原地加载与回滚、静默间隔与串联学业、调课 overlay、`_authEpoch`/`_academicLoadSeq` 防写脏、`accountKey` 大小写无关恢复与登出清理 |
 | `test/app_version_test.dart` | L1 | `loadAppVersion()` 的 `appVersionFull`/`appVersion` 严格等于 `pubspec.yaml` `version` |
 | `test/architecture_guard_test.dart` | L1 | `zf_academic` 隔离与 43 符号桶、`lib/` Import DAG 与纯 Dart 边界、`test/support/fake_*.dart` 集中、Kotlin/Windows C4819 & BOM 契约、`docs/dev/FILE_MAP.md` 双向对齐、`AppModel` 透传冻结（`<=134`）、`.gitattributes` 换行规则、SDK/AGP/`example` v11 对齐 |
-| `test/auth_and_shell_widget_test.dart` | L3 | 登录页、验证码页容错与样式统一、顶层状态路由、`HomeShell` 外壳懒建、Dock 按住滑动与液态透镜、调试页 |
-| `test/boost_idle_optimization_test.dart` | L2/L3 | `scheduleAfterRouteSettled`（含 `forward->reverse->forward` 恢复）、`SecureCredentialStore.get` 双 Key 并发、`SafeJsonFile` `>16KB` Isolate + `.bak` 自愈、`boot` 单次目录查询与空闲恢复学业、`ScheduleController`/`AcademicController` 记忆化、邻近周切片预热（`CourseBlock.debugBlockPlanSolveCountForTest` 0 新增）、`HomeShell` 懒建、`CaptchaPage` Base64 缓存、`DebugPage` 懒格式化、`ReminderPage`/`WidgetSettingsPage` 入场并行查询与骨架门控 |
-| `test/credentials_repository_test.dart` | L1/L2 | `SecureCredentialStore` `credentialStoreKey` 哈希键名、多账号隔离、`get`/`save`/`remove` 与异常降级 |
-| `test/diagnostics_test.dart` | L1/L2 | 脱敏红线（密码/`mm`/Cookie/`csrftoken`/学号姓名）、`DiagnosticController` 250 条环形截断与跨会话轮转持久化、文件导出、`evaluateHealthChecks`、`ScheduleService.clearSessionCookiesForDebug` 与 `probeSchool` |
+| `test/auth_and_shell_widget_test.dart` | L3 | 登录页、验证码页容错与 Base64 字节缓存、顶层状态路由、`HomeShell` 冷启动懒建与零重建、Dock 按住滑动与液态透镜、调试页 |
+| `test/credentials_repository_test.dart` | L1/L2 | `SecureCredentialStore` `credentialStoreKey` 哈希键名、多账号隔离、`get` 双 Key 并发读取、`save`/`remove` 与异常降级 |
+| `test/diagnostics_test.dart` | L1/L2/L3 | 脱敏红线（密码/`mm`/Cookie/`csrftoken`/学号姓名）、`DiagnosticController` 250 条环形截断与跨会话轮转持久化、文件导出、`evaluateHealthChecks`、`ScheduleService.clearSessionCookiesForDebug` 与 `probeSchool`、`DebugPage` 原始行折叠态懒格式化 |
 | `test/dock_transition_test.dart` | L3 | 滑行中途抢跑交互、零时长不透明路由静默收敛、离场锁死、按住 Dock 锁内容、`0<->2` 单调不误停、反向零反冲、同向续速无跳变、`AppMenuScope` 随页滑入/划走收起、190ms 长按切页不误弹 |
 | `test/formatted_text_span_test.dart` | L1/L3 | `parseFormattedSegments`（`formatted_text.dart`）与 `buildFormattedTextSpan`（`widgets/formatted_text_span.dart`）`加粗`/`` `代码` `` 容错、`parseChangelogBytes` 真实 Isolate、`ChangelogPage` 渲染、当前版描边、`ListView.separated` 懒建 |
-| `test/page_transition_test.dart` | L3 | `_SlideTransitionsBuilder` 全宽位移 + `-0.24` 视差、`_ContinuousCurveAnimation` 正反减速与折返零跳变、入场抢跑交互、`ChangelogPage`/`LicenseTextPage` 骨架与重试、`RepaintBoundary` 0 重绘、路由切走自动收 `AppMenu` |
-| `test/rebuild_scope_test.dart` | L3 | 6 细分通道互不触发根 `AppModel`；`debugOnRebuildDirtyWidget` 证气泡/转圈/切周/菜单操作时 `HomeShell`/`SchedulePage`/`CourseBlock`/无关按钮 0 重建 |
+| `test/page_transition_test.dart` | L3 | `_SlideTransitionsBuilder` 全宽位移 + `-0.24` 视差、`_ContinuousCurveAnimation` 正反减速与折返零跳变、入场抢跑交互、`scheduleAfterRouteSettled`（退场取消与 `reverse->forward` 恢复）、`RouteSettledStateMixin` `offstage` 门控、`ChangelogPage`/`LicenseTextPage`（含 `reflowLicenseBytes` Isolate 与缓存复用）/`ReminderPage`/`WidgetSettingsPage`/`DebugPage` 入场并行查询与骨架占位（含 200px 窄屏与 `ExcludeSemantics`）、`RepaintBoundary` 0 重绘、路由切走自动收 `AppMenu` |
+| `test/rebuild_scope_test.dart` | L3 | 6 细分通道互不触发根 `AppModel`；`debugOnRebuildDirtyWidget` 证气泡/转圈/切周/菜单操作时 `HomeShell`/`SchedulePage`/`CourseBlock`/无关按钮 0 重建；`AppearanceSheet` 与 `ReschedulePage` 仅响应 `prefsNotifier` |
 | `test/reminder_planner_test.dart` | L1 | `planCourseReminders`：1~60 分提前量、按日匹配夏冬表、超节跳过、单双周与调课覆盖、过期不补、`reminderMaxEvents` 截断、跨年、指纹与 payload、`reminderEventId` |
 | `test/reminder_service_test.dart` | L2 | `ReminderService`：指纹去重与 `force: true`、`prefsNotifier` 监听重同步、改提前量/形态重发、失败重试、`cancelAll()` 等在途同步并串行续跑、关开关/无课表幂等取消、`preferencesLoaded==false` 守卫、防抖、`ReminderRuntimeStatus.dirty`/`unavailable()`/`==`/`hashCode`、`MethodChannelReminderGateway` 往返与异常降级 |
-| `test/safe_json_file_test.dart` | L1 | `.tmp` 原子写 + `.bak` 轮转、损坏自愈、双坏 `hadUnrecoverableCorruption`、高并发 `updateJson` 排队、连续 `writeJson` 合并、`Preferences`/`FileScheduleCache` 抗损与写失败节流 |
-| `test/schedule_grid_widget_test.dart` | L3 | 周视图课表、冲突打点/抽屉、备注开关、`WeekPager` 全手势与借位、周次/内容通知分离、时间轴 `FittedBox`、`CourseBlock` M3/粗体预排版、右上角气泡与「今」按钮打断 |
+| `test/safe_json_file_test.dart` | L1 | `.tmp` 原子写 + `.bak` 轮转、`>16KB` 阈值 Isolate 解码与大 `.bak` 自愈、双坏 `hadUnrecoverableCorruption`、高并发 `updateJson` 排队、连续 `writeJson` 合并、`Preferences`/`FileScheduleCache` 抗损与写失败节流 |
+| `test/schedule_grid_widget_test.dart` | L3 | 周视图课表、冲突打点/抽屉、备注开关、`WeekPager` 全手势与借位、邻近周空闲帧预热（含轻滑取消回弹恢复与 `CourseBlock.debugBlockPlanSolveCountForTest` 缓存命中）、周次/内容通知分离、时间轴 `FittedBox`、`CourseBlock` M3/粗体预排版、右上角气泡与「今」按钮打断 |
 | `test/schedule_menu_and_appearance_widget_test.dart` | L3 | 课表页三点菜单（形变/滑选/Dock 直达/校准周次/作息/调课入口）与外观调节面板 |
 | `test/schedule_service_test.dart` | L2 | Cookie 优先免密/10s 超时/`bootstrap` 同源、`SESSION_EXPIRED` 自动重登、跨接口单 flight、10 分钟 2 次熔断与手动解除、失败回滚旧 Cookie、重登遇验证码、重登互斥阻塞新查询、中途 `signOut` 防复活、`buildAccountKey` 大小写与 `http↔https`/尾 `/` 回退 |
 | `test/settings_and_features_widget_test.dart` | L3 | 作息表草稿编辑与新建、三段节数与起止时间滚轮、设置页账号区与教务地址簿、课程提醒 UI（入口/`_leadDraft`/流体云/诊断）与桌面小组件入口 |
@@ -334,8 +333,8 @@
 - **并发与权限**：分支 `cancel-in-progress: true`，`refs/tags/v*` `false`；顶层 `contents: read`，按需下放 `test` (`actions: write`) 与 `create-release` (`contents: write`)。
 - **环境**：Flutter `3.47.7`；Node 24 Actions（`actions/checkout@v7`、`actions/setup-java@v6`、`gradle/actions/setup-gradle@v6`、`actions/upload-artifact@v7`、`actions/download-artifact@v8`、`softprops/action-gh-release@v3`）。
 - **五 Job**：
-  1. **`test` (`ubuntu-latest`)**：`v*` 校验 Tag == `pubspec.yaml` `v${VERSION}` → `dart run tool/verify.dart --lint-only`（含主工程/`tool/`/`zf_academic` 格式含 `example`、静态分析、Windows C4819/BOM/`Runner.rc` 校验）→ `dart run tool/verify.dart --tests-only`（`zf_academic` `dart test -j 2 --timeout 30s` + 主工程 `CORE_TESTS` 排除 `test/custom` + `test/custom` 按需运行）；非 PR 失败时 `gh run cancel ${{ github.run_id }}` Fail-Fast 中止双端打包。
-  2. **`verify-android` (`ubuntu-latest`，仅 PR)**：JDK 21 + Gradle + `flutter build apk --debug --config-only` → `./android/gradlew -p android :app:processDebugManifest :app:compileDebugKotlin`（fork PR 可免密钥跑通原生校验）。
-  3. **`build-android` (`ubuntu-latest`，非 PR)**：JDK 21 + Gradle (`cache-cleanup: never`)；`v*` 强校验 `KEYSTORE_BASE64`/`KEY_STORE_PASSWORD`/`KEY_ALIAS`/`KEY_PASSWORD`（非 Tag 缺则退 debug）；`flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64` → 产出 `QustSchedule_v${VERSION}-arm64-v8a.apk` & `armeabi-v7a.apk`（`archive: false`, `retention-days: 14`）。
+  1. **`test` (`ubuntu-latest`)**：`v*` 校验 Tag == `pubspec.yaml` `v${VERSION}` → `dart run tool/verify.dart --lint-only`（主工程/`tool/`/`zf_academic` 格式含 `example` 与静态分析）→ `dart run tool/verify.dart --tests-only`（`zf_academic` 全量 `dart test` + 主工程全量 `flutter test`，含 `architecture_guard_test.dart` 与 Windows C4819/BOM 校验，默认按 CPU 核数并发）；非 PR 失败时 `gh run cancel ${{ github.run_id }}` Fail-Fast 中止双端打包。
+  2. **`verify-android` (`ubuntu-latest`，仅 PR)**：JDK 21 + Gradle + `flutter build apk --debug --config-only` → `./android/gradlew -p android :app:processDebugManifest :app:compileDebugKotlin :app:testDebugUnitTest`（fork PR 可免密钥跑通原生编译与 Kotlin JVM 单测）。
+  3. **`build-android` (`ubuntu-latest`，非 PR)**：JDK 21 + Gradle (`cache-cleanup: never`)；`v*` 强校验 `KEYSTORE_BASE64`/`KEY_STORE_PASSWORD`/`KEY_ALIAS`/`KEY_PASSWORD`（非 Tag 缺则退 debug）；打包前先执行 `:app:testDebugUnitTest`（失败即中止打包）；`flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64` → 产出 `QustSchedule_v${VERSION}-arm64-v8a.apk` & `armeabi-v7a.apk`（`archive: false`, `retention-days: 14`）。
   4. **`build-windows` (`windows-latest`，非 PR)**：关 Defender 实时扫描 → `flutter build windows --release` → Inno Setup (`windows\packaging\setup.iss`，检 `$LASTEXITCODE`) 产 `QustSchedule_v${VERSION}-windows-x64-setup.exe` + `Compress-Archive` 产 `QustSchedule_v${VERSION}-windows-x64.zip`（`retention-days: 14`）。
-  5. **`create-release` (`needs: [test, build-android, build-windows]`，仅 `v*`)**：提 `pubspec.yaml` 版本、生成 4 包 `SHA256SUMS`（无 `./`）、`git describe --tags --abbrev=0 "${TAG}^"` 生成对比链、提 `CHANGELOG.md` 当前节并拼直连与 `gh-proxy.org` 表格，经 `softprops/action-gh-release@v3` 发布。
+  5. **`create-release` (`needs: [test, build-android, build-windows]`，仅 `v*`)**：提 `pubspec.yaml` 版本、生成 4 包 `SHA256SUMS`（无 `./`）、`git describe --tags --abbrev=0 "${TAG}^"` 生成对比链、提 `CHANGELOG.md` 当前节并拼直连与 `${RELEASE_PROXY}` 表格，经 `softprops/action-gh-release@v3` 发布。

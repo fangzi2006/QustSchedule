@@ -56,6 +56,7 @@ permissions:
 env:
   FLUTTER_VERSION: '3.47.7'
   IS_STABLE: ${{ !contains(github.ref_name, '-') }}
+  RELEASE_PROXY: 'https://gh-proxy.org'
 
 # 流水线结构（三个 job 同时起跑，测试失败即整体取消）：
 #
@@ -70,9 +71,9 @@ env:
 # 不要再额外套 actions/cache 缓存同一目录：那会让每个 job 多一次 ~1GB 的还原和上传（实测 +30~60s）。
 
 jobs:
-  # ================= 1. 测试门禁：版本校验 → 语法检查 → 固定基本测试 → 自定义测试 =================
+  # ================= 1. 测试门禁：版本校验 → 格式与静态分析 → 全量测试与架构守卫 =================
   test:
-    name: "Tests (Lint, Core & Custom)"
+    name: "Tests (Lint & Suite)"
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -107,12 +108,12 @@ jobs:
           flutter pub get
           (cd packages/zf_academic && dart pub get)
 
-      # --- 统一静态门禁（格式、主工程/tool/zf_academic 静态分析、Windows 编码与 C4819 检查） ---
-      - name: "Lint: Format, Static analysis & Windows encoding guard"
+      # --- 统一静态门禁（主工程 / tool / zf_academic 格式与静态分析） ---
+      - name: "Lint: Format & Static analysis"
         run: dart run tool/verify.dart --lint-only
 
-      # --- 统一测试门禁（zf_academic 协议单测、主工程核心/架构守卫测试、test/custom） ---
-      - name: "Test: Protocol, Core, Guard & Custom tests"
+      # --- 统一测试门禁（zf_academic 协议单测、主工程全量测试与架构/Windows 编码守卫） ---
+      - name: "Test: Protocol, Main suite & Architecture guard"
         run: dart run tool/verify.dart --tests-only
 
       # --- fail-fast：测试失败时取消整个运行，并行中的打包随之中止（PR 无并行打包，跳过） ---
@@ -122,9 +123,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh run cancel ${{ github.run_id }} --repo ${{ github.repository }}
 
-  # ================= 1b. PR 阶段 Android Manifest & Kotlin 编译校验 =================
+  # ================= 1b. PR 阶段 Android Manifest、Kotlin 编译与 JVM 单测 =================
   verify-android:
-    name: "Verify Android (Manifest & Kotlin)"
+    name: "Verify Android (Manifest, Kotlin & Unit Tests)"
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
@@ -156,8 +157,8 @@ jobs:
       - name: Generate Android Gradle wrapper & config
         run: flutter build apk --debug --config-only
 
-      - name: Verify Android Manifest & Kotlin
-        run: ./android/gradlew -p android :app:processDebugManifest :app:compileDebugKotlin
+      - name: Verify Android Manifest, Kotlin & Unit Tests
+        run: ./android/gradlew -p android :app:processDebugManifest :app:compileDebugKotlin :app:testDebugUnitTest
 
   # ================= 2. 编译 Android APK（与测试、Windows 同时起跑） =================
   build-android:
@@ -217,6 +218,12 @@ jobs:
           else
             echo "未配置 KEYSTORE_BASE64 secret，将使用 debug 签名。"
           fi
+
+      # 先生成 Gradle wrapper 并执行 Kotlin JVM 单元测试，失败即中止打包。
+      - name: Run Android Kotlin unit tests
+        run: |
+          flutter build apk --debug --config-only
+          ./android/gradlew -p android :app:testDebugUnitTest
 
       # flutter build 会自动执行 pub get，不再单独跑一步。
       - name: "Build APK (release, split by ABI: arm64-v8a + armeabi-v7a)"
@@ -407,8 +414,8 @@ jobs:
             echo
             echo "| OS | 下载 | 使用加速代理下载 |"
             echo "|:--:|:--|:--|"
-            echo "| **安卓** | [![APK ARMv8](https://img.shields.io/badge/APK-ARMv8-3DDC84)](${BASE}/QustSchedule_v${VERSION}-arm64-v8a.apk)<br>[![APK ARMv7](https://img.shields.io/badge/APK-ARMv7-3DDC84)](${BASE}/QustSchedule_v${VERSION}-armeabi-v7a.apk) | [![APK ARMv8](https://img.shields.io/badge/APK-ARMv8-3DDC84)](https://gh-proxy.org/${BASE}/QustSchedule_v${VERSION}-arm64-v8a.apk)<br>[![APK ARMv7](https://img.shields.io/badge/APK-ARMv7-3DDC84)](https://gh-proxy.org/${BASE}/QustSchedule_v${VERSION}-armeabi-v7a.apk) |"
-            echo "| **Windows** | [![Setup x64](https://img.shields.io/badge/Setup-x64-0078D6)](${BASE}/QustSchedule_v${VERSION}-windows-x64-setup.exe)<br>[![Portable x64](https://img.shields.io/badge/Portable-x64-0078D6)](${BASE}/QustSchedule_v${VERSION}-windows-x64.zip) | [![Setup x64](https://img.shields.io/badge/Setup-x64-0078D6)](https://gh-proxy.org/${BASE}/QustSchedule_v${VERSION}-windows-x64-setup.exe)<br>[![Portable x64](https://img.shields.io/badge/Portable-x64-0078D6)](https://gh-proxy.org/${BASE}/QustSchedule_v${VERSION}-windows-x64.zip) |"
+            echo "| **安卓** | [![APK ARMv8](https://img.shields.io/badge/APK-ARMv8-3DDC84)](${BASE}/QustSchedule_v${VERSION}-arm64-v8a.apk)<br>[![APK ARMv7](https://img.shields.io/badge/APK-ARMv7-3DDC84)](${BASE}/QustSchedule_v${VERSION}-armeabi-v7a.apk) | [![APK ARMv8](https://img.shields.io/badge/APK-ARMv8-3DDC84)](${RELEASE_PROXY}/${BASE}/QustSchedule_v${VERSION}-arm64-v8a.apk)<br>[![APK ARMv7](https://img.shields.io/badge/APK-ARMv7-3DDC84)](${RELEASE_PROXY}/${BASE}/QustSchedule_v${VERSION}-armeabi-v7a.apk) |"
+            echo "| **Windows** | [![Setup x64](https://img.shields.io/badge/Setup-x64-0078D6)](${BASE}/QustSchedule_v${VERSION}-windows-x64-setup.exe)<br>[![Portable x64](https://img.shields.io/badge/Portable-x64-0078D6)](${BASE}/QustSchedule_v${VERSION}-windows-x64.zip) | [![Setup x64](https://img.shields.io/badge/Setup-x64-0078D6)](${RELEASE_PROXY}/${BASE}/QustSchedule_v${VERSION}-windows-x64-setup.exe)<br>[![Portable x64](https://img.shields.io/badge/Portable-x64-0078D6)](${RELEASE_PROXY}/${BASE}/QustSchedule_v${VERSION}-windows-x64.zip) |"
             echo
             echo "所有变更列表：[ChangeLog](${CHANGELOG_URL})"
           } > body.md

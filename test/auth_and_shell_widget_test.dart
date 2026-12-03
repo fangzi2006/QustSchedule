@@ -1,6 +1,7 @@
 /// 界面测试：登录页、验证码页、顶层状态路由、HomeShell 外壳、Dock 手势与调试页。
 library;
 
+import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -16,7 +17,11 @@ import 'package:qustschedule/pages/settings_page.dart';
 import 'package:qustschedule/pages/timetable_edit_page.dart';
 import 'package:qustschedule/pages/timetable_list_page.dart';
 import 'package:qustschedule/pages/update_proxy_page.dart';
+import 'package:qustschedule/src/academic_cache.dart';
 import 'package:qustschedule/src/app_model.dart';
+import 'package:qustschedule/src/preferences_repository.dart';
+import 'package:qustschedule/src/schedule_cache.dart';
+import 'package:qustschedule/src/schedule_service.dart';
 import 'package:qustschedule/theme/app_theme.dart';
 import 'package:qustschedule/widgets/changelog_category_badge.dart';
 import 'package:qustschedule/widgets/floating_dock.dart';
@@ -80,6 +85,54 @@ void main() {
 
       expect(find.text('验证码图片无法显示'), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('CaptchaPage 缓存验证码 Base64 解码字节，无关重建不重复解码', (tester) async {
+      const validTinyPngBase64 =
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+      var decodeCalls = 0;
+      final backend = FakeBackend(
+        loginBehavior: (_, _) async => const CaptchaState(
+          continuationId: 'c1',
+          imageBase64: validTinyPngBase64,
+          mimeType: 'image/png',
+        ),
+      );
+      final model = buildModel(backend: backend);
+      addTearDown(model.dispose);
+      await model.signIn('20240001', 'pw');
+      expect(model.status, AppStatus.needCaptcha);
+
+      final hostNotifier = ValueNotifier<int>(0);
+      addTearDown(hostNotifier.dispose);
+      await tester.pumpWidget(
+        wrap(
+          ValueListenableBuilder<int>(
+            valueListenable: hostNotifier,
+            builder: (context, _, _) => CaptchaPage(
+              model: model,
+              base64Decoder: (raw) {
+                decodeCalls++;
+                return base64Decode(raw);
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(decodeCalls, 1);
+
+      // 仅宿主重建时 Base64 未变化，禁止再次触发解码。
+      hostNotifier.value = 1;
+      await tester.pump();
+      hostNotifier.value = 2;
+      await tester.pump();
+      expect(decodeCalls, 1);
+
+      // 刷新拿到新验证码字符串后才触发第二次解码。
+      await model.refreshCaptcha();
+      await tester.pump();
+      expect(decodeCalls, 2);
     });
 
     testWidgets('输入框提示文字采用低对比度淡化色且验证码页局部样式不丢失主题淡化色', (tester) async {
@@ -325,6 +378,77 @@ void main() {
 
       await tapDock('设置');
       expect(tester.element(find.byType(SettingsPage)), same(element));
+    });
+
+    testWidgets('HomeShell 冷启动保持离屏页按需挂载且不重建 HomeShell，切入学业才加载', (tester) async {
+      const baseUrl = 'https://jw.example.edu.cn/jwglxt';
+      final backend = FakeBackend();
+      final repo = FakeSessionRepository(snapshotOf(baseUrl));
+      final creds = InMemoryCredentialStore();
+      final model = AppModel(
+        service: ScheduleService(
+          credentials: creds,
+          cookieStorage: repo,
+          backendFactory: (_) => backend,
+          baseUrl: baseUrl,
+        ),
+        repository: repo,
+        credentials: creds,
+        preferences: Preferences.inMemory(),
+        scheduleCache: FakeScheduleCache(
+          CachedSchedule(
+            baseUrl: baseUrl,
+            schedule: sampleSchedule(),
+            fetchedAt: DateTime.now(),
+          ),
+        ),
+        examCache: InMemoryExamCache(),
+        gradesCache: InMemoryGradesCache(),
+        schoolBaseUrl: baseUrl,
+      );
+      addTearDown(model.dispose);
+      await model.boot();
+
+      var homeShellBuilds = 0;
+      await tester.pumpWidget(
+        wrap(
+          Builder(
+            builder: (context) {
+              homeShellBuilds++;
+              return HomeShell(model: model);
+            },
+          ),
+        ),
+      );
+
+      // 首帧及停留在课表页期间，离屏设置页与学业页均保持按需未挂载，零额外网络请求。
+      expect(find.byType(SettingsPage), findsNothing);
+      expect(find.byType(AcademicPage), findsNothing);
+      expect(backend.examsCount, 0);
+      expect(backend.gradesCount, 0);
+
+      final baselineBuilds = homeShellBuilds;
+      for (var i = 0; i < 24; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      expect(find.byType(SettingsPage), findsNothing);
+      expect(find.byType(AcademicPage), findsNothing);
+      expect(homeShellBuilds, baselineBuilds);
+      expect(backend.examsCount, 0);
+      expect(backend.gradesCount, 0);
+
+      // 真正点击 Dock「学业」激活标签页后，按需建页并发起学业网络请求。
+      await tester.tap(
+        find.descendant(
+          of: find.byType(FloatingDock),
+          matching: find.text('学业'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(AcademicPage), findsOneWidget);
+      expect(backend.examsCount, 1);
+      expect(backend.gradesCount, 1);
     });
 
     testWidgets('设置页显示作息与校准信息、打开开源许可，且教师与地点开关实时影响课表格子', (tester) async {

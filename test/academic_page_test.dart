@@ -9,7 +9,7 @@ import 'package:qustschedule/src/app_model.dart';
 import 'package:qustschedule/src/preferences_repository.dart';
 import 'package:qustschedule/src/schedule_service.dart';
 import 'package:qustschedule/src/term_calendar.dart';
-import 'package:zf_academic/zf_academic.dart';
+import 'package:zf_academic/zf_academic_io.dart';
 
 import 'support/fake_backend.dart';
 
@@ -1363,5 +1363,61 @@ void main() {
         findsOneWidget,
       );
     });
+  });
+
+  testWidgets('AcademicPage 使用懒加载 Sliver，大量成绩时首帧仅构建视口附近卡片', (tester) async {
+    final manyGrades = <GradeItem>[
+      for (var i = 0; i < 60; i++)
+        GradeItem(
+          courseName: '课程编号_${i.toString().padLeft(2, '0')}',
+          courseCode: 'C$i',
+          credit: 2.0,
+          gradePoint: 3.8,
+          rawScore: '88',
+          numericScore: 88,
+          courseNature: '必修',
+          courseCategory: '专业必修',
+          examNature: '正常考试',
+          termId: '2026-2027-1',
+        ),
+    ];
+    final backend = FakeBackend(
+      examsBehavior: (_, _) async => const <ExamItem>[],
+      gradesBehavior: (_, _) async => manyGrades,
+    );
+    final repo = FakeSessionRepository();
+    final creds = InMemoryCredentialStore();
+    final model = AppModel(
+      service: ScheduleService(
+        credentials: creds,
+        cookieStorage: repo,
+        backendFactory: (_) => backend,
+        baseUrl: _baseUrl,
+      ),
+      repository: repo,
+      credentials: creds,
+      preferences: Preferences.inMemory(),
+      scheduleCache: FakeScheduleCache(),
+      examCache: InMemoryExamCache(),
+      gradesCache: InMemoryGradesCache(),
+      schoolBaseUrl: _baseUrl,
+    );
+    addTearDown(model.dispose);
+    await model.boot();
+    await model.loadAcademicData(termId: '2026-2027-1');
+
+    await tester.pumpWidget(_wrap(AcademicPage(model: model)));
+    await tester.pumpAndSettle();
+
+    // 首页仅构建可视区和缓存区元素，最后第 59 条记录不应被同步建树。
+    expect(find.text('课程编号_00'), findsOneWidget);
+    expect(find.text('课程编号_59'), findsNothing);
+
+    await tester.scrollUntilVisible(
+      find.text('课程编号_59'),
+      400,
+      scrollable: find.byType(Scrollable),
+    );
+    expect(find.text('课程编号_59'), findsOneWidget);
   });
 }

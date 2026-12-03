@@ -90,6 +90,7 @@ dependencies {
     // 流体云走公开 API：NotificationCompat.ProgressStyle / setRequestPromotedOngoing /
     // setShortCriticalText 都在 androidx.core 1.17 才齐；不接 OPPO 幼苗 SDK 与 UPK。
     implementation("androidx.core:core-ktx:1.17.0")
+    testImplementation("junit:junit:4.13.2")
 }
 
 flutter {

@@ -12,6 +12,7 @@ import 'package:qustschedule/src/preferences_repository.dart';
 import 'package:qustschedule/src/schedule_cache.dart';
 import 'package:qustschedule/src/schedule_service.dart';
 import 'package:qustschedule/src/school.dart';
+import 'package:qustschedule/src/session_repository.dart';
 import 'package:qustschedule/src/term_calendar.dart';
 import 'package:qustschedule/src/timetable.dart';
 import 'package:qustschedule/src/updater/update_models.dart';
@@ -3124,6 +3125,170 @@ void main() {
       model.prefs.dispose();
     });
   });
+
+  group('冷启动共享目录、空闲恢复与控制器记忆化', () {
+    testWidgets('AppModel.boot 仅查询一次支持目录、免重复 credentials.has() 并在空闲帧恢复学业缓存', (
+      tester,
+    ) async {
+      late Directory tempDir;
+      var supportDirCalls = 0;
+
+      await tester.runAsync(() async {
+        tempDir = await Directory.systemTemp.createTemp('boost_app_boot_');
+        final examCache = await FileExamCache.open(directory: tempDir);
+        await examCache.save('2026-2027-1', sampleExams());
+        final sessionRepo = await FileSessionRepository.open(
+          directory: tempDir,
+        );
+        await sessionRepo.save(snapshotOf(_baseUrl));
+        final scheduleCache = await FileScheduleCache.open(directory: tempDir);
+        await scheduleCache.save(
+          CachedSchedule(
+            baseUrl: _baseUrl,
+            schedule: sampleSchedule(),
+            fetchedAt: DateTime.now(),
+          ),
+        );
+      });
+
+      final backend = FakeBackend();
+      final spyCreds = _SpyCredentialStore();
+      final model = AppModel(
+        service: ScheduleService(
+          credentials: spyCreds,
+          cookieStorage: LateSessionRepository(),
+          backendFactory: (_) => backend,
+          baseUrl: _baseUrl,
+        ),
+        credentials: spyCreds,
+        schoolBaseUrl: _baseUrl,
+        supportDirectoryLoader: () async {
+          supportDirCalls++;
+          return tempDir;
+        },
+      );
+
+      await tester.runAsync(() async {
+        await model.boot();
+      });
+
+      // 5 份仓库共享同一支持目录结果，且跳过冗余 credentials.has()。
+      expect(supportDirCalls, 1);
+      expect(spyCreds.hasCalls, 0);
+      // 首帧启动阶段尚未同步读取学业缓存，推迟至空闲帧恢复。
+      expect(model.exams, isEmpty);
+
+      // 让 IdleScheduler 在空闲帧触发恢复并完成文件读取。
+      await tester.pump();
+      await tester.runAsync(() async {
+        await model.academicSyncForTest;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pump();
+      expect(model.exams.length, 2);
+
+      model.dispose();
+      await tester.runAsync(() async {
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+    });
+
+    test('ScheduleController 与 AcademicController 记忆化命中及变更失效', () async {
+      final prefs = Preferences.inMemory();
+      await prefs.setTermStart('2026-2027-1', DateTime(2026, 9, 7));
+      final model = bootRig(
+        preferences: prefs,
+        repository: FakeSessionRepository(snapshotOf(_baseUrl)),
+        cache: FakeScheduleCache(
+          CachedSchedule(
+            baseUrl: _baseUrl,
+            schedule: const Schedule(
+              termId: '2026-2027-1',
+              maxWeeks: 16,
+              entries: <ScheduleEntry>[
+                ScheduleEntry(
+                  id: 'w1',
+                  name: '线性代数',
+                  teacher: '张老师',
+                  location: '弘毅楼 101',
+                  day: 1,
+                  startPeriod: 1,
+                  endPeriod: 2,
+                  weeks: <int>[1, 2],
+                ),
+                ScheduleEntry(
+                  id: 'w1b',
+                  name: '电路原理',
+                  teacher: '王老师',
+                  location: '弘毅楼 102',
+                  day: 1,
+                  startPeriod: 1,
+                  endPeriod: 2,
+                  weeks: <int>[1, 2],
+                ),
+              ],
+            ),
+            fetchedAt: DateTime.now(),
+          ),
+        ),
+      );
+      addTearDown(model.dispose);
+      await model.boot();
+
+      final initialRev = model.scheduleDataRevision;
+      expect(model.scheduleState.debugRescheduleComputes, 0);
+      expect(model.scheduleState.debugConflictComputes, 0);
+
+      final v1 = model.rescheduleViewFor(1);
+      final c1 = model.conflictLayoutForWeek(1);
+      expect(model.scheduleState.debugRescheduleComputes, 1);
+      expect(model.scheduleState.debugConflictComputes, 1);
+
+      // 同周重复访问直接命中缓存。
+      expect(identical(model.rescheduleViewFor(1), v1), isTrue);
+      expect(identical(model.conflictLayoutForWeek(1), c1), isTrue);
+      expect(model.scheduleState.debugRescheduleComputes, 1);
+      expect(model.scheduleState.debugConflictComputes, 1);
+
+      // 调课规则变动后版本号递增，立即作废缓存重新计算。
+      await model.addReschedule(
+        fromMonth: 9,
+        fromDay: 7,
+        toMonth: 9,
+        toDay: 14,
+      );
+      expect(model.scheduleDataRevision, greaterThan(initialRev));
+      model.conflictLayoutForWeek(1);
+      expect(model.scheduleState.debugRescheduleComputes, 2);
+      expect(model.scheduleState.debugConflictComputes, 2);
+
+      // AcademicController.gradeStats 按列表引用记忆化。
+      await model.loadAcademicData(termId: '2026-2027-1');
+      final statsA = model.gradeStats;
+      final statsB = model.gradeStats;
+      expect(identical(statsA, statsB), isTrue);
+      expect(model.grades.length, 2);
+    });
+  });
+}
+
+class _SpyCredentialStore extends InMemoryCredentialStore {
+  int hasCalls = 0;
+  int getCalls = 0;
+
+  @override
+  Future<bool> has(String accountKey) {
+    hasCalls++;
+    return super.has(accountKey);
+  }
+
+  @override
+  Future<Credentials?> get(String accountKey) {
+    getCalls++;
+    return super.get(accountKey);
+  }
 }
 
 class _DelayedCredentialStore extends InMemoryCredentialStore {

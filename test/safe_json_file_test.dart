@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -122,6 +123,33 @@ void main() {
       await delayedWrite;
       expect(file.existsSync(), isFalse);
       expect(store.backupFile.existsSync(), isFalse);
+    });
+
+    test('SafeJsonFile 超过 16KB 阈值时经 Isolate 解码且保留 .bak 自愈', () async {
+      final file = File('${tempDir.path}/large.json');
+      final store = SafeJsonFile(file);
+
+      final bigItems = List<String>.generate(
+        400,
+        (i) => 'item_${i}_${'z' * 40}',
+      );
+      final v1 = <String, Object?>{'ver': 1, 'items': bigItems};
+      final encodedV1 = jsonEncode(v1);
+      expect(encodedV1.length, greaterThan(isolateJsonDecodeThreshold));
+
+      await store.writeJson(() => v1);
+      final v2 = <String, Object?>{'ver': 2, 'items': bigItems};
+      await store.writeJson(() => v2);
+
+      final readOk = await store.readJson(isValid: (d) => d is Map);
+      expect((readOk.data as Map)['ver'], 2);
+      expect((readOk.data as Map)['items'], hasLength(400));
+
+      // 破坏主文件后验证能异步从大 .bak 自愈恢复第 1 版。
+      await file.writeAsString('{broken payload...');
+      final healed = await store.readJson(isValid: (d) => d is Map);
+      expect(healed.recoveredFromBackup, isTrue);
+      expect((healed.data as Map)['ver'], 1);
     });
   });
 

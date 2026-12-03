@@ -952,8 +952,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       final testFiles = _listFiles(
         Directory('${root.path}/test'),
         extension: '.dart',
-        exclude: (rel) =>
-            rel.startsWith('test/support/') || rel.startsWith('test/custom/'),
+        exclude: (rel) => rel.startsWith('test/support/'),
         root: root,
       );
       expect(testFiles, isNotEmpty);
@@ -1096,7 +1095,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       expect(reminderSchedulerKt, contains('"dirty" to store.isDirty()'));
       expect(
         reminderSchedulerKt,
-        contains('private const val MIN_EVENT_REQUEST_CODE = 10_000'),
+        contains('const val MIN_EVENT_REQUEST_CODE = 10_000'),
       );
       expect(reminderSchedulerKt, contains('0x3fffffff'));
       expect(reminderSchedulerKt, contains('0x40000000'));
@@ -1228,7 +1227,6 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         ..._listFiles(
           Directory('${root.path}/test'),
           extension: '.dart',
-          exclude: (rel) => rel.startsWith('test/custom/'),
           root: root,
         ).map((f) => _toPosixRelative(root, f)),
         ..._listFiles(

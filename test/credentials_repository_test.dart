@@ -1,6 +1,8 @@
 /// 安全凭据存储（[SecureCredentialStore]）单元测试。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -110,5 +112,43 @@ void main() {
       expect(await store.get('any|key'), isNull);
       expect(await store.has('any|key'), isFalse);
     });
+
+    test('SecureCredentialStore.get 并发同时发起账号与密码 Keystore 读取', () async {
+      final storage = _ConcurrentSecureStorage();
+      final store = SecureCredentialStore(storage);
+
+      final future = store.get('20240001');
+      expect(storage.startedKeys.length, 2);
+
+      storage.completers[storage.startedKeys[0]]!.complete('20240001');
+      storage.completers[storage.startedKeys[1]]!.complete('secret');
+
+      final creds = await future;
+      expect(creds, isNotNull);
+      expect(creds!.username, '20240001');
+      expect(creds.password, 'secret');
+    });
   });
+}
+
+class _ConcurrentSecureStorage extends Fake implements FlutterSecureStorage {
+  final List<String> startedKeys = <String>[];
+  final Map<String, Completer<String?>> completers =
+      <String, Completer<String?>>{};
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) {
+    startedKeys.add(key);
+    final c = Completer<String?>();
+    completers[key] = c;
+    return c.future;
+  }
 }

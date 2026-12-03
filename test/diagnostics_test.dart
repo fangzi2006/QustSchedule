@@ -1,12 +1,17 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qustschedule/pages/debug_page.dart';
+import 'package:qustschedule/src/academic_cache.dart';
+import 'package:qustschedule/src/app_model.dart';
 import 'package:qustschedule/src/diagnostics/diagnostic_collector.dart';
 import 'package:qustschedule/src/diagnostics/diagnostic_controller.dart';
 import 'package:qustschedule/src/diagnostics/diagnostic_models.dart';
+import 'package:qustschedule/src/preferences_repository.dart';
+import 'package:qustschedule/src/schedule_cache.dart';
 import 'package:qustschedule/src/schedule_service.dart';
 import 'package:zf_academic/zf_academic_io.dart';
 
@@ -229,6 +234,64 @@ void main() {
       expect(find.textContaining('/jwglxt/ok'), findsNothing);
       expect(find.textContaining('服务器异常'), findsOneWidget);
       expect(find.textContaining('live_relogin_failed'), findsOneWidget);
+    });
+
+    testWidgets('DebugPage 原始行折叠态不生成缩进 JSON，展开后才懒格式化', (tester) async {
+      const baseUrl = 'https://jw.example.edu.cn/jwglxt';
+      final backend = FakeBackend();
+      backend.lastScheduleRawBody = '{"kbList":[]}';
+      backend.lastScheduleRows = List<Map<String, dynamic>>.generate(
+        25,
+        (i) => <String, dynamic>{
+          'kcmc': '课程_$i',
+          'xqj': '1',
+          'jcs': '1-2',
+          'zcd': '1-16周',
+          'uniqueMarker': 'SECRET_INDENT_MARKER_$i',
+        },
+      );
+      final repo = FakeSessionRepository(snapshotOf(baseUrl));
+      final creds = InMemoryCredentialStore();
+      final model = AppModel(
+        service: ScheduleService(
+          credentials: creds,
+          cookieStorage: repo,
+          backendFactory: (_) => backend,
+          baseUrl: baseUrl,
+        ),
+        repository: repo,
+        credentials: creds,
+        preferences: Preferences.inMemory(),
+        scheduleCache: FakeScheduleCache(
+          CachedSchedule(
+            baseUrl: baseUrl,
+            schedule: sampleSchedule(),
+            fetchedAt: DateTime.now(),
+          ),
+        ),
+        examCache: InMemoryExamCache(),
+        gradesCache: InMemoryGradesCache(),
+        schoolBaseUrl: baseUrl,
+      );
+      addTearDown(model.dispose);
+      await model.boot();
+      await model.loadScheduleForTest();
+
+      await tester.pumpWidget(wrap(DebugPage(model: model)));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(Tab, '课表与学业'));
+      await tester.pumpAndSettle();
+
+      // 折叠态看不到内部缩进字段名。
+      expect(find.textContaining('SECRET_INDENT_MARKER_0'), findsNothing);
+      expect(find.text('复制这行 JSON'), findsNothing);
+
+      await tester.tap(find.textContaining('课程_0').first);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('SECRET_INDENT_MARKER_0'), findsOneWidget);
+      expect(find.text('复制这行 JSON'), findsOneWidget);
     });
   });
 }

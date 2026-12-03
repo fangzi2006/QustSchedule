@@ -9,9 +9,12 @@
 ///   系统超大字体免疫（TextScaler 2.0 无溢出）以及 14 天过期快照提示。
 library;
 
+import 'dart:isolate';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qustschedule/pages/widget_settings_page.dart';
+import 'package:qustschedule/src/academic_cache.dart';
 import 'package:qustschedule/src/app_model.dart';
 import 'package:qustschedule/src/preferences_repository.dart';
 import 'package:qustschedule/src/reschedule.dart';
@@ -22,6 +25,7 @@ import 'package:qustschedule/src/widget_service.dart';
 import 'package:qustschedule/src/widget_style.dart';
 import 'package:qustschedule/theme/app_theme.dart';
 import 'package:qustschedule/widgets/desktop_widget_preview.dart';
+import 'package:qustschedule/widgets/page_skeleton.dart';
 import 'package:zf_academic/zf_academic_io.dart';
 
 import 'support/fake_backend.dart';
@@ -1458,4 +1462,314 @@ void main() {
       expect(tallMaxLines, lessThanOrEqualTo(12));
     });
   });
+
+  group('小组件后台快照计算、懒构建与跨边界拖动', () {
+    AppModel createEmptyModel() {
+      final repo = FakeSessionRepository();
+      final creds = InMemoryCredentialStore();
+      return AppModel(
+        service: ScheduleService(
+          credentials: creds,
+          cookieStorage: repo,
+          backendFactory: (_) => FakeBackend(),
+          baseUrl: _baseUrl,
+        ),
+        repository: repo,
+        credentials: creds,
+        preferences: Preferences.inMemory(),
+        scheduleCache: FakeScheduleCache(),
+        examCache: InMemoryExamCache(),
+        gradesCache: InMemoryGradesCache(),
+        schoolBaseUrl: _baseUrl,
+      );
+    }
+
+    test(
+      'computeWidgetSettingsSnapshots 可在真实后台 Isolate 中并行计算含课程/调课/考试的真实快照与示例快照',
+      () async {
+        final clock = samplePreviewClock();
+        final input = WidgetSnapshotInput.signedIn(
+          termId: '2026-2027-1',
+          entries: const <ScheduleEntry>[
+            ScheduleEntry(
+              id: 'c1',
+              name: '高等数学',
+              day: 1,
+              startPeriod: 1,
+              endPeriod: 2,
+              weeks: <int>[1, 2, 3, 4],
+              location: '弘毅楼 C101',
+              teacher: '张老师',
+            ),
+          ],
+          reschedules: const <RescheduleRule>[
+            RescheduleRule(
+              id: 'r1',
+              fromMonth: 9,
+              fromDay: 7,
+              toMonth: 9,
+              toDay: 12,
+            ),
+          ],
+          termStart: DateTime(2026, 9, 7),
+          timetables: defaultTimetables(),
+          sectionCounts: defaultSectionCounts,
+          maxWeek: 20,
+          styles: DesktopWidgetConfigSet.defaults(),
+          now: DateTime(2026, 9, 7, 8, 0),
+          exams: <ExamItem>[
+            ExamItem(
+              courseName: '高等数学期末',
+              startTime: DateTime(2026, 9, 9, 9, 0),
+              endTime: DateTime(2026, 9, 9, 11, 0),
+              rawTimeStr: '2026-09-09(09:00-11:00)',
+              classroom: '弘毅楼 A201',
+              seatNumber: '12',
+              examForm: '闭卷',
+            ),
+          ],
+        );
+
+        final result = await Isolate.run(
+          () => computeWidgetSettingsSnapshots(clock, input),
+        );
+        expect(result.sample.days, isNotEmpty);
+        expect(result.real, isNotNull);
+        expect(result.real!.signedIn, isTrue);
+        expect(result.real!.days, isNotEmpty);
+      },
+    );
+
+    testWidgets('WidgetSettingsPage 落稳帧通过 SliverChildBuilderDelegate 懒构建屏外分组', (
+      tester,
+    ) async {
+      final model = createEmptyModel();
+      await model.boot();
+      final widgetService = DesktopWidgetService(
+        model: model,
+        gateway: FakeDesktopWidgetGateway(
+          pinnedCounts: const <DesktopWidgetKind, int>{
+            DesktopWidgetKind.today: 2,
+          },
+        ),
+        debounce: const Duration(milliseconds: 1),
+      );
+      addTearDown(() {
+        widgetService.dispose();
+        model.dispose();
+      });
+
+      await tester.pumpWidget(
+        _wrapApp(
+          WidgetSettingsPage(model: model, widgetService: widgetService),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final customScrollView = tester.widget<CustomScrollView>(
+        find.byType(CustomScrollView),
+      );
+      final settingsSliverList =
+          (customScrollView.slivers.last as SliverPadding).child! as SliverList;
+      expect(settingsSliverList.delegate, isA<SliverChildBuilderDelegate>());
+
+      // 首屏可见顶部引导与精选预设，但屏外底部的「内容显示」与「恢复默认」尚未建树。
+      expect(find.text('精选预设'), findsOneWidget);
+      expect(find.text('内容显示'), findsNothing);
+      expect(find.text('恢复「今日课表」默认样式'), findsNothing);
+
+      // 向下滚动后按需构建屏外分组与底部恢复按钮。
+      await tester.scrollUntilVisible(
+        find.text('恢复「今日课表」默认样式'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('内容显示'), findsOneWidget);
+      expect(find.text('恢复「今日课表」默认样式'), findsOneWidget);
+    });
+
+    testWidgets('WidgetSettingsPage 入场滑行中途源数据更新不抢占 UI 线程同步建快照，落稳后自动补齐最新数据', (
+      tester,
+    ) async {
+      final model = createEmptyModel();
+      await model.boot();
+      final widgetService = _SpySnapshotWidgetService(
+        model: model,
+        gateway: FakeDesktopWidgetGateway(
+          pinnedCounts: const <DesktopWidgetKind, int>{
+            DesktopWidgetKind.today: 2,
+          },
+        ),
+        debounce: const Duration(seconds: 10),
+        now: () => DateTime(2026, 9, 9, 10, 0),
+      );
+      addTearDown(() {
+        widgetService.dispose();
+        model.dispose();
+      });
+
+      await tester.pumpWidget(
+        _wrapApp(
+          Builder(
+            builder: (context) => Center(
+              child: ElevatedButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => WidgetSettingsPage(
+                      model: model,
+                      widgetService: widgetService,
+                    ),
+                  ),
+                ),
+                child: const Text('打开小组件设置'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('打开小组件设置'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+
+      // 入场动画进行中：后台已完成初始快照捕获，但 UI 线程未执行同步 buildSnapshot。
+      expect(find.byType(PreviewSettingsTransitionPlaceholder), findsOneWidget);
+      expect(widgetService.captureInputCalls, 1);
+      expect(widgetService.syncBuildCalls, 0);
+
+      // 在 260ms 滑入中途更新课表源数据并触发 model.notifyListeners()：
+      // 绝不在滑入帧同步执行 buildSnapshot() 或中途切换页面主体。
+      model.hydrateForTest(
+        schedule: sampleSchedule(),
+        termStart: DateTime(2026, 9, 7),
+        week: 1,
+      );
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(widgetService.syncBuildCalls, 0);
+      expect(find.byType(PreviewSettingsTransitionPlaceholder), findsOneWidget);
+
+      // 动画落稳后一次性补齐最新真实快照并自动切换为「实时课表」。
+      await tester.pumpAndSettle();
+      expect(widgetService.syncBuildCalls, 1);
+      expect(find.text('实时课表'), findsOneWidget);
+
+      // 先卸载页面并释放 10s 防抖定时器，避免触发测试框架 pending timer 断言。
+      await tester.pumpWidget(const SizedBox.shrink());
+      widgetService.dispose();
+    });
+
+    testWidgets('WidgetSettingsPage 在窄分屏与桌面大视口下跨 0% 不透明度边界拖动滑块不丢手势、无溢出', (
+      tester,
+    ) async {
+      for (final size in const <Size>[Size(360, 520), Size(1280, 900)]) {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final model = createEmptyModel();
+        await model.boot();
+        final widgetService = DesktopWidgetService(
+          model: model,
+          gateway: FakeDesktopWidgetGateway(
+            pinnedCounts: const <DesktopWidgetKind, int>{
+              DesktopWidgetKind.today: 2,
+            },
+          ),
+          debounce: const Duration(milliseconds: 1),
+        );
+
+        await tester.pumpWidget(
+          _wrapApp(
+            WidgetSettingsPage(model: model, widgetService: widgetService),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final scrollable = find.byType(Scrollable).first;
+        // 先滚动构建出「背景不透明度」与对应滑块，再确保滑块完整落在吸顶预览区下方。
+        await tester.scrollUntilVisible(
+          find.text('背景不透明度'),
+          80,
+          scrollable: scrollable,
+        );
+        await tester.pumpAndSettle();
+        final opacitySlider = find.byType(Slider).first;
+        final headerBottom = tester.getBottomLeft(find.text('添加到桌面')).dy + 16;
+        // 若滑块仍被底部截断则继续上拉，若被吸顶预览压住则下移露出。
+        for (var guard = 0; guard < 8; guard++) {
+          final rect = tester.getRect(opacitySlider);
+          if (rect.top >= headerBottom && rect.bottom <= size.height - 4) {
+            break;
+          }
+          final dy = rect.bottom > size.height - 4 ? -48.0 : 48.0;
+          await tester.drag(scrollable, Offset(0, dy));
+          await tester.pumpAndSettle();
+        }
+        expect(find.text('背景不透明度'), findsOneWidget);
+        expect(find.text('卡片圆角'), findsOneWidget);
+
+        // 持续按住「背景不透明度」滑块拖至 0%（折叠卡片圆角）再拉回约 50% 后松手落盘。
+        final sliderRect = tester.getRect(opacitySlider);
+        final gesture = await tester.startGesture(sliderRect.center);
+        await tester.pump();
+        await gesture.moveTo(Offset(sliderRect.left + 8, sliderRect.center.dy));
+        await tester.pump();
+        expect(find.text('0%'), findsOneWidget);
+        expect(find.text('卡片圆角'), findsNothing);
+        expect(tester.takeException(), isNull);
+
+        await gesture.moveTo(sliderRect.center);
+        await tester.pump();
+        expect(find.text('卡片圆角'), findsOneWidget);
+
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          model.widgetStyleOf(DesktopWidgetKind.today).backgroundOpacity,
+          greaterThan(0.2),
+        );
+
+        // 滚至底部校验懒构建的「排版与字号」与「恢复默认」均正常。
+        await tester.scrollUntilVisible(
+          find.text('恢复「今日课表」默认样式'),
+          240,
+          scrollable: scrollable,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('恢复「今日课表」默认样式'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        widgetService.dispose();
+        model.dispose();
+      }
+    });
+  });
+}
+
+class _SpySnapshotWidgetService extends DesktopWidgetService {
+  _SpySnapshotWidgetService({
+    required super.model,
+    required super.gateway,
+    super.debounce,
+    super.now,
+  });
+
+  int captureInputCalls = 0;
+  int syncBuildCalls = 0;
+
+  @override
+  WidgetSnapshotInput? captureSnapshotInput() {
+    captureInputCalls++;
+    return super.captureSnapshotInput();
+  }
+
+  @override
+  WidgetSnapshot? buildSnapshot() {
+    syncBuildCalls++;
+    return super.buildSnapshot();
+  }
 }

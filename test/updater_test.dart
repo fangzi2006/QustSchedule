@@ -133,6 +133,40 @@ void main() {
       }
     });
 
+    test(
+      'UpdateService.cleanOldUpdateFiles 异步清理过期产物与 .part 碎片并保留当前版本',
+      () async {
+        final dir = await Directory.systemTemp.createTemp(
+          'boost_update_clean_',
+        );
+        try {
+          final oldApk = File('${dir.path}/QustSchedule_1.4.0.apk')
+            ..writeAsStringSync('old');
+          final currentExe = File('${dir.path}/QustSchedule_1.5.0.exe')
+            ..writeAsStringSync('cur');
+          final newerExe = File('${dir.path}/QustSchedule_1.6.0.exe')
+            ..writeAsStringSync('new');
+          final partFile = File('${dir.path}/QustSchedule_1.6.0.exe.part')
+            ..writeAsStringSync('part');
+
+          final deleted = await UpdateService.cleanOldUpdateFiles(
+            currentVersion: '1.5.0',
+            targetDirectory: dir,
+          );
+
+          expect(deleted, 3);
+          expect(oldApk.existsSync(), isFalse);
+          expect(currentExe.existsSync(), isFalse);
+          expect(partFile.existsSync(), isFalse);
+          expect(newerExe.existsSync(), isTrue);
+        } finally {
+          if (dir.existsSync()) {
+            await dir.delete(recursive: true);
+          }
+        }
+      },
+    );
+
     test('产物大小、下载进度格式化与 Windows 架构产物智能匹配（安装版 vs 便携版）', () {
       const a1 = ReleaseAsset(
         name: 'a',

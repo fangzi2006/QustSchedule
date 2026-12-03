@@ -83,17 +83,17 @@
 ## 四、CI 与一键验证命令
 
 - **统一验证入口（[`tool/verify.dart`](tool/verify.dart)）**：本地开发与 CI `test` job 共用同一套门禁逻辑，避免命令漂移。
-- **CI（[`.github/workflows/build-release.yml`](.github/workflows/build-release.yml)）**：改 `**.md` 不触发；非 PR 触发 `test` + `build-android` + `build-windows` 并行（`test` 失败即 `fail-fast` 中止打包），`test` 调用 `dart run tool/verify.dart --lint-only` 与 `--tests-only`；PR 额外跑 `verify-android`（`flutter build apk --debug --config-only` + `./android/gradlew -p android :app:processDebugManifest :app:compileDebugKotlin`）；`v*` 标签全绿校验版本号一致后发 Release。
+- **CI（[`.github/workflows/build-release.yml`](.github/workflows/build-release.yml)）**：改 `**.md` 不触发；非 PR 触发 `test` + `build-android` + `build-windows` 并行（`test` 失败即 `fail-fast` 中止打包），`test` 调用 `dart run tool/verify.dart --lint-only` 与 `--tests-only`；`verify-android`（PR）与 `build-android`（打包前）执行 Android Kotlin JVM 单测（`:app:testDebugUnitTest`）；`v*` 标签全绿校验版本号一致后发 Release（代理域名经 `env.RELEASE_PROXY` 统一配置）。
 - **代理 502 处理**：`$env:HTTP_PROXY=''; $env:HTTPS_PROXY=''; $env:NO_PROXY='127.0.0.1,localhost'`。
 
 ```powershell
-# 日常快速门禁（L0 格式/分析 + Windows 编码检查 + 架构守卫，<15s）
+# 日常快速门禁（L0 格式/分析 + 架构与 Windows 编码守卫，<15s）
 dart run tool/verify.dart --quick
 
-# 完整验证（L0 + zf_academic + 主工程全量测试）
+# 完整验证（L0 + zf_academic + 主工程全量测试，默认按 CPU 自动并发，可用 -j N 覆盖）
 dart run tool/verify.dart --full
 
-# 改 android/ 或升 SDK 时追加原生校验（可选再加 --probe 检查 ../tools/probe）
+# 改 android/ 或升 SDK 时追加原生校验与 Kotlin JVM 单测（可选再加 --probe 检查 ../tools/probe）
 dart run tool/verify.dart --full --android
 
 # 仓库洁净检查
