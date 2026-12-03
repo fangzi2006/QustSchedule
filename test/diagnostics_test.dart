@@ -1,17 +1,20 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:qustschedule/pages/debug_page.dart';
+import 'package:qustschedule/src/diagnostics/diagnostic_collector.dart';
 import 'package:qustschedule/src/diagnostics/diagnostic_controller.dart';
 import 'package:qustschedule/src/diagnostics/diagnostic_models.dart';
-import 'package:qustschedule/src/diagnostics/diagnostic_report.dart';
 import 'package:qustschedule/src/schedule_service.dart';
 import 'package:zf_academic/zf_academic_io.dart';
 
 import 'support/fake_backend.dart';
+import 'support/widget_test_helpers.dart';
 
 void main() {
-  group('DiagnosticModels 脱敏红线', () {
+  group('DiagnosticModels 脱敏红线与快照采集', () {
     test('redactSensitiveText 与 redactSensitiveMap 遮蔽密码、Cookie 值与 token', () {
       const rawText =
           'Cookie: JSESSIONID=ABC12345; csrftoken=SECRET_CSRF; password=my_pw; mm=HEX';
@@ -36,51 +39,20 @@ void main() {
       expect(nested['ok'], isTrue);
     });
 
-    test('buildDiagnosticJsonPayload 默认脱敏学号姓名且不含原始响应', () {
-      final payload = buildDiagnosticJsonPayload(
-        options: const DiagnosticExportOptions(),
-        appVersion: '1.5.5+41',
-        platform: 'windows',
-        schoolBaseUrl: 'https://jw.example.edu.cn/jwglxt',
-        appStatus: 'ready',
-        errorCode: '',
-        message: 'password=123',
+    test('collectDiagnosticSnapshot 默认脱敏学号姓名且不含原始响应', () {
+      final model = buildModel();
+      model.hydrateForTest(
+        schedule: sparseSchedule(),
         studentId: '2024010203',
         studentName: '张三丰',
-        termId: '2026-2027-1',
-        week: 2,
-        maxWeek: 18,
-        termStart: DateTime.utc(2026, 9, 7),
-        authEpoch: 1,
-        sessionVersion: 2,
-        reloginEpoch: 0,
-        breakerOpen: false,
-        recentAuthFailures: 0,
-        cookieMeta: const <CookieMeta>[
-          CookieMeta(
-            name: 'JSESSIONID',
-            domain: 'jw.example.edu.cn',
-            path: '/',
-            hostOnly: true,
-            secure: true,
-            httpOnly: true,
-          ),
-        ],
-        healthChecks: const <HealthCheckItem>[],
-        requestLog: const <RequestLog>[],
-        currentEvents: const <DiagnosticEvent>[],
-        previousEvents: const <DiagnosticEvent>[],
-        storageReport: null,
-        preferencesJson: const <String, Object?>{},
-        rawScheduleBody: 'RAW_SECRET_BODY',
       );
-      final encoded = jsonEncode(payload);
+      final snap = collectDiagnosticSnapshot(model: model, platform: 'windows');
+      final encoded = jsonEncode(snap.toExportJson());
       expect(encoded, isNot(contains('2024010203')));
       expect(encoded, isNot(contains('张三丰')));
-      expect(encoded, isNot(contains('password=123')));
-      expect(encoded, isNot(contains('RAW_SECRET_BODY')));
       expect(encoded, contains('2024****03'));
       expect(encoded, contains('张**'));
+      expect(encoded, isNot(contains('"rawBodies"')));
     });
   });
 
@@ -165,6 +137,98 @@ void main() {
       final probe = await service.probeSchool();
       expect(probe.reachable, isTrue);
       service.dispose();
+    });
+  });
+
+  group('DebugPage 统一时间线、实时闭环与导出弹窗', () {
+    testWidgets('导出弹窗展示 3 开关与 2 按钮，点击复制将合法 JSON 写入剪贴板', (tester) async {
+      String? copiedText;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'Clipboard.setData') {
+              copiedText = (call.arguments as Map<Object?, Object?>)['text']
+                  ?.toString();
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      final model = buildModel();
+      await tester.pumpWidget(wrap(DebugPage(model: model)));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('导出'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('脱敏学号与姓名'), findsOneWidget);
+      expect(find.text('包含上一次会话事件'), findsOneWidget);
+      expect(find.text('附带原始教务响应'), findsOneWidget);
+      expect(find.text('复制'), findsOneWidget);
+      expect(find.text('保存为文件'), findsOneWidget);
+      expect(find.text('复制 Markdown 摘要'), findsNothing);
+
+      await tester.tap(find.text('复制'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('导出诊断包'), findsNothing);
+      expect(copiedText, isNotNull);
+      final decoded = jsonDecode(copiedText!) as Map<String, dynamic>;
+      expect(decoded['exportedAt'], isA<String>());
+      expect(decoded['environment'], isA<Map<String, dynamic>>());
+      expect(decoded['healthChecks'], isA<List<dynamic>>());
+    });
+
+    testWidgets('统一时间线合流展示 HTTP 与诊断事件，新增事件实时刷新且支持仅异常过滤', (tester) async {
+      final model = buildModel();
+      model.requestLog.add(
+        const RequestLog(
+          method: 'GET',
+          url: 'https://jw.example.edu.cn/jwglxt/ok',
+          status: 200,
+          purpose: RequestPurpose.query,
+          timestampMs: 1000,
+        ),
+      );
+      model.requestLog.add(
+        const RequestLog(
+          method: 'POST',
+          url: 'https://jw.example.edu.cn/jwglxt/fail',
+          status: 500,
+          purpose: RequestPurpose.auth,
+          issue: '服务器异常',
+          timestampMs: 2000,
+        ),
+      );
+
+      await tester.pumpWidget(wrap(DebugPage(model: model)));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('请求与事件'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('服务器异常'), findsOneWidget);
+      expect(find.textContaining('/jwglxt/ok'), findsOneWidget);
+
+      // 运行时新写入事件：无需重新进入页面即可实时出现。
+      model.diagnostics.record(
+        DiagnosticCategory.auth,
+        'live_relogin_failed',
+        level: DiagLevel.error,
+        message: '实时重登失败',
+      );
+      await tester.pump();
+      expect(find.textContaining('live_relogin_failed'), findsOneWidget);
+
+      // 切换「仅异常」过滤掉正常 200 请求，保留 500 请求与 error 事件。
+      await tester.tap(find.text('仅异常'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('/jwglxt/ok'), findsNothing);
+      expect(find.textContaining('服务器异常'), findsOneWidget);
+      expect(find.textContaining('live_relogin_failed'), findsOneWidget);
     });
   });
 }

@@ -1,11 +1,11 @@
-/// 诊断事件总线、跨会话轻量持久化与存储体检控制器。
+/// 诊断事件总线、内存环形缓冲、跨会话持久化、存储体检与诊断包导出。
 library;
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show ChangeNotifier;
+import 'package:flutter/foundation.dart';
 
 import '../preferences_repository.dart';
 import '../safe_json_file.dart';
@@ -14,147 +14,157 @@ import 'diagnostic_models.dart';
 
 class DiagnosticController extends ChangeNotifier {
   DiagnosticController({String? sessionId})
-    : sessionId =
-          sessionId ?? DateTime.now().millisecondsSinceEpoch.toRadixString(36);
+    : sessionId = sessionId ?? _defaultSessionId();
 
   static const int maxMemoryEvents = 250;
   static const int maxPersistedEventsPerSession = 120;
   static const int maxExportFiles = 5;
+  static const Duration _flushDelay = Duration(seconds: 2);
 
   final String sessionId;
+  int _seq = 0;
   final List<DiagnosticEvent> _events = <DiagnosticEvent>[];
   List<DiagnosticEvent> _previousSessionEvents = const <DiagnosticEvent>[];
-
-  int _nextId = 1;
   Directory? _supportDir;
   SafeJsonFile? _logFile;
   Timer? _flushTimer;
   bool _disposed = false;
 
+  static String _defaultSessionId() =>
+      DateTime.now().millisecondsSinceEpoch.toRadixString(36);
+
   List<DiagnosticEvent> get events =>
       List<DiagnosticEvent>.unmodifiable(_events);
 
-  List<DiagnosticEvent> get previousSessionEvents =>
-      List<DiagnosticEvent>.unmodifiable(_previousSessionEvents);
+  List<DiagnosticEvent> get previousSessionEvents => _previousSessionEvents;
 
   Directory? get supportDirectory => _supportDir;
+
+  Future<void> bindDirectory(Directory dir) async {
+    if (_disposed) return;
+    _supportDir = dir;
+    _logFile = SafeJsonFile(
+      File('${dir.path}${Platform.pathSeparator}debug-events.json'),
+    );
+    await _loadPreviousSession();
+    if (_events.isNotEmpty) _scheduleFlush();
+  }
+
+  Future<void> _loadPreviousSession() async {
+    final file = _logFile;
+    if (file == null || _disposed) return;
+    final res = await file.readJson(isValid: (d) => d is Map);
+    if (_disposed || res.data is! Map) return;
+    final map = Map<String, dynamic>.from(res.data as Map);
+    final savedSessionId = map['currentSessionId'] as String?;
+    final raw = savedSessionId != null && savedSessionId != sessionId
+        ? map['currentEvents']
+        : map['previousEvents'];
+    if (raw is List) {
+      _previousSessionEvents = raw
+          .whereType<Map<Object?, Object?>>()
+          .map(
+            (e) => DiagnosticEvent.fromJson(
+              Map<String, Object?>.from(e.cast<String, Object?>()),
+            ),
+          )
+          .toList(growable: false);
+      notifyListeners();
+    }
+  }
 
   void record(
     DiagnosticCategory category,
     String event, {
     DiagLevel level = DiagLevel.info,
     String message = '',
-    Map<String, Object?>? data,
+    Map<String, Object?> data = const <String, Object?>{},
   }) {
     if (_disposed) return;
-    final sanitizedMessage = redactSensitiveText(message);
-    final sanitizedData = data == null || data.isEmpty
-        ? const <String, Object?>{}
-        : redactSensitiveMap(data);
-    final entry = DiagnosticEvent(
-      id: _nextId++,
-      sessionId: sessionId,
-      timestampMs: DateTime.now().millisecondsSinceEpoch,
-      level: level,
-      category: category,
-      event: event,
-      message: sanitizedMessage,
-      data: sanitizedData,
+    _events.add(
+      DiagnosticEvent(
+        id: ++_seq,
+        sessionId: sessionId,
+        timestampMs: DateTime.now().millisecondsSinceEpoch,
+        level: level,
+        category: category,
+        event: event,
+        message: redactSensitiveText(message),
+        data: data.isEmpty
+            ? const <String, Object?>{}
+            : redactSensitiveMap(data),
+      ),
     );
-    _events.add(entry);
     if (_events.length > maxMemoryEvents) {
       _events.removeRange(0, _events.length - maxMemoryEvents);
     }
-    _scheduleFlush();
     notifyListeners();
+    _scheduleFlush();
   }
 
-  Future<void> bindDirectory(Directory directory) async {
-    if (_disposed) return;
-    _supportDir = directory;
-    final file = File(
-      '${directory.path}${Platform.pathSeparator}debug-events.json',
+  void recordError(
+    DiagnosticCategory category,
+    String event,
+    Object error, {
+    StackTrace? stackTrace,
+    String message = '',
+  }) {
+    final stack = stackTrace?.toString() ?? '';
+    final lines = stack.isEmpty
+        ? const <String>[]
+        : stack.split('\n').take(6).toList(growable: false);
+    record(
+      category,
+      event,
+      level: DiagLevel.error,
+      message: message.isEmpty ? '$error' : message,
+      data: <String, Object?>{
+        'error': '$error',
+        if (lines.isNotEmpty) 'stack': lines,
+      },
     );
-    final safeFile = SafeJsonFile(file, keepBackup: false);
-    _logFile = safeFile;
-
-    try {
-      final res = await safeFile.readJson(isValid: (decoded) => decoded is Map);
-      if (_disposed) return;
-      final data = res.data;
-      if (data is Map) {
-        final currentList = data['current'];
-        if (currentList is List) {
-          final parsed = <DiagnosticEvent>[];
-          for (final item in currentList) {
-            if (item is Map<String, dynamic>) {
-              parsed.add(DiagnosticEvent.fromJson(item));
-            } else if (item is Map) {
-              parsed.add(
-                DiagnosticEvent.fromJson(item.map((k, v) => MapEntry('$k', v))),
-              );
-            }
-          }
-          if (parsed.isNotEmpty) {
-            _previousSessionEvents = List<DiagnosticEvent>.unmodifiable(
-              parsed.length > maxPersistedEventsPerSession
-                  ? parsed.sublist(parsed.length - maxPersistedEventsPerSession)
-                  : parsed,
-            );
-            notifyListeners();
-          }
-        }
-      }
-    } catch (_) {
-      // 读取旧诊断日志失败绝不影响主流程
-    }
-    _scheduleFlush();
   }
 
   void _scheduleFlush() {
-    if (_disposed || _logFile == null) return;
+    if (_logFile == null || _disposed) return;
     _flushTimer?.cancel();
-    _flushTimer = Timer(
-      const Duration(milliseconds: 1200),
-      () => unawaited(flushNow()),
-    );
+    _flushTimer = Timer(_flushDelay, () => unawaited(flushNow()));
   }
 
   Future<void> flushNow() async {
     _flushTimer?.cancel();
     _flushTimer = null;
-    final safeFile = _logFile;
-    if (_disposed || safeFile == null) return;
+    final file = _logFile;
+    if (file == null || _disposed) return;
+    final currentSlice = _events.length > maxPersistedEventsPerSession
+        ? _events.sublist(_events.length - maxPersistedEventsPerSession)
+        : List<DiagnosticEvent>.of(_events);
+    final prevSlice =
+        _previousSessionEvents.length > maxPersistedEventsPerSession
+        ? _previousSessionEvents.sublist(
+            _previousSessionEvents.length - maxPersistedEventsPerSession,
+          )
+        : _previousSessionEvents;
     try {
-      final tailCurrent = _events.length > maxPersistedEventsPerSession
-          ? _events.sublist(_events.length - maxPersistedEventsPerSession)
-          : List<DiagnosticEvent>.of(_events);
-      final tailPrevious =
-          _previousSessionEvents.length > maxPersistedEventsPerSession
-          ? _previousSessionEvents.sublist(
-              _previousSessionEvents.length - maxPersistedEventsPerSession,
-            )
-          : _previousSessionEvents;
-      await safeFile.writeJson(
+      await file.writeJson(
         () => <String, Object?>{
-          'v': 1,
-          'sessionId': sessionId,
+          'schemaVersion': 1,
+          'currentSessionId': sessionId,
           'updatedAtMs': DateTime.now().millisecondsSinceEpoch,
-          'current': tailCurrent.map((e) => e.toJson()).toList(growable: false),
-          'previous': tailPrevious
+          'currentEvents': currentSlice
+              .map((e) => e.toJson())
+              .toList(growable: false),
+          'previousEvents': prevSlice
               .map((e) => e.toJson())
               .toList(growable: false),
         },
       );
-    } catch (_) {
-      // 落盘失败静默忽略
-    }
+    } catch (_) {}
   }
 
   void clearMemoryEvents() {
     if (_disposed) return;
     _events.clear();
-    _scheduleFlush();
     notifyListeners();
   }
 
@@ -170,14 +180,14 @@ class DiagnosticController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  /// 异步检查持久化文件、备份文件与凭据键存在性（不读取密码明文）。
-  Future<StorageInspectionReport> inspectStorage({
+  /// 轻量扫描本地数据文件与凭据键存在性（绝不读取密码明文）。
+  Future<Map<String, Object?>> inspectStorage({
     required Preferences prefs,
     required ScheduleService service,
     required String account,
   }) async {
     final dir = _supportDir;
-    const fileNames = <String>[
+    const names = <String>[
       'app_prefs.json',
       'zf-session.json',
       'zf-schedule-cache.json',
@@ -185,118 +195,84 @@ class DiagnosticController extends ChangeNotifier {
       'zf-grades-cache.json',
       'debug-events.json',
     ];
-
-    final files = <StorageFileStatus>[];
+    final files = <Map<String, Object?>>[];
     if (dir != null) {
-      for (final name in fileNames) {
-        final primary = File('${dir.path}${Platform.pathSeparator}$name');
-        final backup = File('${primary.path}.bak');
+      for (final name in names) {
+        final f = File('${dir.path}${Platform.pathSeparator}$name');
+        final bak = File('${f.path}.bak');
         var exists = false;
         var bytes = 0;
-        DateTime? modifiedAt;
-        var hasBackup = false;
-        var backupBytes = 0;
+        var hasBak = false;
         try {
-          exists = await primary.exists();
-          if (exists) {
-            final stat = await primary.stat();
-            bytes = stat.size;
-            modifiedAt = stat.modified;
-          }
-          hasBackup = await backup.exists();
-          if (hasBackup) {
-            backupBytes = await backup.length();
-          }
+          exists = await f.exists();
+          if (exists) bytes = await f.length();
+          hasBak = await bak.exists();
         } catch (_) {}
-        files.add(
-          StorageFileStatus(
-            fileName: name,
-            exists: exists,
-            bytes: bytes,
-            modifiedAt: modifiedAt,
-            hasBackup: hasBackup,
-            backupBytes: backupBytes,
-            note: name == 'app_prefs.json' && prefs.didResetFromCorruption
-                ? '曾因损坏自动重置'
-                : '',
-          ),
-        );
+        files.add(<String, Object?>{
+          'file': name,
+          'exists': exists,
+          'bytes': bytes,
+          'hasBackup': hasBak,
+        });
       }
     }
 
-    var canonicalPresent = false;
-    var fallbackPresent = false;
+    var matched = 'none';
     try {
-      final canonicalKey = service.canonicalAccountKeyForDebug(
-        username: account,
-      );
-      canonicalPresent = await service.credentials.has(canonicalKey);
-      if (!canonicalPresent) {
-        for (final key in service.fallbackAccountKeysForDebug(
+      if (await service.credentials.has(
+        service.canonicalAccountKeyForDebug(username: account),
+      )) {
+        matched = 'canonical';
+      } else {
+        for (final k in service.fallbackAccountKeysForDebug(
           username: account,
         )) {
-          if (await service.credentials.has(key)) {
-            fallbackPresent = true;
+          if (await service.credentials.has(k)) {
+            matched = 'fallback';
             break;
           }
         }
       }
     } catch (_) {}
 
-    final matchedKind = canonicalPresent
-        ? 'canonical'
-        : (fallbackPresent ? 'fallback' : 'none');
-
-    return StorageInspectionReport(
-      directoryPath: dir?.path ?? '',
-      files: List<StorageFileStatus>.unmodifiable(files),
-      credentials: CredentialPresenceReport(
-        canonicalPresent: canonicalPresent,
-        fallbackPresent: fallbackPresent,
-        matchedKind: matchedKind,
-      ),
-      preferencesCorrupted: prefs.didResetFromCorruption,
-    );
+    return <String, Object?>{
+      'directory': dir?.path ?? '',
+      'preferencesCorrupted': prefs.didResetFromCorruption,
+      'credentialMatchedKind': matched,
+      'files': files,
+    };
   }
 
-  /// 将 JSON 诊断包写入本地 `diagnostics/` 目录并保留最近 5 份。
+  /// 将诊断 JSON 写入 `diagnostics/` 并保留最近 5 份，返回文件路径。
   Future<String> exportReportToFile(
     String content, {
     Directory? directory,
   }) async {
     final baseDir = directory ?? _supportDir;
-    if (baseDir == null) {
-      throw StateError('应用支持目录尚未就绪');
-    }
+    if (baseDir == null) throw StateError('应用支持目录尚未就绪');
     final outDir = Directory(
       '${baseDir.path}${Platform.pathSeparator}diagnostics',
     );
     await outDir.create(recursive: true);
 
     final now = DateTime.now();
-    String two(int v) => v.toString().padLeft(2, '0');
+    String p2(int v) => v.toString().padLeft(2, '0');
     final stamp =
-        '${now.year}${two(now.month)}${two(now.day)}-${two(now.hour)}${two(now.minute)}${two(now.second)}';
+        '${now.year}${p2(now.month)}${p2(now.day)}-${p2(now.hour)}${p2(now.minute)}${p2(now.second)}';
     final file = File(
       '${outDir.path}${Platform.pathSeparator}qustschedule-diag-$stamp.json',
     );
     await file.writeAsString(content, encoding: utf8, flush: true);
 
     try {
-      final existing = <File>[];
-      await for (final entity in outDir.list(followLinks: false)) {
-        if (entity is File && entity.path.endsWith('.json')) {
-          existing.add(entity);
-        }
-      }
-      if (existing.length > maxExportFiles) {
-        existing.sort((a, b) => a.path.compareTo(b.path));
-        for (var i = 0; i < existing.length - maxExportFiles; i++) {
-          await existing[i].delete();
-        }
+      final existing = <File>[
+        await for (final e in outDir.list(followLinks: false))
+          if (e is File && e.path.endsWith('.json')) e,
+      ]..sort((a, b) => a.path.compareTo(b.path));
+      for (var i = 0; i < existing.length - maxExportFiles; i++) {
+        await existing[i].delete();
       }
     } catch (_) {}
-
     return file.path;
   }
 

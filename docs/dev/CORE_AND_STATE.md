@@ -31,7 +31,7 @@
 | 安全凭据 | `lib/src/credentials_repository.dart` | `SecureCredentialStore` | `flutter_secure_storage` v11 (Keystore/DPAPI)，SHA-256 键名存账密 |
 | 会话快照 | `lib/src/session_repository.dart` | `SessionRepository`, `FileSessionRepository`, `LateSessionRepository` | `zf-session.json` Cookie 持久化 |
 | 安全 JSON | `lib/src/safe_json_file.dart` | `SafeJsonFile`, `SafeJsonReadResult`, `isolateJsonDecodeThreshold` (16KB) | 路径串行队列、写合并、`.tmp` 原子替换、`.bak` 自愈、`>=16KB` Isolate 解码 |
-| 诊断中心 | `lib/src/diagnostics/*.dart` | `DiagnosticController`, `DiagnosticEvent`, `evaluateHealthChecks()`, `buildDiagnosticJsonPayload()`, `buildDiagnosticMarkdownSummary()` | 250 条环形缓冲、跨会话 `debug-events.json`、存储体检与脱敏导出 |
+| 诊断中心 | `lib/src/diagnostics/*.dart` | `DiagnosticController`, `DiagnosticSnapshot`, `collectDiagnosticSnapshot()`, `evaluateHealthChecks()`, `encodePrettyJson()` | 250 条环形缓冲、跨会话 `debug-events.json`、单一真源快照采集、存储体检与脱敏 JSON 导出 |
 | 更新状态机 | `lib/src/updater/update_flow_controller.dart` | `UpdateFlowController`, `UpdateFlowStage` | 全局更新状态机：注入 `UpdaterGateway`/`isAndroid`、`_downloadEpoch`/`_isTriggeringInstall` 防竞态、后台下载与权限续装 |
 | 更新服务 | `lib/src/updater/update_service.dart` | `UpdateService`, `CancelToken` | Release 检查、代理轮询、Range 探测、`>=4MB` 3 线程分块与单流降级、旧包清理 |
 | 更新模型 | `lib/src/updater/update_models.dart` | `ReleaseAsset`, `ReleaseInfo`, `UpdateStatus`, `UpdateCheckResult`, `DownloadProgress`, `ProxyTestResult`, `UpdateProxyPreset`, `defaultUpdateProxyUrl`, `kPresetUpdateProxyEntries`, `presetUpdateProxies`, `displayProxyName`, `cleanReleaseBody` | Release 解析、预设代理真源、CI 表清洗、进度/测速模型 |

@@ -42,6 +42,23 @@ class _DataTabState extends State<_DataTab> {
     );
   }
 
+  Widget _buildRawRowTile(int index, Map<String, dynamic> row) {
+    final name = row['kcmc'] ?? row['KCMC'] ?? row['sjkcgs'] ?? '(无课程名)';
+    final day = row['xqj'] ?? row['XQJ'] ?? '?';
+    final periods =
+        row['jcs'] ?? row['JCS'] ?? row['jcor'] ?? row['JCOR'] ?? '?';
+    final weeks = row['zcd'] ?? row['ZCD'] ?? '?';
+    return _LazyJsonTile(
+      title: '$name',
+      subtitle: '#$index  周$day  第$periods节  $weeks',
+      data: row,
+      copyLabel: '复制这行 JSON',
+      copyMessage: '已复制第 $index 行',
+      inCard: true,
+      disableHeaderSelection: true,
+    );
+  }
+
   Widget _buildRawScheduleView() {
     final model = widget.model;
     final body = model.rawScheduleBody;
@@ -57,44 +74,20 @@ class _DataTabState extends State<_DataTab> {
     }
 
     final query = _rawSearch.trim().toLowerCase();
-    final matchedRows = <({int index, Map<String, dynamic> row})>[];
-    for (var i = 0; i < rows.length; i++) {
-      final row = rows[i];
-      if (query.isEmpty) {
-        matchedRows.add((index: i, row: row));
-        continue;
-      }
-      final name = '${row['kcmc'] ?? row['KCMC'] ?? ''}'.toLowerCase();
-      final day = '${row['xqj'] ?? row['XQJ'] ?? ''}'.toLowerCase();
-      if (name.contains(query) || day == query) {
-        matchedRows.add((index: i, row: row));
-      }
-    }
+    final matched = <({int index, Map<String, dynamic> row})>[
+      for (var i = 0; i < rows.length; i++)
+        if (query.isEmpty ||
+            '${rows[i]['kcmc'] ?? rows[i]['KCMC'] ?? ''}'
+                .toLowerCase()
+                .contains(query) ||
+            '${rows[i]['xqj'] ?? rows[i]['XQJ'] ?? ''}'.toLowerCase() == query)
+          (index: i, row: rows[i]),
+    ];
 
-    final headerItems = <Widget>[
-      _SectionCard(
-        title: '原始响应（${body?.length ?? 0} 字符）',
-        trailing: TactileActionButton(
-          variant: TactileActionVariant.text,
-          icon: const Icon(Icons.copy, size: 16),
-          label: const Text('复制'),
-          onPressed: body == null
-              ? null
-              : () => _copyText(context, body, '原始响应已复制'),
-        ),
-        child: _CollapsibleText(text: body ?? ''),
-      ),
+    final headers = <Widget>[
+      _CopyTextCard(title: '原始响应', text: body, copyMessage: '原始响应已复制'),
       if (termsRaw != null)
-        _SectionCard(
-          title: '学期页原文（${termsRaw.length} 字符）',
-          trailing: TactileActionButton(
-            variant: TactileActionVariant.text,
-            icon: const Icon(Icons.copy, size: 16),
-            label: const Text('复制'),
-            onPressed: () => _copyText(context, termsRaw, '学期原文已复制'),
-          ),
-          child: _CollapsibleText(text: termsRaw),
-        ),
+        _CopyTextCard(title: '学期页原文', text: termsRaw, copyMessage: '学期原文已复制'),
       Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: SelectionContainer.disabled(
@@ -110,25 +103,20 @@ class _DataTabState extends State<_DataTab> {
       ),
     ];
 
-    final hasRemarksHeader = remarkRows.isNotEmpty;
-    final headerCount = headerItems.length;
-    final kbEnd = headerCount + matchedRows.length;
-    final remarkHeaderIndex = kbEnd;
-    final totalCount = kbEnd + (hasRemarksHeader ? 1 + remarkRows.length : 0);
+    final kbEnd = headers.length + matched.length;
+    final total = kbEnd + (remarkRows.isNotEmpty ? 1 + remarkRows.length : 0);
 
     return SelectionArea(
       child: ListView.builder(
         padding: const EdgeInsets.all(12),
-        itemCount: totalCount,
+        itemCount: total,
         itemBuilder: (context, index) {
-          if (index < headerCount) {
-            return headerItems[index];
-          }
+          if (index < headers.length) return headers[index];
           if (index < kbEnd) {
-            final item = matchedRows[index - headerCount];
-            return _RawRowTile(index: item.index, row: item.row);
+            final item = matched[index - headers.length];
+            return _buildRawRowTile(item.index, item.row);
           }
-          if (hasRemarksHeader && index == remarkHeaderIndex) {
+          if (index == kbEnd) {
             return Padding(
               padding: const EdgeInsets.only(top: 12, bottom: 6),
               child: SelectionContainer.disabled(
@@ -139,8 +127,8 @@ class _DataTabState extends State<_DataTab> {
               ),
             );
           }
-          final remarkIndex = index - remarkHeaderIndex - 1;
-          return _RawRowTile(index: remarkIndex, row: remarkRows[remarkIndex]);
+          final idx = index - kbEnd - 1;
+          return _buildRawRowTile(idx, remarkRows[idx]);
         },
       ),
     );
@@ -162,13 +150,10 @@ class _DataTabState extends State<_DataTab> {
             maxWeek: maxWeek,
           )
         : const RescheduleWeekView();
-    final conflicts = conflictLayout(weekView.entries);
-    final multiSlotCount = conflicts.values
+    final multiSlotCount = conflictLayout(weekView.entries).values
         .where((slot) => slot.total > 1)
         .length;
-
     final rawTerms = model.terms?.items ?? const <Term>[];
-    final enrollmentYear = parseEnrollmentYear(model.studentId);
     final filteredTerms = rawTerms.isEmpty
         ? const <Term>[]
         : filterTerms(
@@ -176,14 +161,13 @@ class _DataTabState extends State<_DataTab> {
             studentId: model.studentId,
             currentTermId: model.termId,
           );
-    final rawWeekCount = entriesOfWeek(entries, selectedWeek).length;
     final displacedCount = weekView.conflicts.values.fold<int>(
       0,
       (sum, list) => sum + list.length,
     );
     final activeTable = model.activeTimetable;
 
-    final headerCards = <Widget>[
+    final headers = <Widget>[
       _SectionCard(
         title: '调课与冲突模拟（第 $selectedWeek 周）',
         trailing: SelectionContainer.disabled(
@@ -209,7 +193,7 @@ class _DataTabState extends State<_DataTab> {
         child: _KeyValueRows(
           rows: <(String, String)>[
             ('调课规则数', '${model.reschedules.length} 条'),
-            ('原始本周课', '$rawWeekCount 条'),
+            ('原始本周课', '${entriesOfWeek(entries, selectedWeek).length} 条'),
             ('调课后本周课', '${weekView.entries.length} 条'),
             ('被顶原课', '$displacedCount 条'),
             (
@@ -238,7 +222,7 @@ class _DataTabState extends State<_DataTab> {
               '节数对齐',
               '设置=${model.sectionCount} · 数据最大=${model.scheduleState.dataMaxPeriod} · 网格=${model.gridSectionCount}',
             ),
-            ('推导入学年', enrollmentYear?.toString() ?? '未知'),
+            ('推导入学年', parseEnrollmentYear(model.studentId)?.toString() ?? '未知'),
             ('学期过滤', '原始 ${rawTerms.length} 个 → 过滤后 ${filteredTerms.length} 个'),
           ],
         ),
@@ -272,19 +256,15 @@ class _DataTabState extends State<_DataTab> {
       ),
     ];
 
-    final headerCount = headerCards.length;
-    final entrySlots = entries.isEmpty ? 1 : entries.length;
-    final entriesEnd = headerCount + entrySlots;
-    final totalCount = entriesEnd + (remarks.isNotEmpty ? 1 : 0);
+    final entriesEnd = headers.length + (entries.isEmpty ? 1 : entries.length);
+    final total = entriesEnd + (remarks.isNotEmpty ? 1 : 0);
 
     return SelectionArea(
       child: ListView.builder(
         padding: const EdgeInsets.all(12),
-        itemCount: totalCount,
+        itemCount: total,
         itemBuilder: (context, index) {
-          if (index < headerCount) {
-            return headerCards[index];
-          }
+          if (index < headers.length) return headers[index];
           if (index < entriesEnd) {
             if (entries.isEmpty) {
               return const Padding(
@@ -292,7 +272,7 @@ class _DataTabState extends State<_DataTab> {
                 child: Text('还没有解析结果'),
               );
             }
-            final entry = entries[index - headerCount];
+            final entry = entries[index - headers.length];
             return Card(
               margin: const EdgeInsets.only(bottom: 6),
               child: ListTile(
@@ -312,19 +292,10 @@ class _DataTabState extends State<_DataTab> {
             padding: const EdgeInsets.only(top: 6),
             child: _SectionCard(
               title: '实践 / 其他备注（${remarks.length}）',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  for (final r in remarks)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: Text(
-                        '[${r.practical ? '实践' : '其他'}] ${r.courseName ?? ''} ${r.content}',
-                        style: const TextStyle(fontSize: 11.5),
-                      ),
-                    ),
-                ],
-              ),
+              child: _linesList(<String>[
+                for (final r in remarks)
+                  '[${r.practical ? '实践' : '其他'}] ${r.courseName ?? ''} ${r.content}',
+              ]),
             ),
           );
         },
@@ -337,8 +308,6 @@ class _DataTabState extends State<_DataTab> {
     final exams = model.exams;
     final grades = model.grades;
     final stats = model.gradeStats;
-    final rawExams = model.session.rawExamsBody;
-    final rawGrades = model.session.rawGradesBody;
 
     return SelectionArea(
       child: ListView(
@@ -357,14 +326,9 @@ class _DataTabState extends State<_DataTab> {
             child: _KeyValueRows(
               rows: <(String, String)>[
                 (
-                  '目标学期',
-                  model.academicTermId.isEmpty ? '-' : model.academicTermId,
-                ),
-                (
-                  '已加载学期',
-                  model.loadedAcademicTerm.isEmpty
-                      ? '-'
-                      : model.loadedAcademicTerm,
+                  '目标 / 已加载',
+                  '${model.academicTermId.isEmpty ? '-' : model.academicTermId} / '
+                      '${model.loadedAcademicTerm.isEmpty ? '-' : model.loadedAcademicTerm}',
                 ),
                 (
                   '跨学期隔离',
@@ -372,8 +336,10 @@ class _DataTabState extends State<_DataTab> {
                       ? '同学期（允许注入小组件）'
                       : '跨学期隔离中',
                 ),
-                ('未评教拦截', '${model.isNotEvaluated}'),
-                ('最近错误', model.academicError ?? '-'),
+                (
+                  '评教 / 错误',
+                  '未评教=${model.isNotEvaluated} · ${model.academicError ?? '-'}',
+                ),
                 ('考试 / 成绩', '${exams.length} 场 · ${grades.length} 门'),
                 (
                   'GPA 汇总',
@@ -386,171 +352,63 @@ class _DataTabState extends State<_DataTab> {
             title: '考试解析对照（${exams.length}）',
             child: exams.isEmpty
                 ? const Text('当前学期暂无考试数据')
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      for (final e in exams)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: Text(
-                            '${e.courseName} · raw="${e.rawTimeStr}" · '
-                            'end=${e.effectiveEndTime?.toIso8601String() ?? '-'} · '
-                            '${e.classroom} ${e.seatNumber}',
-                            style: const TextStyle(fontSize: 11.5),
-                          ),
-                        ),
-                    ],
-                  ),
+                : _linesList(<String>[
+                    for (final e in exams)
+                      '${e.courseName} · raw="${e.rawTimeStr}" · '
+                          'end=${e.effectiveEndTime?.toIso8601String() ?? '-'} · '
+                          '${e.classroom} ${e.seatNumber}',
+                  ]),
           ),
           _SectionCard(
             title: '成绩与 GPA 核算明细（${grades.length}）',
             child: grades.isEmpty
                 ? const Text('当前学期暂无成绩数据')
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      for (final g in grades)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 5),
-                          child: Text(
-                            '${g.courseName} · 分=${g.rawScore} (num=${g.numericScore ?? '-'}) · '
-                            '学分=${g.credit} · 绩点=${g.gradePoint ?? '-'} · '
-                            '${GradeStats.isGradePassed(g) ? '及格' : '未过'}',
-                            style: const TextStyle(fontSize: 11.5),
-                          ),
-                        ),
-                    ],
-                  ),
+                : _linesList(<String>[
+                    for (final g in grades)
+                      '${g.courseName} · 分=${g.rawScore} (num=${g.numericScore ?? '-'}) · '
+                          '学分=${g.credit} · 绩点=${g.gradePoint ?? '-'} · '
+                          '${GradeStats.isGradePassed(g) ? '及格' : '未过'}',
+                  ]),
           ),
-          if (rawExams != null)
-            _SectionCard(
-              title: '考试原始响应（${rawExams.length} 字符）',
-              trailing: TactileActionButton(
-                variant: TactileActionVariant.text,
-                icon: const Icon(Icons.copy, size: 16),
-                label: const Text('复制'),
-                onPressed: () => _copyText(context, rawExams, '考试原始响应已复制'),
-              ),
-              child: _CollapsibleText(text: rawExams),
+          if (model.session.rawExamsBody != null)
+            _CopyTextCard(
+              title: '考试原始响应',
+              text: model.session.rawExamsBody,
+              copyMessage: '考试原始响应已复制',
             ),
-          if (rawGrades != null)
-            _SectionCard(
-              title: '成绩原始响应（${rawGrades.length} 字符）',
-              trailing: TactileActionButton(
-                variant: TactileActionVariant.text,
-                icon: const Icon(Icons.copy, size: 16),
-                label: const Text('复制'),
-                onPressed: () => _copyText(context, rawGrades, '成绩原始响应已复制'),
-              ),
-              child: _CollapsibleText(text: rawGrades),
+          if (model.session.rawGradesBody != null)
+            _CopyTextCard(
+              title: '成绩原始响应',
+              text: model.session.rawGradesBody,
+              copyMessage: '成绩原始响应已复制',
             ),
         ],
       ),
     );
   }
 
+  static Widget _linesList(List<String> lines) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: <Widget>[
+      for (final line in lines)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 5),
+          child: Text(line, style: const TextStyle(fontSize: 11.5)),
+        ),
+    ],
+  );
+
   static String _describeEntry(ScheduleEntry entry) {
     final buffer = StringBuffer()
       ..write(
-        '${entry.name} | 周${entry.day} 第${entry.startPeriod}-${entry.endPeriod}节 | ',
-      )
-      ..write(entry.weeks.isEmpty ? '每周' : compressWeeks(entry.weeks))
-      ..write(' | 周次原始: [${entry.weeks.join(",")}]')
-      ..write(' | ${entry.teacher ?? "-"} | ${entry.location ?? "-"}')
-      ..write(' | id=${entry.id}');
-    for (final detail in entry.details ?? const <ScheduleDetail>[]) {
-      buffer.write(' | ${detail.label}=${detail.value}');
+        '${entry.name} | 周${entry.day} 第${entry.startPeriod}-${entry.endPeriod}节 | '
+        '${entry.weeks.isEmpty ? '每周' : compressWeeks(entry.weeks)} | '
+        '周次原始: [${entry.weeks.join(",")}] | '
+        '${entry.teacher ?? "-"} | ${entry.location ?? "-"} | id=${entry.id}',
+      );
+    for (final d in entry.details ?? const <ScheduleDetail>[]) {
+      buffer.write(' | ${d.label}=${d.value}');
     }
     return buffer.toString();
-  }
-}
-
-class _RawRowTile extends StatefulWidget {
-  const _RawRowTile({required this.index, required this.row});
-
-  final int index;
-  final Map<String, dynamic> row;
-
-  @override
-  State<_RawRowTile> createState() => _RawRowTileState();
-}
-
-class _RawRowTileState extends State<_RawRowTile> {
-  bool _expanded = false;
-  String? _formattedJson;
-
-  @override
-  void didUpdateWidget(covariant _RawRowTile oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.row, widget.row)) {
-      _formattedJson = null;
-    }
-  }
-
-  String _ensureFormattedJson() =>
-      _formattedJson ??= const JsonEncoder.withIndent('  ').convert(widget.row);
-
-  @override
-  Widget build(BuildContext context) {
-    final row = widget.row;
-    final name = row['kcmc'] ?? row['KCMC'] ?? row['sjkcgs'] ?? '(无课程名)';
-    final day = row['xqj'] ?? row['XQJ'] ?? '?';
-    final periods =
-        row['jcs'] ?? row['JCS'] ?? row['jcor'] ?? row['JCOR'] ?? '?';
-    final weeks = row['zcd'] ?? row['ZCD'] ?? '?';
-    return Card(
-      margin: const EdgeInsets.only(bottom: 6),
-      child: ExpansionTile(
-        dense: true,
-        initiallyExpanded: _expanded,
-        onExpansionChanged: (expanded) {
-          if (_expanded == expanded) return;
-          setState(() => _expanded = expanded);
-        },
-        title: SelectionContainer.disabled(
-          child: Text('$name', style: const TextStyle(fontSize: 13)),
-        ),
-        subtitle: SelectionContainer.disabled(
-          child: Text(
-            '#${widget.index}  周$day  第$periods节  $weeks',
-            style: const TextStyle(fontSize: 11),
-          ),
-        ),
-        children: !_expanded
-            ? const <Widget>[]
-            : <Widget>[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      SelectionContainer.disabled(
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: TactileActionButton(
-                            variant: TactileActionVariant.text,
-                            icon: const Icon(Icons.copy, size: 16),
-                            label: const Text('复制这行 JSON'),
-                            onPressed: () => _copyText(
-                              context,
-                              _ensureFormattedJson(),
-                              '已复制第 ${widget.index} 行',
-                            ),
-                          ),
-                        ),
-                      ),
-                      Text(
-                        _ensureFormattedJson(),
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontFamily: 'monospace',
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-      ),
-    );
   }
 }

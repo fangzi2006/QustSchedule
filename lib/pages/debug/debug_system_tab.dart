@@ -2,42 +2,40 @@ part of '../debug_page.dart';
 
 class _ReminderAndWidgetTab extends StatelessWidget {
   const _ReminderAndWidgetTab({
-    required this.model,
+    required this.snapshot,
     required this.reminders,
     required this.desktopWidgets,
-    required this.reminderStatus,
     required this.onResample,
   });
 
-  final AppModel model;
+  final DiagnosticSnapshot snapshot;
   final ReminderService? reminders;
   final DesktopWidgetService? desktopWidgets;
-  final ReminderRuntimeStatus? reminderStatus;
   final Future<void> Function() onResample;
 
   @override
   Widget build(BuildContext context) {
-    final now = DateTime.now();
+    final model = snapshot.model;
     final schedule = model.schedule;
     final termStart = model.termStart;
 
-    final ReminderPlan? reminderPlan;
-    if (schedule != null && termStart != null) {
-      reminderPlan = planCourseReminders(
-        entries: schedule.entries,
-        reschedules: model.reschedules,
-        termStart: termStart,
-        timetables: model.timetables,
-        sectionCounts: model.sectionCounts,
-        now: now,
-        leadMinutes: model.reminderLeadMinutes,
-        maxWeek: model.maxWeek,
-        style: model.reminderStyle,
-        fluidUntilEnd: model.reminderFluidUntilEnd,
-      );
-    } else {
-      reminderPlan = null;
-    }
+    // Android 复用 snapshot.reminderPlan；桌面沙盒无 ReminderService 时就地推演预览。
+    final ReminderPlan? reminderPlan =
+        snapshot.reminderPlan ??
+        ((schedule != null && termStart != null)
+            ? planCourseReminders(
+                entries: schedule.entries,
+                reschedules: model.reschedules,
+                termStart: termStart,
+                timetables: model.timetables,
+                sectionCounts: model.sectionCounts,
+                now: DateTime.now(),
+                leadMinutes: model.reminderLeadMinutes,
+                maxWeek: model.maxWeek,
+                style: model.reminderStyle,
+                fluidUntilEnd: model.reminderFluidUntilEnd,
+              )
+            : null);
 
     final WidgetSnapshot? widgetSnapshot =
         desktopWidgets?.buildSnapshot() ??
@@ -51,15 +49,15 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                 sectionCounts: model.sectionCounts,
                 maxWeek: model.maxWeek,
                 styles: model.widgetConfig,
-                now: now,
+                now: DateTime.now(),
                 exams: model.loadedAcademicTerm == schedule.termId
                     ? model.exams
                     : const <ExamItem>[],
               )
             : null);
 
-    final status = reminderStatus;
-    final pinnedCounts = desktopWidgets?.livePinnedCounts.value;
+    final status = snapshot.reminderStatus;
+    final pinnedCounts = snapshot.widgetPinnedCounts;
 
     return SelectionArea(
       child: ListView(
@@ -77,7 +75,7 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                     label: const Text('复制 Payload'),
                     onPressed: () => _copyText(
                       context,
-                      reminderPlan!.toPayloadJson(),
+                      reminderPlan.toPayloadJson(),
                       '提醒 Payload 已复制',
                     ),
                   ),
@@ -99,26 +97,18 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                     ('Dart 指纹', reminderPlan?.fingerprint ?? '-'),
                     if (status != null) ...<(String, String)>[
                       (
-                        '通知权限/总开关',
-                        '${status.notificationPermission} / ${status.notificationsEnabled}',
+                        '权限 / 闹钟 / 电池',
+                        '通知=${status.notificationPermission}/${status.notificationsEnabled} · '
+                            '闹钟=${status.exactAlarmAllowed} · 电池=${status.batteryOptOut}',
                       ),
                       (
-                        '精确闹钟/电池',
-                        '${status.exactAlarmAllowed} / ${status.batteryOptOut}',
+                        '原生状态',
+                        '已挂 ${status.scheduled} 条 · dirty=${status.dirty} · fluid=${status.fluidCasting}',
                       ),
                       (
-                        '原生已挂/dirty',
-                        '${status.scheduled} 条 · dirty=${status.dirty} · fluid=${status.fluidCasting}',
-                      ),
-                      (
-                        '原生指纹',
-                        status.fingerprint.isEmpty ? '-' : status.fingerprint,
-                      ),
-                      (
-                        '下次触发',
-                        status.nextTriggerMs == null
-                            ? '-'
-                            : _formatShortTime(status.nextTriggerMs!),
+                        '原生指纹 / 下次',
+                        '${status.fingerprint.isEmpty ? '-' : status.fingerprint} · '
+                            '${status.nextTriggerMs == null ? '-' : _formatShortTime(status.nextTriggerMs!)}',
                       ),
                     ],
                   ],
@@ -133,31 +123,53 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                         TactileActionButton(
                           variant: TactileActionVariant.tonal,
                           label: const Text('强制重排'),
-                          onPressed: () async {
-                            await reminders!.syncNow(force: true);
-                            await onResample();
-                          },
+                          onPressed: () => _runDebugAction(
+                            context,
+                            model: model,
+                            category: DiagnosticCategory.reminder,
+                            event: 'debug_reminder_resync',
+                            action: () => reminders!.syncNow(force: true),
+                            successMessage: '已重排课前提醒',
+                            onResample: onResample,
+                          ),
                         ),
                         TactileActionButton(
                           variant: TactileActionVariant.tonal,
                           label: const Text('立即预览'),
-                          onPressed: () =>
-                              unawaited(reminders!.previewReminder()),
+                          onPressed: () => _runDebugAction(
+                            context,
+                            model: model,
+                            category: DiagnosticCategory.reminder,
+                            event: 'debug_reminder_preview',
+                            action: reminders!.previewReminder,
+                            successMessage: '已发送立即预览通知',
+                          ),
                         ),
                         TactileActionButton(
                           variant: TactileActionVariant.outlined,
                           label: const Text('5 秒测试'),
-                          onPressed: () => unawaited(
-                            reminders!.sendTestReminder(delaySeconds: 5),
+                          onPressed: () => _runDebugAction(
+                            context,
+                            model: model,
+                            category: DiagnosticCategory.reminder,
+                            event: 'debug_reminder_test_5s',
+                            action: () =>
+                                reminders!.sendTestReminder(delaySeconds: 5),
+                            successMessage: '已安排 5 秒后测试提醒',
                           ),
                         ),
                         TactileActionButton(
                           variant: TactileActionVariant.outlined,
                           label: const Text('强停流体云'),
-                          onPressed: () async {
-                            await reminders!.stopFluid();
-                            await onResample();
-                          },
+                          onPressed: () => _runDebugAction(
+                            context,
+                            model: model,
+                            category: DiagnosticCategory.reminder,
+                            event: 'debug_stop_fluid',
+                            action: reminders!.stopFluid,
+                            successMessage: '已发送停止流体云指令',
+                            onResample: onResample,
+                          ),
                         ),
                       ],
                     ),
@@ -211,7 +223,7 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                       (
                         '置顶实例数',
                         pinnedCounts.entries
-                            .map((e) => '${e.key.wireName}=${e.value}')
+                            .map((e) => '${e.key}=${e.value}')
                             .join(' · '),
                       ),
                     ('快照指纹', widgetSnapshot?.fingerprint ?? '-'),
@@ -235,18 +247,28 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                         TactileActionButton(
                           variant: TactileActionVariant.tonal,
                           label: const Text('强推快照'),
-                          onPressed: () async {
-                            await desktopWidgets!.syncNow(force: true);
-                            await onResample();
-                          },
+                          onPressed: () => _runDebugAction(
+                            context,
+                            model: model,
+                            category: DiagnosticCategory.widget,
+                            event: 'debug_widget_resync',
+                            action: () => desktopWidgets!.syncNow(force: true),
+                            successMessage: '已推送最新小组件快照',
+                            onResample: onResample,
+                          ),
                         ),
                         TactileActionButton(
                           variant: TactileActionVariant.outlined,
                           label: const Text('清空原生快照'),
-                          onPressed: () async {
-                            await desktopWidgets!.clearAll();
-                            await onResample();
-                          },
+                          onPressed: () => _runDebugAction(
+                            context,
+                            model: model,
+                            category: DiagnosticCategory.widget,
+                            event: 'debug_widget_clear',
+                            action: desktopWidgets!.clearAll,
+                            successMessage: '已清空原生小组件快照',
+                            onResample: onResample,
+                          ),
                         ),
                       ],
                     ),

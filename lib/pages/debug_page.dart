@@ -1,5 +1,5 @@
-/// 调试中心：覆盖环境体检、网络与事件时间线、课表/调课/学业对照、
-/// 提醒/小组件诊断与更新/存储审计，支持一键导出脱敏诊断包。
+/// 调试工作台：单一 `DiagnosticSnapshot` 驱动健康体检、统一时间线（HTTP+事件）、
+/// 课表/学业对照、提醒/小组件诊断与脱敏 JSON 诊断包导出；订阅细分通道实现操作闭环。
 ///
 /// 安全：严禁显示或导出任何密码、RSA 密文与 Cookie 值。
 library;
@@ -14,8 +14,8 @@ import 'package:zf_academic/zf_academic.dart';
 import '../src/academic_service.dart';
 import '../src/app_model.dart';
 import '../src/app_version.dart';
+import '../src/diagnostics/diagnostic_collector.dart';
 import '../src/diagnostics/diagnostic_models.dart';
-import '../src/diagnostics/diagnostic_report.dart';
 import '../src/reminder_gateway.dart';
 import '../src/reminder_planner.dart';
 import '../src/reminder_service.dart';
@@ -57,13 +57,21 @@ class DebugPage extends StatefulWidget {
 
 class _DebugPageState extends State<DebugPage> {
   final ValueNotifier<int> _refreshTick = ValueNotifier<int>(0);
-  StorageInspectionReport? _storageReport;
+  late final Listenable _liveSources;
+  Map<String, Object?>? _storageReport;
   ReminderRuntimeStatus? _reminderStatus;
   bool _sampling = false;
 
   @override
   void initState() {
     super.initState();
+    _liveSources = Listenable.merge(<Listenable>[
+      widget.model.routeNotifier,
+      widget.model.scheduleState,
+      widget.model.academicNotifier,
+      widget.model.diagnostics,
+      _refreshTick,
+    ]);
     unawaited(_sampleAsyncDiagnostics());
   }
 
@@ -85,121 +93,23 @@ class _DebugPageState extends State<DebugPage> {
             : widget.model.studentId,
       );
       final reminderFuture = widget.reminders?.refreshStatus();
-
-      final storage = await storageFuture;
-      final reminder = reminderFuture == null ? null : await reminderFuture;
-      if (!mounted) return;
-      setState(() {
-        _storageReport = storage;
-        _reminderStatus = reminder;
-      });
-      _refreshTick.value++;
+      _storageReport = await storageFuture;
+      _reminderStatus = reminderFuture == null ? null : await reminderFuture;
+      if (mounted) _refreshTick.value++;
     } finally {
       _sampling = false;
     }
   }
 
-  List<HealthCheckItem> _computeHealthChecks() {
-    final model = widget.model;
-    final termId = model.termId;
-    final termSaved =
-        termId.isNotEmpty && model.prefs.raw.hasSavedTermStart(termId);
-    final reminderPlan = widget.reminders?.buildPlan();
-    final pinned = widget.desktopWidgets?.livePinnedCounts.value;
-    final pinnedMap = pinned == null
-        ? null
-        : <String, int>{
-            for (final e in pinned.entries) e.key.wireName: e.value,
-          };
-    final widgetHasExams =
-        termId.isNotEmpty &&
-        model.loadedAcademicTerm == termId &&
-        model.exams.isNotEmpty;
-
-    return evaluateHealthChecks(
-      signedIn: model.signedIn,
-      hasCookies: model.cookieNames.isNotEmpty,
-      breakerOpen: model.session.breakerOpen,
-      recentAuthFailures: model.session.autoLoginFailures.length,
-      credentialMatchedKind:
-          _storageReport?.credentials.matchedKind ?? 'unknown',
-      scheduleTermId: termId,
-      academicTermId: model.academicTermId,
-      loadedAcademicTerm: model.loadedAcademicTerm,
-      hasTermStart: model.termStart != null,
-      termStartSaved: termSaved,
-      hasSectionsBeyondTimetable: model.hasSectionsBeyondTimetable,
-      preferencesCorrupted: model.prefs.raw.didResetFromCorruption,
-      reminderStatus: _reminderStatus ?? widget.reminders?.lastStatus,
-      reminderEnabled: model.reminderEnabled,
-      reminderDartFingerprint:
-          reminderPlan?.fingerprint ?? widget.reminders?.lastFingerprint,
-      widgetPinnedCounts: pinnedMap,
-      widgetHasExams: widgetHasExams,
-    );
-  }
-
-  Map<String, Object?> _buildExportPayload(DiagnosticExportOptions options) {
-    final model = widget.model;
-    final session = model.session;
-    final health = _computeHealthChecks();
-    final reminderPlan = widget.reminders?.buildPlan();
-    final pinned = widget.desktopWidgets?.livePinnedCounts.value;
-    final pinnedMap = pinned == null
-        ? null
-        : <String, int>{
-            for (final e in pinned.entries) e.key.wireName: e.value,
-          };
-
-    return buildDiagnosticJsonPayload(
-      options: options,
-      appVersion: appVersionFull,
-      platform: Theme.of(context).platform.name,
-      schoolBaseUrl: model.schoolBaseUrl,
-      appStatus: model.status.name,
-      errorCode: model.errorCode,
-      message: model.message,
-      studentId: model.studentId,
-      studentName: model.studentName,
-      termId: model.termId,
-      week: model.week,
-      maxWeek: model.maxWeek,
-      termStart: model.termStart,
-      authEpoch: model.authEpochForDebug,
-      sessionVersion: session.sessionVersion,
-      reloginEpoch: session.reloginEpoch,
-      breakerOpen: session.breakerOpen,
-      recentAuthFailures: session.autoLoginFailures.length,
-      cookieMeta: session.cookieMeta,
-      healthChecks: health,
-      requestLog: model.requestLog,
-      currentEvents: model.diagnostics.events,
-      previousEvents: model.diagnostics.previousSessionEvents,
-      storageReport: _storageReport,
-      preferencesJson: model.prefs.raw.toDebugJson(
-        redact: options.redactPersonalInfo,
-      ),
-      academicTermId: model.academicTermId,
-      loadedAcademicTerm: model.loadedAcademicTerm,
-      isNotEvaluated: model.isNotEvaluated,
-      academicError: model.academicError,
-      examsCount: model.exams.length,
-      gradesCount: model.grades.length,
-      gradeStats: model.grades.isEmpty ? null : model.gradeStats,
-      reminderPlan: reminderPlan,
-      reminderStatus: _reminderStatus ?? widget.reminders?.lastStatus,
-      widgetPinnedCounts: pinnedMap,
-      widgetFingerprint:
-          widget.desktopWidgets?.lastFingerprint ??
-          widget.desktopWidgets?.lastSnapshot?.fingerprint,
-      rawScheduleBody: options.includeRawBodies
-          ? session.rawScheduleBody
-          : null,
-      rawTermsBody: options.includeRawBodies ? session.rawTermsBody : null,
-      rawExamsBody: options.includeRawBodies ? session.rawExamsBody : null,
-      rawGradesBody: options.includeRawBodies ? session.rawGradesBody : null,
-    );
-  }
+  DiagnosticSnapshot _snapshot(BuildContext context) =>
+      collectDiagnosticSnapshot(
+        model: widget.model,
+        platform: Theme.of(context).platform.name,
+        reminders: widget.reminders,
+        desktopWidgets: widget.desktopWidgets,
+        storageReport: _storageReport,
+        reminderStatus: _reminderStatus,
+      );
 
   Future<void> _showExportSheet() async {
     var redactPersonal = true;
@@ -208,144 +118,124 @@ class _DebugPageState extends State<DebugPage> {
 
     await showAppModalBottomSheet<void>(
       context: context,
-      builder: (sheetCtx) {
-        return StatefulBuilder(
-          builder: (context, setSheetState) {
-            return ScrollableBottomSheetFrame(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Text(
-                    '导出诊断包',
-                    style: Theme.of(context).textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '所有导出均自动过滤密码、RSA 密文与 Cookie 值。',
-                    style: Theme.of(context).textTheme.bodySmall
-                        ?.copyWith(color: Theme.of(context).hintColor),
-                  ),
-                  const SizedBox(height: 8),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('脱敏学号与姓名'),
-                    subtitle: const Text('对学号/姓名打码后导出（推荐）'),
-                    value: redactPersonal,
-                    onChanged: (v) => setSheetState(() => redactPersonal = v),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('包含上一次会话事件'),
-                    value: includePrevious,
-                    onChanged: (v) => setSheetState(() => includePrevious = v),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('附带原始教务响应'),
-                    subtitle: const Text('体积较大，仅在排查解析问题时开启'),
-                    value: includeRaw,
-                    onChanged: (v) => setSheetState(() => includeRaw = v),
-                  ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: <Widget>[
-                      TactileActionButton(
-                        variant: TactileActionVariant.filled,
-                        icon: const Icon(Icons.description_outlined, size: 16),
-                        label: const Text('复制 Markdown 摘要'),
-                        onPressed: () async {
-                          final options = DiagnosticExportOptions(
-                            redactPersonalInfo: redactPersonal,
-                            includeRawBodies: includeRaw,
-                            includePreviousSession: includePrevious,
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (_, setSheetState) {
+          String buildJson() => encodePrettyJson(
+            _snapshot(context).toExportJson(
+              redactPersonalInfo: redactPersonal,
+              includeRawBodies: includeRaw,
+              includePreviousSession: includePrevious,
+            ),
+          );
+          final reqCount = widget.model.requestLog.length;
+          final evCount = widget.model.diagnostics.events.length;
+          final prevCount =
+              widget.model.diagnostics.previousSessionEvents.length;
+          return ScrollableBottomSheetFrame(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text(
+                  '导出诊断包',
+                  style: Theme.of(sheetCtx).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '自动过滤密码、RSA 密文与 Cookie 值 · '
+                  '含 $reqCount 条请求 · $evCount 条事件'
+                  '${includePrevious ? ' · $prevCount 条历史' : ''}',
+                  style: Theme.of(sheetCtx).textTheme.bodySmall
+                      ?.copyWith(color: Theme.of(sheetCtx).hintColor),
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('脱敏学号与姓名'),
+                  subtitle: const Text('对学号/姓名打码后导出（推荐）'),
+                  value: redactPersonal,
+                  onChanged: (v) => setSheetState(() => redactPersonal = v),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('包含上一次会话事件'),
+                  value: includePrevious,
+                  onChanged: (v) => setSheetState(() => includePrevious = v),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('附带原始教务响应'),
+                  subtitle: const Text('体积较大，仅在排查解析问题时开启'),
+                  value: includeRaw,
+                  onChanged: (v) => setSheetState(() => includeRaw = v),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    TactileActionButton(
+                      variant: TactileActionVariant.filled,
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                      label: const Text('复制'),
+                      onPressed: () async {
+                        await Clipboard.setData(
+                          ClipboardData(text: buildJson()),
+                        );
+                        if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
+                        if (!mounted) return;
+                        showAppSnackBar(
+                          context,
+                          message: '完整 JSON 诊断包已复制',
+                          type: AppSnackBarType.copy,
+                        );
+                      },
+                    ),
+                    TactileActionButton(
+                      variant: TactileActionVariant.outlined,
+                      icon: const Icon(Icons.save_alt_rounded, size: 16),
+                      label: const Text('保存为文件'),
+                      onPressed: () async {
+                        try {
+                          final path = await widget.model.diagnostics
+                              .exportReportToFile(buildJson());
+                          await Clipboard.setData(ClipboardData(text: path));
+                          if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
+                          if (!mounted) return;
+                          showAppSnackBar(
+                            context,
+                            message: '已保存并复制路径: $path',
+                            type: AppSnackBarType.copy,
                           );
-                          final payload = _buildExportPayload(options);
-                          final health = _computeHealthChecks();
-                          final md = await runInBackground<String>(
-                            () => buildDiagnosticMarkdownSummary(
-                              jsonPayload: payload,
-                              healthChecks: health,
-                              requestLog: widget.model.requestLog,
-                              currentEvents: widget.model.diagnostics.events,
-                            ),
+                        } catch (e) {
+                          if (!mounted) return;
+                          showAppSnackBar(
+                            context,
+                            message: '保存失败: $e',
+                            type: AppSnackBarType.error,
                           );
-                          if (!context.mounted) return;
-                          Navigator.of(sheetCtx).pop();
-                          _copyText(context, md, 'Markdown 诊断摘要已复制');
-                        },
-                      ),
-                      TactileActionButton(
-                        variant: TactileActionVariant.tonal,
-                        icon: const Icon(Icons.data_object_rounded, size: 16),
-                        label: const Text('复制 JSON'),
-                        onPressed: () async {
-                          final options = DiagnosticExportOptions(
-                            redactPersonalInfo: redactPersonal,
-                            includeRawBodies: includeRaw,
-                            includePreviousSession: includePrevious,
-                          );
-                          final payload = _buildExportPayload(options);
-                          final jsonStr = await runInBackground<String>(
-                            () => encodePrettyJson(payload),
-                          );
-                          if (!context.mounted) return;
-                          Navigator.of(sheetCtx).pop();
-                          _copyText(context, jsonStr, '完整 JSON 诊断包已复制');
-                        },
-                      ),
-                      TactileActionButton(
-                        variant: TactileActionVariant.outlined,
-                        icon: const Icon(Icons.save_alt_rounded, size: 16),
-                        label: const Text('保存为文件'),
-                        onPressed: () async {
-                          final options = DiagnosticExportOptions(
-                            redactPersonalInfo: redactPersonal,
-                            includeRawBodies: includeRaw,
-                            includePreviousSession: includePrevious,
-                          );
-                          final payload = _buildExportPayload(options);
-                          final jsonStr = await runInBackground<String>(
-                            () => encodePrettyJson(payload),
-                          );
-                          try {
-                            final path = await widget.model.diagnostics
-                                .exportReportToFile(jsonStr);
-                            if (!context.mounted) return;
-                            Navigator.of(sheetCtx).pop();
-                            _copyText(context, path, '已保存并复制路径: $path');
-                          } catch (e) {
-                            if (!context.mounted) return;
-                            showAppSnackBar(
-                              context,
-                              message: '保存失败: $e',
-                              type: AppSnackBarType.error,
-                            );
-                          }
-                        },
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final tabs = <Widget>[
-      const Tab(text: '概览'),
-      const Tab(text: '请求与事件'),
-      const Tab(text: '课表与学业'),
-      const Tab(text: '提醒与小组件'),
+    const tabs = <Widget>[
+      Tab(text: '概览'),
+      Tab(text: '请求与事件'),
+      Tab(text: '课表与学业'),
+      Tab(text: '提醒与小组件'),
     ];
     return DefaultTabController(
       length: tabs.length,
@@ -362,34 +252,32 @@ class _DebugPageState extends State<DebugPage> {
             ),
             const SizedBox(width: 4),
           ],
-          bottom: TabBar(isScrollable: true, tabs: tabs),
+          bottom: const TabBar(isScrollable: true, tabs: tabs),
         ),
         body: RouteSettledGate(
           placeholder: const CardListTransitionPlaceholder(cardCount: 1),
-          builder: (_) => ValueListenableBuilder<int>(
-            valueListenable: _refreshTick,
-            builder: (context, _, _) => TabBarView(
-              children: <Widget>[
-                _OverviewTab(
-                  model: widget.model,
-                  reminders: widget.reminders,
-                  desktopWidgets: widget.desktopWidgets,
-                  healthChecks: _computeHealthChecks(),
-                  storageReport: _storageReport,
-                  onResample: _sampleAsyncDiagnostics,
-                ),
-                _NetworkAndEventsTab(model: widget.model),
-                _DataTab(model: widget.model),
-                _ReminderAndWidgetTab(
-                  model: widget.model,
-                  reminders: widget.reminders,
-                  desktopWidgets: widget.desktopWidgets,
-                  reminderStatus:
-                      _reminderStatus ?? widget.reminders?.lastStatus,
-                  onResample: _sampleAsyncDiagnostics,
-                ),
-              ],
-            ),
+          builder: (_) => ListenableBuilder(
+            listenable: _liveSources,
+            builder: (context, _) {
+              final snap = _snapshot(context);
+              return TabBarView(
+                children: <Widget>[
+                  _OverviewTab(
+                    snapshot: snap,
+                    reminders: widget.reminders,
+                    onResample: _sampleAsyncDiagnostics,
+                  ),
+                  _NetworkAndEventsTab(model: widget.model),
+                  _DataTab(model: widget.model),
+                  _ReminderAndWidgetTab(
+                    snapshot: snap,
+                    reminders: widget.reminders,
+                    desktopWidgets: widget.desktopWidgets,
+                    onResample: _sampleAsyncDiagnostics,
+                  ),
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -398,7 +286,7 @@ class _DebugPageState extends State<DebugPage> {
 }
 
 // ---------------------------------------------------------------------------
-// 公共小部件
+// 公共小部件与闭环动作工具
 // ---------------------------------------------------------------------------
 
 class _SectionCard extends StatelessWidget {
@@ -439,6 +327,35 @@ class _SectionCard extends StatelessWidget {
   }
 }
 
+class _CopyTextCard extends StatelessWidget {
+  const _CopyTextCard({
+    required this.title,
+    required this.text,
+    required this.copyMessage,
+  });
+
+  final String title;
+  final String? text;
+  final String copyMessage;
+
+  @override
+  Widget build(BuildContext context) {
+    final content = text ?? '';
+    return _SectionCard(
+      title: '$title（${content.length} 字符）',
+      trailing: TactileActionButton(
+        variant: TactileActionVariant.text,
+        icon: const Icon(Icons.copy, size: 16),
+        label: const Text('复制'),
+        onPressed: text == null
+            ? null
+            : () => _copyText(context, content, copyMessage),
+      ),
+      child: _CollapsibleText(text: content),
+    );
+  }
+}
+
 class _KeyValueRows extends StatelessWidget {
   const _KeyValueRows({required this.rows});
 
@@ -457,7 +374,7 @@ class _KeyValueRows extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 SizedBox(
-                  width: 98,
+                  width: 92,
                   child: SelectionContainer.disabled(
                     child: Text(
                       label,
@@ -476,6 +393,143 @@ class _KeyValueRows extends StatelessWidget {
   }
 }
 
+class _FilterChipBar<T> extends StatelessWidget {
+  const _FilterChipBar({
+    required this.items,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  final List<(T, String)> items;
+  final T selected;
+  final ValueChanged<T> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        children: <Widget>[
+          for (final (value, label) in items)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: ChoiceChip(
+                label: Text(label),
+                selected: selected == value,
+                onSelected: (_) => onSelected(value),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 懒格式化 JSON 展开项：折叠态零格式化开销，仅展开后才 pretty-print。
+class _LazyJsonTile extends StatefulWidget {
+  const _LazyJsonTile({
+    required this.title,
+    required this.subtitle,
+    required this.data,
+    this.leading,
+    this.copyLabel,
+    this.copyMessage,
+    this.inCard = false,
+    this.disableHeaderSelection = false,
+  });
+
+  final String title;
+  final String subtitle;
+  final Map<String, Object?> data;
+  final Widget? leading;
+  final String? copyLabel;
+  final String? copyMessage;
+  final bool inCard;
+  final bool disableHeaderSelection;
+
+  @override
+  State<_LazyJsonTile> createState() => _LazyJsonTileState();
+}
+
+class _LazyJsonTileState extends State<_LazyJsonTile> {
+  bool _expanded = false;
+  String? _formatted;
+
+  @override
+  void didUpdateWidget(covariant _LazyJsonTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.data, widget.data)) _formatted = null;
+  }
+
+  String _ensureFormatted() =>
+      _formatted ??= const JsonEncoder.withIndent('  ').convert(widget.data);
+
+  @override
+  Widget build(BuildContext context) {
+    Widget header(Widget w) => widget.disableHeaderSelection
+        ? SelectionContainer.disabled(child: w)
+        : w;
+
+    final tile = ExpansionTile(
+      dense: true,
+      initiallyExpanded: _expanded,
+      onExpansionChanged: (v) {
+        if (_expanded != v) setState(() => _expanded = v);
+      },
+      leading: widget.leading,
+      title: header(Text(widget.title, style: const TextStyle(fontSize: 12.5))),
+      subtitle: header(
+        Text(
+          widget.subtitle,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 11),
+        ),
+      ),
+      children: !_expanded || widget.data.isEmpty
+          ? const <Widget>[]
+          : <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    if (widget.copyLabel != null)
+                      SelectionContainer.disabled(
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: TactileActionButton(
+                            variant: TactileActionVariant.text,
+                            icon: const Icon(Icons.copy, size: 16),
+                            label: Text(widget.copyLabel!),
+                            onPressed: () => _copyText(
+                              context,
+                              _ensureFormatted(),
+                              widget.copyMessage ?? '已复制',
+                            ),
+                          ),
+                        ),
+                      ),
+                    Text(
+                      _ensureFormatted(),
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+    );
+
+    return widget.inCard
+        ? Card(margin: const EdgeInsets.only(bottom: 6), child: tile)
+        : tile;
+  }
+}
+
 /// 长文本：默认只显示前 1200 字符，可展开/折叠，避免一次性排版几十 KB 卡住。
 class _CollapsibleText extends StatefulWidget {
   const _CollapsibleText({required this.text});
@@ -488,7 +542,6 @@ class _CollapsibleText extends StatefulWidget {
 
 class _CollapsibleTextState extends State<_CollapsibleText> {
   bool _expanded = false;
-
   static const int _previewLength = 1200;
 
   @override
@@ -496,14 +549,13 @@ class _CollapsibleTextState extends State<_CollapsibleText> {
     final text = widget.text;
     if (text.isEmpty) return const Text('（空）');
     final long = text.length > _previewLength;
-    final shown = _expanded || !long
-        ? text
-        : '${text.substring(0, _previewLength)}\n...';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Text(
-          shown,
+          _expanded || !long
+              ? text
+              : '${text.substring(0, _previewLength)}\n...',
           style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
         ),
         if (long)
@@ -522,41 +574,58 @@ class _CollapsibleTextState extends State<_CollapsibleText> {
   }
 }
 
-void _copyText(BuildContext context, String text, String message) {
-  Clipboard.setData(ClipboardData(text: text));
-  showAppSnackBar(context, message: message, type: AppSnackBarType.copy);
+/// 统一执行闭环调试动作：可选确认 → 执行 → 记录事件 → 可选重采样 → 弹提示。
+Future<void> _runDebugAction(
+  BuildContext context, {
+  required AppModel model,
+  required DiagnosticCategory category,
+  required String event,
+  required FutureOr<void> Function() action,
+  required String successMessage,
+  Future<void> Function()? onResample,
+  (String title, String content)? confirm,
+}) async {
+  if (confirm != null) {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(confirm.$1),
+        content: Text(confirm.$2),
+        actions: <Widget>[
+          TactileActionButton(
+            variant: TactileActionVariant.text,
+            onPressed: () => Navigator.of(ctx).pop(false),
+            label: const Text('取消'),
+          ),
+          TactileActionButton(
+            variant: TactileActionVariant.filled,
+            onPressed: () => Navigator.of(ctx).pop(true),
+            label: const Text('确认'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+  }
+  await action();
+  model.diagnostics.record(category, event, message: successMessage);
+  if (onResample != null) await onResample();
+  if (context.mounted) {
+    showAppSnackBar(
+      context,
+      message: successMessage,
+      type: AppSnackBarType.success,
+    );
+  }
 }
 
-Future<bool> _confirmAction(
-  BuildContext context, {
-  required String title,
-  required String content,
-}) async {
-  final result = await showDialog<bool>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      title: Text(title),
-      content: Text(content),
-      actions: <Widget>[
-        TactileActionButton(
-          variant: TactileActionVariant.text,
-          onPressed: () => Navigator.of(ctx).pop(false),
-          label: const Text('取消'),
-        ),
-        TactileActionButton(
-          variant: TactileActionVariant.filled,
-          onPressed: () => Navigator.of(ctx).pop(true),
-          label: const Text('确认'),
-        ),
-      ],
-    ),
-  );
-  return result == true;
+void _copyText(BuildContext context, String text, String message) {
+  unawaited(Clipboard.setData(ClipboardData(text: text)));
+  showAppSnackBar(context, message: message, type: AppSnackBarType.copy);
 }
 
 String _formatShortTime(int timestampMs) {
   final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
-  String two(int v) => v.toString().padLeft(2, '0');
-  String three(int v) => v.toString().padLeft(3, '0');
-  return '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}.${three(dt.millisecond)}';
+  String pad(int v, [int w = 2]) => v.toString().padLeft(w, '0');
+  return '${pad(dt.hour)}:${pad(dt.minute)}:${pad(dt.second)}.${pad(dt.millisecond, 3)}';
 }

@@ -234,7 +234,7 @@
 | `AppearanceSheet` / `ReschedulePage` / `TimetableListPage` / `SchoolAddressPage` | `prefsNotifier` | 对应偏好项（外观/调课/作息与节数/地址簿与线路） | 气泡、切周、后台刷新、学业 |
 | `AboutPage` / `UpdateProxyPage` | `prefsNotifier` | `selectedUpdateProxy` / `customUpdateProxies` | 课表、周次、学业 |
 | `LoginPage` / `CaptchaPage` | `LoginPage` 横幅 `routeNotifier`、气泡 `hints + routeNotifier`；`CaptchaPage` `routeNotifier` | 登录态/验证码/全局错误提示 | 偏好、切周、学业 |
-| `TimetableEditPage` / `ChangelogPage` / `DebugPage` | `TimetableEditPage` 本地 `_draft`；`ChangelogPage` 本地 `_releases` + `RouteSettledStateMixin`；`DebugPage` 本地 `_refreshTick` + `RouteSettledGate`（事件时间线局部听 `model.diagnostics`） | 仅局部交互 / 路由落稳 / 诊断事件追加 | 不订阅根 `AppModel` 通道 |
+| `TimetableEditPage` / `ChangelogPage` / `DebugPage` | `TimetableEditPage` 本地 `_draft`；`ChangelogPage` 本地 `_releases` + `RouteSettledStateMixin`；`DebugPage` `RouteSettledGate` + `Listenable.merge`（`routeNotifier` + `scheduleState` + `academicNotifier` + `diagnostics` + `_refreshTick`） | 仅局部交互 / 路由落稳 / 调试闭环实时刷新 | 不订阅根 `AppModel` 通道 |
 | `ReminderPage` | 设置卡：`prefsNotifier + _statusNotifier`；权限/诊断卡：仅 `_statusNotifier` | 提前量拖动仅局部 `_leadDraft`；原生状态仅刷权限/诊断卡 | 三卡互不波及，不整页 rebuild |
 | `WidgetSettingsPage` | 主体：`prefsNotifier`（State 听 `model + academicNotifier` 仅源 key 变才刷新 `_cachedRealSnapshot`）；计数：`_pinnedCounts` | 滑块拖动仅改局部草稿（**0 次 `buildSnapshot()`**），`onChangeEnd` 持久化 | 滑块拖动不重算 14 天快照 |
 
@@ -248,7 +248,7 @@
 - **`TimetableListPage` & `TimetableEditPage`**：三段节数入口 `showSectionCountWheel`；多作息表上限 `maxTimetables = 20`，新建草稿不落盘直传 `initial`；编辑页 `PopScope(canPop: !_dirty)` 拦未保存改动、快捷生成 `buildSections` 预览确认、点对勾 `upsertTimetable`。
 - **`SchoolAddressPage`**：内置 `presetSchoolUrls` 与当前线路隐藏删除；`knownSchools` 快捷 Chip；`MediaQuery.removeViewInsets` 防软键盘挤压；切换地址 `popUntil(isFirst)` + `changeSchool`。
 - **`LoginPage` & `CaptchaPage`**：`LoginPage` 学号经 `model.loginPrefillUsername` 预填最近历史账号、可折叠高级教务地址面板（`changeSchool(address, relogin: false)` + `signIn`），并接受 `main.dart` 注入的 `onOpenDebug` 供报错气泡与高级面板直达调试页；`CaptchaPage` `_cachedImageBase64` 记忆化防重复 `base64Decode`、固定 `captchaSurface`、输入框派生淡化提示色并锁 `letterSpacing: 0`。
-- **`DebugPage`**：四页签调试中心（概览/请求与事件/课表与学业/提醒与小组件）、自动健康体检、线路协议 `probe()` 探测、增强型 `RequestLog` 详情、`_RawRowTile` 展开懒格式化 JSON、顶栏一键导出脱敏 Markdown/JSON 诊断包。`LoginPage` 报错与高级展开区可直达。
+- **`DebugPage`**：由 `collectDiagnosticSnapshot()` 单一快照驱动的四页签调试工作台（概览含体检状态徽章与行内修复动作 / 统一时间线按时间戳合流 HTTP 请求与诊断事件 / 课表与学业 / 提醒与小组件），`_LazyJsonTile` 展开懒格式化 JSON，顶栏一键导出脱敏 JSON 诊断包（复制/存文件）。`LoginPage` 报错与高级展开区可直达。
 - **`AboutPage` / `ChangelogPage` / `LicenseTextPage`**：`AboutPage` 经 `model.cleanOldUpdateFiles()`/`checkForUpdates()`/`openExternalUrl()` 查更与开链（用 `Theme.of(context).platform` 判平台，禁引 `dart:io`/`url_launcher`/`UpdateService()`）；`ChangelogPage` / `LicenseTextPage` `initState` 并行读 asset + `runInBackground`（`parseChangelogBytes` / `reflowLicenseBytes`），260ms 滑行期（`!isRouteSettled`）仅显 `CardListTransitionPlaceholder` / `DocumentTransitionPlaceholder` 且不 `setState`，`onRouteSettled` 一次性挂载 `SelectionArea` + `ListView`。
 - **`UpdateDialog`**：`barrierDismissible: false`；四阶段：`available`（清洗 CI 表 `_ReleaseNotesView`，Android 先检 `canInstallPackages()` 并在 `resumed` 调 `refreshInstallPermissionAndAutoInstall()`）→ `downloading`（后台下载仅收起、顶栏 `_UpdateStatusButton` 显进度；「取消下载」调 `cancelDownload()`）→ `readyToInstall`（Android「立即安装」/ Windows「立即重启更新」）→ `error`（经 `controller.openExternalUrl(fallbackDownloadUrl)` 浏览器下载 / 重试）。
 - **`UpdateProxyPage`**：经 `model.testUpdateProxy()` 并发测速，顶栏「测速全部节点」测速期间转圈禁用防连点并复用在途单节点测速任务，全部完成后恢复；预设节点源自 `update_models.dart`（延迟着色 + API 诊断 Chip）。

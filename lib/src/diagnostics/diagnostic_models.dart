@@ -1,6 +1,4 @@
 /// 诊断中心纯 Dart 数据模型与隐私脱敏工具。
-///
-/// 零 Flutter 与 `dart:io` 依赖，可直接运行于后台 Isolate 与纯 Dart 单测。
 library;
 
 enum DiagLevel { info, warning, error }
@@ -51,19 +49,17 @@ final class DiagnosticEvent {
   };
 
   factory DiagnosticEvent.fromJson(Map<String, dynamic> json) {
-    final levelName = json['level'] as String? ?? 'info';
-    final catName = json['category'] as String? ?? 'app';
     final rawData = json['data'];
     return DiagnosticEvent(
       id: (json['id'] as num?)?.toInt() ?? 0,
       sessionId: json['sessionId'] as String? ?? '',
       timestampMs: (json['timestampMs'] as num?)?.toInt() ?? 0,
       level: DiagLevel.values.firstWhere(
-        (e) => e.name == levelName,
+        (e) => e.name == json['level'],
         orElse: () => DiagLevel.info,
       ),
       category: DiagnosticCategory.values.firstWhere(
-        (e) => e.name == catName,
+        (e) => e.name == json['category'],
         orElse: () => DiagnosticCategory.app,
       ),
       event: json['event'] as String? ?? '',
@@ -100,120 +96,6 @@ final class HealthCheckItem {
   };
 }
 
-/// Cookie 元数据视图（严禁包含 Cookie 值）。
-final class CookieMeta {
-  const CookieMeta({
-    required this.name,
-    required this.domain,
-    required this.path,
-    required this.hostOnly,
-    required this.secure,
-    required this.httpOnly,
-    this.expiresAt,
-  });
-
-  final String name;
-  final String domain;
-  final String path;
-  final bool hostOnly;
-  final bool secure;
-  final bool httpOnly;
-  final int? expiresAt;
-
-  Map<String, Object?> toJson() => <String, Object?>{
-    'name': name,
-    'domain': domain,
-    'path': path,
-    'hostOnly': hostOnly,
-    'secure': secure,
-    'httpOnly': httpOnly,
-    if (expiresAt != null) 'expiresAt': expiresAt,
-  };
-}
-
-final class StorageFileStatus {
-  const StorageFileStatus({
-    required this.fileName,
-    required this.exists,
-    required this.bytes,
-    this.modifiedAt,
-    this.hasBackup = false,
-    this.backupBytes = 0,
-    this.note = '',
-  });
-
-  final String fileName;
-  final bool exists;
-  final int bytes;
-  final DateTime? modifiedAt;
-  final bool hasBackup;
-  final int backupBytes;
-  final String note;
-
-  Map<String, Object?> toJson() => <String, Object?>{
-    'fileName': fileName,
-    'exists': exists,
-    'bytes': bytes,
-    if (modifiedAt != null) 'modifiedAt': modifiedAt!.toIso8601String(),
-    'hasBackup': hasBackup,
-    if (hasBackup) 'backupBytes': backupBytes,
-    if (note.isNotEmpty) 'note': note,
-  };
-}
-
-final class CredentialPresenceReport {
-  const CredentialPresenceReport({
-    required this.canonicalPresent,
-    required this.fallbackPresent,
-    required this.matchedKind,
-  });
-
-  final bool canonicalPresent;
-  final bool fallbackPresent;
-
-  /// `'canonical'` | `'fallback'` | `'none'`
-  final String matchedKind;
-
-  Map<String, Object?> toJson() => <String, Object?>{
-    'canonicalPresent': canonicalPresent,
-    'fallbackPresent': fallbackPresent,
-    'matchedKind': matchedKind,
-  };
-}
-
-final class StorageInspectionReport {
-  const StorageInspectionReport({
-    required this.directoryPath,
-    required this.files,
-    required this.credentials,
-    required this.preferencesCorrupted,
-  });
-
-  final String directoryPath;
-  final List<StorageFileStatus> files;
-  final CredentialPresenceReport credentials;
-  final bool preferencesCorrupted;
-
-  Map<String, Object?> toJson() => <String, Object?>{
-    'directoryPath': directoryPath,
-    'preferencesCorrupted': preferencesCorrupted,
-    'credentials': credentials.toJson(),
-    'files': files.map((f) => f.toJson()).toList(growable: false),
-  };
-}
-
-final class DiagnosticExportOptions {
-  const DiagnosticExportOptions({
-    this.redactPersonalInfo = true,
-    this.includeRawBodies = false,
-    this.includePreviousSession = true,
-  });
-
-  final bool redactPersonalInfo;
-  final bool includeRawBodies;
-  final bool includePreviousSession;
-}
-
 // ---------------------------------------------------------------------------
 // 隐私脱敏纯函数
 // ---------------------------------------------------------------------------
@@ -247,43 +129,35 @@ String redactStudentId(String value) {
 
 String redactStudentName(String value) {
   final trimmed = value.trim();
-  if (trimmed.isEmpty) return '';
-  return '${trimmed.substring(0, 1)}**';
+  return trimmed.isEmpty ? '' : '${trimmed.substring(0, 1)}**';
 }
 
 String redactSensitiveText(String text) {
   if (text.isEmpty) return text;
-  return text.replaceAllMapped(_sensitivePairRegex, (m) {
-    final key = m.group(1) ?? '';
-    final sep = m.group(2) ?? '=';
-    return '$key$sep[REDACTED]';
-  });
+  return text.replaceAllMapped(
+    _sensitivePairRegex,
+    (m) => '${m.group(1) ?? ''}${m.group(2) ?? '='}[REDACTED]',
+  );
 }
 
 Object? _redactValue(String key, Object? value) {
-  final lowerKey = key.trim().toLowerCase();
-  if (_sensitiveKeys.contains(lowerKey) ||
-      lowerKey.contains('password') ||
-      lowerKey.contains('cookie') ||
-      lowerKey.contains('secret')) {
+  final k = key.trim().toLowerCase();
+  if (_sensitiveKeys.contains(k) ||
+      k.contains('password') ||
+      k.contains('cookie') ||
+      k.contains('secret')) {
     return '[REDACTED]';
   }
   if (value is Map) {
-    return redactSensitiveMap(value.map((k, v) => MapEntry('$k', v)));
+    return redactSensitiveMap(value.map((mk, mv) => MapEntry('$mk', mv)));
   }
   if (value is List) {
     return value.map((item) => _redactValue(key, item)).toList(growable: false);
   }
-  if (value is String) {
-    return redactSensitiveText(value);
-  }
-  return value;
+  return value is String ? redactSensitiveText(value) : value;
 }
 
-Map<String, Object?> redactSensitiveMap(Map<String, Object?> source) {
-  final result = <String, Object?>{};
-  for (final entry in source.entries) {
-    result[entry.key] = _redactValue(entry.key, entry.value);
-  }
-  return Map<String, Object?>.unmodifiable(result);
-}
+Map<String, Object?> redactSensitiveMap(Map<String, Object?> source) =>
+    Map<String, Object?>.unmodifiable(<String, Object?>{
+      for (final e in source.entries) e.key: _redactValue(e.key, e.value),
+    });

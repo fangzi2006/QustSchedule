@@ -66,9 +66,9 @@
 ### 1.4.1 诊断与存储体检 (`lib/src/diagnostics/`，3 文件)
 | 文件 | 核心导出 | 职责 |
 |---|---|---|
-| [`lib/src/diagnostics/diagnostic_models.dart`](../../lib/src/diagnostics/diagnostic_models.dart) | `DiagnosticEvent`, `DiagLevel`, `DiagnosticCategory`, `HealthCheckItem`, `CookieMeta`, `StorageInspectionReport`, `DiagnosticExportOptions`, `redactSensitiveText()`, `redactSensitiveMap()` | 纯 Dart 诊断数据模型与隐私脱敏纯函数 |
-| [`lib/src/diagnostics/diagnostic_controller.dart`](../../lib/src/diagnostics/diagnostic_controller.dart) | `DiagnosticController` | 内存 250 条环形缓冲、跨会话 `debug-events.json` 持久化、存储体检与诊断包导出 |
-| [`lib/src/diagnostics/diagnostic_report.dart`](../../lib/src/diagnostics/diagnostic_report.dart) | `evaluateHealthChecks()`, `buildDiagnosticJsonPayload()`, `buildDiagnosticMarkdownSummary()`, `encodePrettyJson()` | 自动健康体检规则与脱敏 Markdown/JSON 报告生成 |
+| [`lib/src/diagnostics/diagnostic_models.dart`](../../lib/src/diagnostics/diagnostic_models.dart) | `DiagnosticEvent`, `DiagLevel`, `DiagnosticCategory`, `HealthStatus`, `HealthCheckItem`, `redactSensitiveText()`, `redactSensitiveMap()` | 纯 Dart 诊断数据模型与隐私脱敏纯函数 |
+| [`lib/src/diagnostics/diagnostic_controller.dart`](../../lib/src/diagnostics/diagnostic_controller.dart) | `DiagnosticController` | 内存 250 条环形缓冲、跨会话 `debug-events.json` 持久化、存储体检与文件导出 |
+| [`lib/src/diagnostics/diagnostic_collector.dart`](../../lib/src/diagnostics/diagnostic_collector.dart) | `DiagnosticSnapshot`, `collectDiagnosticSnapshot()`, `evaluateHealthChecks()`, `encodePrettyJson()` | 单一真源快照采集器，同时驱动调试页 UI、自动健康体检与脱敏 JSON 诊断包导出 |
 
 ### 1.5 页面层 (`lib/pages/`，18 页)
 | 文件 | 核心组件 / 导出 | 职责 |
