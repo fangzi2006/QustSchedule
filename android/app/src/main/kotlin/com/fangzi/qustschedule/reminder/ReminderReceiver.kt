@@ -88,6 +88,19 @@ class ReminderReceiver : BroadcastReceiver() {
         }
 
         val actual = System.currentTimeMillis()
+        val earlyMs = event.remindAtMs - actual
+        val rearmCount = intent.getIntExtra(EXTRA_EARLY_REARM_COUNT, 0)
+        if (earlyMs > EARLY_FIRE_TOLERANCE_MS && rearmCount < MAX_EARLY_REARM_ATTEMPTS) {
+            if (scheduler.rearmEarly(event, payload.fingerprint, rearmCount + 1)) {
+                Log.w(
+                    TAG,
+                    "early alarm intercepted id=$eventId earlyMs=$earlyMs " +
+                        "attempt=${rearmCount + 1}/$MAX_EARLY_REARM_ATTEMPTS",
+                )
+                return
+            }
+        }
+
         val fluid = payload.style == ReminderPayload.STYLE_FLUID
         var posted = false
         if (fluid) {
@@ -140,7 +153,14 @@ class ReminderReceiver : BroadcastReceiver() {
         const val EXTRA_FINGERPRINT = "fingerprint"
         const val EXTRA_REMIND_AT_MS = "remind_at_ms"
         const val EXTRA_REQUEST_CODE = "request_code"
+        const val EXTRA_EARLY_REARM_COUNT = "early_rearm_count"
         const val EXTRA_TEST_STYLE = "test_style"
+
+        /** 早到拦截阈值：系统提前超过 15 秒投递时重挂回原定时刻。 */
+        private const val EARLY_FIRE_TOLERANCE_MS = 15_000L
+
+        /** 单条事件最多早到重挂次数，超限直接放行以防死循环或漏提醒。 */
+        private const val MAX_EARLY_REARM_ATTEMPTS = 2
 
         /** 测试提醒的展示用提前量：与正式排程无关，只影响文案。 */
         private const val TEST_LEAD_MINUTES = 10

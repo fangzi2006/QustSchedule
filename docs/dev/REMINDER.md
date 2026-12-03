@@ -26,8 +26,8 @@
 | `kotlin/.../reminder/ReminderBridge.kt` | `ReminderBridge` | `CHANNEL="qustschedule/reminder"` 唯一 Handler；缓存 `appContext` + `@Volatile disposed` + `postReply`（`toast` 同走 `!disposed`），重 I/O 派发 `ReminderWorker`：`REQUEST_NOTIFICATION=4501`, `attach()`, `dispose()`, `onMethodCall()`, `onRequestPermissionsResult()` |
 | `kotlin/.../reminder/ReminderPayload.kt` | `ReminderPayload`, `ReminderEvent`, `ReminderPayloadException` | 严格 JSON 校验（单条违规即整体拒绝）：`VERSION=1`, `STYLE_BANNER="banner"`, `STYLE_FLUID="fluid"`, `MAX_EVENTS=200`, `MAX_LEAD_MINUTES=180`, `MAX_PERIOD=30`, `parse(json)` |
 | `kotlin/.../reminder/ReminderStore.kt` | `ReminderStore` | `SharedPreferences("reminder_store")` 同步持久化（全 `.commit()`）：`PREFS="reminder_store"`, `savePayload()`, `loadPayload()`, `alarmCodes()`, `setAlarmCodes()`, `removeAlarmCode()`, `markDirty()`, `clearDirty()`, `clear()` |
-| `kotlin/.../reminder/ReminderScheduler.kt` | `ReminderScheduler`, `ReminderSyncOutcome` | 核心排程器：`LOCK`, `SYSTEM_ALARM_WINDOW_DAYS=10L`, `MIN_LEAD_MS=1000L`, `MIN_EVENT_REQUEST_CODE=10_000`, `RC_DAILY_RESYNC=2001`, `RC_TEST=2002`, `sync()`, `cancelAll()`, `rescheduleFromStore()`, `topUpWindowFromStore()`, `scheduleTest()`, `status()` |
-| `kotlin/.../reminder/ReminderReceiver.kt` | `ReminderReceiver` | 闹钟入口（三重校验 + 流体云失败降级横幅 + 补齐窗口）：`ACTION_REMIND`, `ACTION_TEST`, `ACTION_DISMISS`, `ACTION_FLUID_STOP`, `TEST_LEAD_MINUTES=10`, `handleRemind()`, `handleTest()` |
+| `kotlin/.../reminder/ReminderScheduler.kt` | `ReminderScheduler`, `ReminderSyncOutcome` | 核心排程器：`LOCK`, `SYSTEM_ALARM_WINDOW_DAYS=10L`, `MIN_LEAD_MS=1000L`, `MIN_EVENT_REQUEST_CODE=10_000`, `RC_DAILY_RESYNC=2001`, `RC_TEST=2002`, `sync()`, `cancelAll()`, `rescheduleFromStore()`, `topUpWindowFromStore()`, `rearmEarly()`, `scheduleTest()`, `status()` |
+| `kotlin/.../reminder/ReminderReceiver.kt` | `ReminderReceiver` | 闹钟入口（三重校验 + 早到重挂拦截 + 流体云失败降级横幅 + 补齐窗口）：`ACTION_REMIND`, `ACTION_TEST`, `ACTION_DISMISS`, `ACTION_FLUID_STOP`, `EXTRA_EARLY_REARM_COUNT`, `EARLY_FIRE_TOLERANCE_MS=15_000L`, `MAX_EARLY_REARM_ATTEMPTS=2`, `TEST_LEAD_MINUTES=10`, `handleRemind()`, `handleTest()` |
 | `kotlin/.../reminder/ReminderDailyResyncReceiver.kt` | `ReminderDailyResyncReceiver` | 每日 00:05 自愈：`ACTION_RESYNC="com.fangzi.qustschedule.action.DAILY_RESYNC"` |
 | `kotlin/.../reminder/ReminderRestoreReceiver.kt` | `ReminderRestoreReceiver` | 系统事件恢复：`SUPPORTED_ACTIONS`（5 项系统广播） |
 | `kotlin/.../reminder/ReminderNotifier.kt` | `ReminderNotifier` (`object`) | 横幅通知（ID `2000`）：`CHANNEL_ID="course_reminder_v1"`, `NOTIFY_ID=2000`, `FLUID_NOTIFY_ID=2001`, `REQUEST_CONTENT=4402`, `show()`, `cancelBanner()`, `ensureAllChannels()`, `ensureHighAlertChannel()`, `bodyText()` |
@@ -199,7 +199,7 @@ SettingsPage(_ReminderAndWidgetCard) -> ReminderPage(_ReminderSettingsCard / _Pe
 
 | 组件 | Action | Extras | 逻辑 |
 | --- | --- | --- | --- |
-| `ReminderReceiver` | `ACTION_REMIND` (`com.fangzi.qustschedule.action.REMIND`) | `event_id`, `fingerprint`, `remind_at_ms`, `request_code` | 三重校验 → 横幅/流体云 → `removeAlarmCode` → `topUpWindowFromStore()` |
+| `ReminderReceiver` | `ACTION_REMIND` (`com.fangzi.qustschedule.action.REMIND`) | `event_id`, `fingerprint`, `remind_at_ms`, `request_code`, 可选 `early_rearm_count` | 三重校验 → 早到拦截（`>15s` 重挂，上限 2 次） → 横幅/流体云 → `removeAlarmCode` → `topUpWindowFromStore()` |
 | `ReminderReceiver` | `ACTION_TEST` (`com.fangzi.qustschedule.action.TEST_REMIND`) | `test_style` (`"banner"`/`"fluid"`) | 用 `ReminderSamples.event(10)` 立即展示（不读 payload） |
 | `ReminderReceiver` | `ACTION_FLUID_STOP` (`com.fangzi.qustschedule.action.FLUID_STOP`) | 无 | `RC_FLUID_STOP(2003)` 到点 → `ReminderFluidService.stop(context)` |
 | `ReminderReceiver` | `ACTION_DISMISS` (`com.fangzi.qustschedule.action.DISMISS`) | 无 | 历史兼容：同时 `cancelBanner` + `ReminderFluidService.stop` |
@@ -217,6 +217,8 @@ SettingsPage(_ReminderAndWidgetCard) -> ReminderPage(_ReminderSettingsCard / _Pe
 3. `kotlin.math.abs(event.remindAtMs - expected) <= 1000L`
 
 任一失败即丢弃本次触发并调 `scheduler.rescheduleFromStore()` 自愈，绝不误响。
+
+- **早到拦截**：三重校验通过后，若 `event.remindAtMs - actual > EARLY_FIRE_TOLERANCE_MS (15s)` 且 `early_rearm_count < MAX_EARLY_REARM_ATTEMPTS (2)`，调 `scheduler.rearmEarly(event, fingerprint, attempt + 1)` 原地重挂（保留账本槽位）并跳过本次弹窗；超次或重挂失败则直接放行弹出，防死循环与漏提醒。
 
 ### 8.2 横幅（`ReminderNotifier`）vs 流体云（`ReminderFluidRenderer` + `ReminderFluidService`）
 

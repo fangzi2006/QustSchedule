@@ -170,6 +170,31 @@ class ReminderScheduler(context: Context) {
         added
     }
 
+    /**
+     * 系统提前投递闹钟时重新挂回原定时刻。
+     *
+     * @return true = 已成功重挂，调用方应放弃本次弹出；
+     *   false = 期间已到点或重挂失败，调用方应直接放行弹出以免漏提醒。
+     */
+    fun rearmEarly(
+        event: ReminderEvent,
+        fingerprint: String,
+        attempt: Int,
+    ): Boolean = synchronized(LOCK) {
+        val now = System.currentTimeMillis()
+        if (event.remindAtMs <= now + MIN_LEAD_MS) return false
+        val code = requestCodeFor(event.id)
+        if (!arm(code, event, fingerprint, earlyRearmCount = attempt)) {
+            Log.e(TAG, "rearmEarly failed id=${event.id} attempt=$attempt")
+            return false
+        }
+        val armed = store.alarmCodes().toMutableSet()
+        if (armed.add(code)) {
+            store.setAlarmCodes(armed)
+        }
+        true
+    }
+
     /** 诊断页"一分钟后测试提醒"：走真实闹钟链路，触发时发示例通知。 */
     fun scheduleTest(delaySeconds: Int, style: String): Long? {
         val delay = delaySeconds.coerceIn(MIN_TEST_SECONDS, MAX_TEST_SECONDS)
@@ -254,13 +279,14 @@ class ReminderScheduler(context: Context) {
         code: Int,
         event: ReminderEvent,
         fingerprint: String,
+        earlyRearmCount: Int = 0,
     ): Boolean {
         val manager = appContext.getSystemService(AlarmManager::class.java)
             ?: return false
         // 修改提前量/课表重排同一槽位时，先撤销旧闹钟并作废旧 PendingIntent，
         // 避免部分国产 ROM 对同 requestCode 的 setAlarmClock 原地覆盖保留旧触发时间。
         cancelReminderOperation(manager, code)
-        val operation = pendingIntent(code, event, fingerprint)
+        val operation = pendingIntent(code, event, fingerprint, earlyRearmCount)
         var exact = ReminderPermissions.canScheduleExactAlarms(appContext)
         var armed = false
         while (true) {
@@ -396,6 +422,7 @@ class ReminderScheduler(context: Context) {
         code: Int,
         event: ReminderEvent,
         fingerprint: String,
+        earlyRearmCount: Int = 0,
     ): PendingIntent {
         val intent = Intent(appContext, ReminderReceiver::class.java).apply {
             action = ReminderReceiver.ACTION_REMIND
@@ -403,6 +430,9 @@ class ReminderScheduler(context: Context) {
             putExtra(ReminderReceiver.EXTRA_FINGERPRINT, fingerprint)
             putExtra(ReminderReceiver.EXTRA_REMIND_AT_MS, event.remindAtMs)
             putExtra(ReminderReceiver.EXTRA_REQUEST_CODE, code)
+            if (earlyRearmCount > 0) {
+                putExtra(ReminderReceiver.EXTRA_EARLY_REARM_COUNT, earlyRearmCount)
+            }
         }
         return PendingIntent.getBroadcast(
             appContext,
