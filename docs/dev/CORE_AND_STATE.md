@@ -157,7 +157,7 @@ class AppModel extends ChangeNotifier {
 | `webLoginRequired` | `'教务系统要求先完成网页统一认证，暂不支持自动登录。'` |
 | `networkRetryable` | `'网络不稳定或无法连接教务系统，请检查网络后重试。'` |
 | `serverError` | `'教务系统异常${httpStatus == null ? "" : "（HTTP $httpStatus）"}：返回错误或维护页面。请稍后重试或切换线路。'` |
-| `pageChanged` | `'课表数据格式与预期不符。若持续出现，请前往「调试信息」查看请求记录。'` |
+| `pageChanged` | `'教务数据格式与预期不符${httpStatus == null ? "" : "（HTTP $httpStatus）"}。若持续出现，请前往「调试信息」查看请求记录。'` |
 | `unsupported` | `'该账号无课表查询权限。'` |
 | `accessForbidden` | `'访问被拒绝（403）：学校限制了外网访问，请连接校园网后重试。'` |
 | `untrustedUrl` | `'检测到未受信跳转，已中止。若在非校园网环境，请连接校园网后重试；若学校更换了入口，请更新教务地址。'` |
@@ -396,7 +396,7 @@ class AppModel extends ChangeNotifier {
 - `_looksLikeAuthRedirect`：302 到白名单外 `cas.`/`sso.`/`auth.`/`idp.` 或含 `service=`/`ticket=` 直接转 `ErrorCode.sessionExpired`（不访问外域）。
 - `_reclassifyUntrustedRedirect`：非白名单拦截跳发最多 2 跳无 Cookie 纯 GET 探测，重分类为 `accessForbidden` (403) 或 `serverError` (5xx)。
 - 读请求 (`write == false`) 网络异常延迟 250ms 重试 1 次；写请求 (`write == true`) 禁重试，遇 3xx/5xx 抛 `resultUnknown`。响应体上限 `_defaultMaxBodyBytes = 5 * 1024 * 1024`（超限 `pageChanged`）。
-- `inspectResponse` 优先级：① HTTP `>=500` -> `serverError`；② 标题/正文含服务端崩溃维护词（`访问出错` 且不含 `403`、`bad gateway`、`whitelabel error page`、`系统维护`、`数据库连接异常`）-> `serverError`（**优先于 403**）；③ 防火墙词（`访问出错-403`、`访问策略禁止`、`仅限校园网`、含 `403`+`禁止访问`/`访问策略`）-> `accessForbidden`；④ 其余 `ok`。
+- `inspectResponse` 优先级：① HTTP `>=500` -> `serverError`；② 标题/正文含服务端崩溃维护词（`访问出错` 且不含 `403`、`bad gateway`、`whitelabel error page`、`系统维护`、`数据库连接异常`）-> `serverError`（**优先于 403**）；③ 防火墙词（`访问出错-403`、`访问策略禁止`、`仅限校园网`、含 `403`+`禁止访问`/`访问策略`）-> `accessForbidden`；④ 其余非 2xx（除 401/403）及通用错误页模板（Tomcat/`ZFSOFT-SERVER`/Nginx 的 `HTTP Status 4xx/5xx`、`4xx/5xx Not Found/Bad Request/...`、`Status Report`）-> `serverError` 并提取/保留真实 `httpStatus`（经 `throwIfResponseAbnormal` / `ZhengfangClient._guardResponse` 统一抛 `ErrorCode.serverError`）；⑤ 其余 `ok`。
 - 增强型 `RequestLog`：每跳附带 `timestampMs`/`durationMs`/`redirectTo`/`contentType`/`responseBytes`/脱敏 `bodyPreview`/`errorCode`/`errorMessage`；超时与网络失败记录 `status = 0`；`ZhengfangClient` 同步缓存 `lastScheduleRemarkRows` (`sjkList`) 与 `lastExams*`/`lastGrades*`。
 
 ### 8.4 解析器与确定性 ID (`schedule.dart`, `academic_query.dart`, `urls.dart`, `util.dart`)
@@ -422,7 +422,7 @@ class AppModel extends ChangeNotifier {
 | `creditLimit` | `'CREDIT_LIMIT'` | 超学分上限 |
 | `pageChanged` | `'PAGE_CHANGED'` | 缺 `csrftoken`、非法 `mmsfjm`/RSA 公钥、验证码非图、体 `>5MB`、重定向无 `Location`/>12 跳、JSON 结构异常 |
 | `networkRetryable` | `'NETWORK_RETRYABLE'` | 套接字/DNS 失败、读重试仍断、`asAcademicError` 兜底 |
-| `serverError` | `'SERVER_ERROR'` | 读 429/5xx，或 `inspectResponse` 判正方 500/502/维护页 |
+| `serverError` | `'SERVER_ERROR'` | 读 429/5xx，或 `inspectResponse` 判非 2xx（除 401/403）及正方/Tomcat/Nginx 错误维护页（保留真实 `httpStatus`） |
 | `accessForbidden` | `'ACCESS_FORBIDDEN'` | HTTP 403，或 `inspectResponse`/探测判防火墙 403 拦截 |
 | `resultUnknown` | `'RESULT_UNKNOWN'` | 写请求 (`write: true`) 断网、3xx 或 5xx |
 | `untrustedUrl` | `'UNTRUSTED_URL'` | 目标不在 `allowedHosts`、端口不匹配或非同主机 80 端口降级 HTTP |

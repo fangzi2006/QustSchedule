@@ -870,7 +870,7 @@ void main() {
     test('_loginViaForm() 与 fetchTerms() 透传真实 HTTP statusCode 给响应诊断', () async {
       const base = 'https://jw.example.edu.cn/jwglxt';
 
-      // 1. 登录页 HTTP 404（缺少 csrftoken）→ pageChanged 且保留 httpStatus: 404
+      // 1. 登录页 HTTP 404 → serverError 且保留 httpStatus: 404
       final client404 = ZhengfangClient(ZfClientConfig(
         baseUrl: base,
         transport: (RawHttpRequest req) async {
@@ -886,7 +886,7 @@ void main() {
         client404.login(const Credentials('20240001', 'pw')),
         throwsA(
           isA<AcademicError>()
-              .having((e) => e.code, 'code', ErrorCode.pageChanged)
+              .having((e) => e.code, 'code', ErrorCode.serverError)
               .having((e) => e.httpStatus, 'httpStatus', 404),
         ),
       );
@@ -1198,7 +1198,7 @@ void main() {
         ),
         throwsA(
           isA<AcademicError>()
-              .having((e) => e.code, 'code', ErrorCode.pageChanged)
+              .having((e) => e.code, 'code', ErrorCode.serverError)
               .having((e) => e.httpStatus, 'httpStatus', 404),
         ),
       );

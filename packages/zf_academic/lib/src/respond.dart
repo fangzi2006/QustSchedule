@@ -36,29 +36,33 @@ enum ResponseKind {
   /// 正常业务响应（包括正常的 HTML 页面或 JSON 数据）。
   ok,
 
-  /// 服务端故障（5xx、系统维护、Tomcat/Nginx 崩溃、正方系统错误）。
+  /// 服务端异常（非 2xx 错误页、系统维护、Tomcat/ZFSOFT-SERVER/Nginx 报错）。
   serverError,
 
   /// 访问策略拦截 / 403（外网访问受限、防火墙或深信服网关策略拦截）。
   accessForbidden,
 }
 
-/// 统一响应诊断结果（保留深挖能力，附带诊断原因）。
+/// 统一响应诊断结果（保留深挖能力，附带诊断原因与状态码）。
 final class ResponseDiagnosis {
   final ResponseKind kind;
 
   /// 提取到的页面标题或错误特征描述，直接供 RequestLog 和调试回溯。
   final String? detail;
 
-  const ResponseDiagnosis(this.kind, [this.detail]);
+  /// 识别到的 HTTP 状态码（优先真实状态码，若网关包成 200 则从错误页提取）。
+  final int? httpStatus;
+
+  const ResponseDiagnosis(this.kind, [this.detail, this.httpStatus]);
 
   bool get isOk => kind == ResponseKind.ok;
   bool get isServerError => kind == ResponseKind.serverError;
   bool get isAccessForbidden => kind == ResponseKind.accessForbidden;
 
   @override
-  String toString() =>
-      'ResponseDiagnosis($kind${detail != null ? ', detail: $detail' : ''})';
+  String toString() => 'ResponseDiagnosis($kind'
+      '${httpStatus != null ? ', status: $httpStatus' : ''}'
+      '${detail != null ? ', detail: $detail' : ''})';
 }
 
 /// 判定正文与标题是否明确属于服务端故障（500/502/维护/系统崩溃）。
@@ -143,13 +147,65 @@ bool _isDefiniteAccessForbidden(String lowerBody, String? lowerTitle) {
   return false;
 }
 
+/// 从通用 HTTP 错误页模板（Tomcat / ZFSOFT-SERVER / Nginx / Apache）中提取内嵌状态码。
+///
+/// 排除 `401`（由登录态逻辑处理）与 `403`（由访问策略拦截逻辑处理）。
+int? _extractEmbeddedHttpErrorStatus(String lowerBody, String? lowerTitle) {
+  int? parseCode(String? raw) {
+    final code = int.tryParse(raw ?? '');
+    if (code == null || code < 400 || code > 599) return null;
+    if (code == 401 || code == 403) return null;
+    return code;
+  }
+
+  // Tomcat / ZFSOFT-SERVER 通用错误模板：HTTP Status 400/404/405/500/503 ...
+  final tomcatPattern = RegExp(r'\bhttp status\s+([45]\d{2})\b');
+  if (lowerTitle != null) {
+    final code = parseCode(tomcatPattern.firstMatch(lowerTitle)?.group(1));
+    if (code != null) return code;
+  }
+  final bodyTomcatCode =
+      parseCode(tomcatPattern.firstMatch(lowerBody)?.group(1));
+  if (bodyTomcatCode != null) return bodyTomcatCode;
+
+  // Nginx / Apache / 标准 HTTP 错误标题：404 Not Found / 502 Bad Gateway / 400 Bad Request ...
+  final stdPattern = RegExp(
+    r'\b([45]\d{2})\s+(?:bad request|not found|method not allowed|request time-?out|gone|too many requests|internal server error|bad gateway|service (?:temporarily )?unavailable|gateway time-?out)\b',
+  );
+  if (lowerTitle != null) {
+    final code = parseCode(stdPattern.firstMatch(lowerTitle)?.group(1));
+    if (code != null) return code;
+  }
+  final bodyStdCode = parseCode(stdPattern.firstMatch(lowerBody)?.group(1));
+  if (bodyStdCode != null) return bodyStdCode;
+
+  // Tomcat 9/10 中文/英文 404 状态报告正文兜底
+  if (lowerBody.contains('源服务器未能找到目标资源的表示') ||
+      lowerBody.contains(
+          'the origin server did not find a current representation for the target resource')) {
+    return 404;
+  }
+
+  // Tomcat / ZFSOFT-SERVER Status Report 泛化匹配
+  if ((lowerBody.contains('zfsoft-server') ||
+          lowerBody.contains('apache tomcat')) &&
+      lowerBody.contains('status report')) {
+    final code =
+        parseCode(RegExp(r'\b([45]\d{2})\b').firstMatch(lowerBody)?.group(1));
+    if (code != null) return code;
+  }
+
+  return null;
+}
+
 /// 统一诊断 HTTP 响应的健康状态。
 ///
 /// 具备严格的优先级保证：
 /// 1. 显式 HTTP 5xx 状态码优先判定为服务端故障；
 /// 2. HTML 语义结构中优先判定服务端故障（解决"正方 500 页面标题也是访问出错"的误判根因）；
 /// 3. 基于高置信度指纹判定访问策略拦截（403 校园网限制）；
-/// 4. 诊断详情 [ResponseDiagnosis.detail] 携带关键标题或特征，供 [RequestLog] 与异常溯源。
+/// 4. 其余非 2xx（除 401/403）及通用 HTTP 错误页模板（Tomcat/ZFSOFT-SERVER/Nginx 4xx/5xx）统一归入服务端异常并保留真实状态码；
+/// 5. 诊断详情 [ResponseDiagnosis.detail] 携带关键标题或特征，供 [RequestLog] 与异常溯源。
 ResponseDiagnosis inspectResponse({
   required int statusCode,
   required String body,
@@ -157,13 +213,27 @@ ResponseDiagnosis inspectResponse({
 }) {
   if (statusCode >= 500) {
     return ResponseDiagnosis(
-        ResponseKind.serverError, 'HTTP $statusCode 服务端异常');
+      ResponseKind.serverError,
+      'HTTP $statusCode 服务端异常',
+      statusCode,
+    );
   }
 
   final trimmed = body.trim();
   if (trimmed.isEmpty) {
     if (statusCode == 403 && isAuth) {
-      return const ResponseDiagnosis(ResponseKind.accessForbidden, 'HTTP 403');
+      return const ResponseDiagnosis(
+        ResponseKind.accessForbidden,
+        'HTTP 403',
+        403,
+      );
+    }
+    if (statusCode >= 400 && statusCode != 401 && statusCode != 403) {
+      return ResponseDiagnosis(
+        ResponseKind.serverError,
+        'HTTP $statusCode 服务端异常',
+        statusCode,
+      );
     }
     return const ResponseDiagnosis(ResponseKind.ok);
   }
@@ -171,12 +241,15 @@ ResponseDiagnosis inspectResponse({
   final title = extractHtmlTitle(trimmed);
   final lowerTitle = title?.toLowerCase();
   final lowerBody = trimmed.toLowerCase();
+  final embeddedStatus = _extractEmbeddedHttpErrorStatus(lowerBody, lowerTitle);
 
   // 优先判定服务端故障（正方 500、Nginx 502/504、运维维护等）
   if (_isDefiniteServerError(lowerBody, lowerTitle)) {
+    final code = statusCode >= 400 ? statusCode : embeddedStatus;
     return ResponseDiagnosis(
       ResponseKind.serverError,
       title != null ? '返回错误页（$title）' : '返回错误页',
+      code,
     );
   }
 
@@ -186,20 +259,61 @@ ResponseDiagnosis inspectResponse({
     return ResponseDiagnosis(
       ResponseKind.accessForbidden,
       title != null ? '访问被拦截（403）[标题: $title]' : '访问被拦截（403）',
+      403,
+    );
+  }
+
+  // 泛化兜底：非 2xx（除 401/403）或通用 HTTP 错误页模板（Tomcat/ZFSOFT-SERVER/Nginx 4xx/5xx）
+  if ((statusCode >= 400 && statusCode != 401 && statusCode != 403) ||
+      embeddedStatus != null) {
+    final code = statusCode >= 400 ? statusCode : embeddedStatus;
+    return ResponseDiagnosis(
+      ResponseKind.serverError,
+      title != null ? '返回错误页（$title）' : 'HTTP $code 服务端异常',
+      code,
     );
   }
 
   return const ResponseDiagnosis(ResponseKind.ok);
 }
 
+/// 若 [diagnosis] 表示服务端异常或 403 访问拦截，立即抛出对应 [AcademicError]。
+void throwIfResponseAbnormal(
+  ResponseDiagnosis diagnosis, {
+  required int statusCode,
+  required String serverErrorMessage,
+}) {
+  if (diagnosis.isServerError) {
+    throw AcademicError(
+      ErrorCode.serverError,
+      serverErrorMessage,
+      httpStatus:
+          diagnosis.httpStatus ?? (statusCode >= 400 ? statusCode : null),
+      cause: diagnosis.detail,
+    );
+  }
+  if (diagnosis.isAccessForbidden) {
+    throw AcademicError(
+      ErrorCode.accessForbidden,
+      '访问被拒绝（403）：访问策略禁止外网访问，请连接校园网后重试',
+      httpStatus: 403,
+      cause: diagnosis.detail,
+    );
+  }
+}
+
 /// 这段响应像不像"后端挂了"的页面（而不是正常的教务页）。
 ///
 /// 典型来源：网关/Nginx 的 502/504 页、Spring 的 Whitelabel 错误页、
-/// 学校运维挂的"系统维护中"页，以及正方系统报错页。它们通常**仍是 HTTP 200**。
+/// 学校运维挂的"系统维护中"页、正方系统报错页，以及 Tomcat/ZFSOFT-SERVER 的 4xx/5xx 状态报告页。
+/// 它们有时会被代理包装成 **HTTP 200**。
 bool looksLikeServerError(String body) {
   if (body.isEmpty) return false;
   final title = extractHtmlTitle(body);
-  return _isDefiniteServerError(body.toLowerCase(), title?.toLowerCase());
+  final lowerBody = body.toLowerCase();
+  final lowerTitle = title?.toLowerCase();
+  return _isDefiniteServerError(lowerBody, lowerTitle) ||
+      _extractEmbeddedHttpErrorStatus(lowerBody, lowerTitle) != null;
 }
 
 /// 响应正文是否像防火墙 / 网关策略拦截页（如外网被校园网网关拦截时的「访问出错-403」页）。
@@ -342,24 +456,13 @@ List<Map<String, dynamic>> listRows(
   try {
     root = jsonDecode(text);
   } catch (_) {
-    // 不是有效 JSON，结构化诊断是否是服务端错误页或防火墙拦截页
+    // 不是有效 JSON，结构化诊断是否是服务端错误页、403 防火墙拦截或 404 未找到页
     final diagnosis = inspectResponse(statusCode: statusCode, body: text);
-    if (diagnosis.isServerError) {
-      throw AcademicError(
-        ErrorCode.serverError,
-        '教务返回了错误/维护页面，不是课表数据',
-        httpStatus: statusCode >= 400 ? statusCode : null,
-        cause: diagnosis.detail,
-      );
-    }
-    if (diagnosis.isAccessForbidden) {
-      throw AcademicError(
-        ErrorCode.accessForbidden,
-        '访问被拒绝（403）：访问策略禁止外网访问，请连接校园网后重试',
-        httpStatus: 403,
-        cause: diagnosis.detail,
-      );
-    }
+    throwIfResponseAbnormal(
+      diagnosis,
+      statusCode: statusCode,
+      serverErrorMessage: '教务返回了错误/维护页面，不是课表数据',
+    );
     changed(
       '教务返回了无法识别的列表，请重新进入页面',
       statusCode >= 400 ? statusCode : null,
@@ -465,22 +568,11 @@ void requireQueryPage(String body, int httpStatus) {
     throw AcademicError(ErrorCode.sessionExpired, '登录已失效，请重新登录');
   }
   final diagnosis = inspectResponse(statusCode: httpStatus, body: body);
-  if (diagnosis.isServerError) {
-    throw AcademicError(
-      ErrorCode.serverError,
-      '教务返回了错误/维护页面，无法正常读取页面',
-      httpStatus: httpStatus >= 400 ? httpStatus : null,
-      cause: diagnosis.detail,
-    );
-  }
-  if (diagnosis.isAccessForbidden) {
-    throw AcademicError(
-      ErrorCode.accessForbidden,
-      '访问被拒绝（403）：访问策略禁止外网访问，请连接校园网后重试',
-      httpStatus: 403,
-      cause: diagnosis.detail,
-    );
-  }
+  throwIfResponseAbnormal(
+    diagnosis,
+    statusCode: httpStatus,
+    serverErrorMessage: '教务返回了错误/维护页面，无法正常读取页面',
+  );
   if (httpStatus < 200 || httpStatus >= 300) {
     final ErrorCode status;
     if (httpStatus >= 500 || httpStatus == 429) {

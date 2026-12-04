@@ -3272,6 +3272,41 @@ void main() {
       expect(model.grades.length, 2);
     });
   });
+
+  group('错误文案人性化 (HintNoticeController.humanizeError)', () {
+    test('serverError 与 pageChanged 直接展示 HTTP 状态码，无状态码特判', () {
+      final server404 = HintNoticeController.humanizeError(
+        const AcademicError(
+          ErrorCode.serverError,
+          '教务返回了错误/维护页面，不是课表数据',
+          httpStatus: 404,
+        ),
+      );
+      expect(server404, '教务系统异常（HTTP 404）：返回错误或维护页面。请稍后重试或切换线路。');
+
+      final server502 = HintNoticeController.humanizeError(
+        const AcademicError(
+          ErrorCode.serverError,
+          '教务系统服务端异常（HTTP 502）',
+          httpStatus: 502,
+        ),
+      );
+      expect(server502, '教务系统异常（HTTP 502）：返回错误或维护页面。请稍后重试或切换线路。');
+
+      final pageChangedWithStatus = HintNoticeController.humanizeError(
+        const AcademicError(ErrorCode.pageChanged, '请求失败', httpStatus: 405),
+      );
+      expect(
+        pageChangedWithStatus,
+        '教务数据格式与预期不符（HTTP 405）。若持续出现，请前往「调试信息」查看请求记录。',
+      );
+
+      final pageChangedNoStatus = HintNoticeController.humanizeError(
+        const AcademicError(ErrorCode.pageChanged, '结构变化'),
+      );
+      expect(pageChangedNoStatus, '教务数据格式与预期不符。若持续出现，请前往「调试信息」查看请求记录。');
+    });
+  });
 }
 
 class _SpyCredentialStore extends InMemoryCredentialStore {

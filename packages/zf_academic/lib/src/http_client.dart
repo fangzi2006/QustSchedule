@@ -23,7 +23,7 @@ import 'dart:typed_data';
 
 import 'cookies.dart';
 import 'errors.dart';
-import 'respond.dart' show inspectResponse;
+import 'respond.dart' show inspectResponse, throwIfResponseAbnormal;
 import 'types.dart';
 import 'urls.dart';
 import 'util.dart';
@@ -269,6 +269,16 @@ class AcademicHttpClient {
     if (response.status < 200 ||
         response.status >= 300 ||
         mimeType == 'application/octet-stream') {
+      final diagnosis = inspectResponse(
+        statusCode: response.status,
+        body: response.body,
+        isAuth: true,
+      );
+      throwIfResponseAbnormal(
+        diagnosis,
+        statusCode: response.status,
+        serverErrorMessage: '教务返回了错误/维护页面，无法加载验证码图片',
+      );
       throw AcademicError(
         ErrorCode.pageChanged,
         '学校未返回有效的验证码图片，请重新登录',

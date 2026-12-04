@@ -580,27 +580,10 @@ class ZhengfangClient {
           lastTermsRawBody = body;
           capturedRawBody = true;
         }
-        if (isLoginPage(body)) {
-          throw AcademicError(ErrorCode.sessionExpired, '登录已失效，请重新登录');
-        }
-        final diagnosis =
-            inspectResponse(statusCode: response.status, body: body);
-        if (diagnosis.isServerError) {
-          throw AcademicError(
-            ErrorCode.serverError,
-            '教务返回了错误/维护页面，不是学期数据',
-            httpStatus: response.status >= 400 ? response.status : null,
-            cause: diagnosis.detail,
-          );
-        }
-        if (diagnosis.isAccessForbidden) {
-          throw AcademicError(
-            ErrorCode.accessForbidden,
-            '访问被拒绝（403）：访问策略禁止外网访问，请连接校园网后重试',
-            httpStatus: 403,
-            cause: diagnosis.detail,
-          );
-        }
+        _guardResponse(
+          response,
+          serverErrorMessage: '教务返回了错误/维护页面，不是学期数据',
+        );
         final beforeCount = items.length;
         final current = selectedTermFromHtml(body);
         items.addAll(termsFromHtml(body));
@@ -750,27 +733,10 @@ class ZhengfangClient {
     );
     assertActive();
     lastExamsRawBody = response.body;
-    if (isLoginPage(response.body)) {
-      throw AcademicError(ErrorCode.sessionExpired, '登录已失效，请重新登录');
-    }
-    final diagnosis =
-        inspectResponse(statusCode: response.status, body: response.body);
-    if (diagnosis.isServerError) {
-      throw AcademicError(
-        ErrorCode.serverError,
-        '教务返回了错误/维护页面，不是考试数据',
-        httpStatus: response.status >= 400 ? response.status : null,
-        cause: diagnosis.detail,
-      );
-    }
-    if (diagnosis.isAccessForbidden) {
-      throw AcademicError(
-        ErrorCode.accessForbidden,
-        '访问被拒绝（403）：访问策略禁止外网访问，请连接校园网后重试',
-        httpStatus: 403,
-        cause: diagnosis.detail,
-      );
-    }
+    _guardResponse(
+      response,
+      serverErrorMessage: '教务返回了错误/维护页面，不是考试数据',
+    );
     final rows = listRows(
       response.body,
       const ['items', 'data', 'rows'],
@@ -824,27 +790,10 @@ class ZhengfangClient {
     );
     assertActive();
     lastGradesRawBody = response.body;
-    if (isLoginPage(response.body)) {
-      throw AcademicError(ErrorCode.sessionExpired, '登录已失效，请重新登录');
-    }
-    final diagnosis =
-        inspectResponse(statusCode: response.status, body: response.body);
-    if (diagnosis.isServerError) {
-      throw AcademicError(
-        ErrorCode.serverError,
-        '教务返回了错误/维护页面，不是成绩数据',
-        httpStatus: response.status >= 400 ? response.status : null,
-        cause: diagnosis.detail,
-      );
-    }
-    if (diagnosis.isAccessForbidden) {
-      throw AcademicError(
-        ErrorCode.accessForbidden,
-        '访问被拒绝（403）：访问策略禁止外网访问，请连接校园网后重试',
-        httpStatus: 403,
-        cause: diagnosis.detail,
-      );
-    }
+    _guardResponse(
+      response,
+      serverErrorMessage: '教务返回了错误/维护页面，不是成绩数据',
+    );
     // 先尝试安全提取成绩列表
     final rows =
         listRowsOrEmpty(response.body, const ['items', 'data', 'rows']);
@@ -922,27 +871,12 @@ class ZhengfangClient {
     final encryption = _readEncryptionFlag(page.body);
     if (encryption != null) hidden['mmsfjm'] = encryption;
     if (hidden['csrftoken'] == null) {
-      final diagnosis = inspectResponse(
-        statusCode: page.status,
-        body: page.body,
+      _guardResponse(
+        page,
+        serverErrorMessage: '教务返回了错误/维护页面，无法打开登录页',
+        checkLogin: false,
         isAuth: true,
       );
-      if (diagnosis.isServerError) {
-        throw AcademicError(
-          ErrorCode.serverError,
-          '教务返回了错误/维护页面，无法打开登录页',
-          httpStatus: page.status >= 400 ? page.status : null,
-          cause: diagnosis.detail,
-        );
-      }
-      if (diagnosis.isAccessForbidden) {
-        throw AcademicError(
-          ErrorCode.accessForbidden,
-          '访问被拒绝（403）：访问策略禁止外网访问，请连接校园网后重试',
-          httpStatus: 403,
-          cause: diagnosis.detail,
-        );
-      }
       throw AcademicError(
         ErrorCode.pageChanged,
         '学校登录页缺少 csrftoken',
@@ -1031,6 +965,12 @@ class ZhengfangClient {
           keyUrl, const HttpRequestOptions(purpose: RequestPurpose.auth));
       assertActive();
       if (response.status < 200 || response.status >= 300) {
+        _guardResponse(
+          response,
+          serverErrorMessage: '教务返回了错误/维护页面，无法获取登录公钥',
+          checkLogin: false,
+          isAuth: true,
+        );
         throw AcademicError(
           ErrorCode.networkRetryable,
           '学校公钥获取失败（HTTP ${response.status}）',
@@ -1045,6 +985,12 @@ class ZhengfangClient {
         }
         key = decoded;
       } catch (error) {
+        _guardResponse(
+          response,
+          serverErrorMessage: '教务返回了错误/维护页面，无法获取登录公钥',
+          checkLogin: false,
+          isAuth: true,
+        );
         throw AcademicError(ErrorCode.pageChanged, '学校公钥格式无效', cause: error);
       }
       final modulus = str(key['modulus']);
@@ -1127,6 +1073,13 @@ class ZhengfangClient {
         if (fromCaptchaRetry) return refreshCaptcha();
         throw AcademicError(ErrorCode.captchaRequired, failure.message);
       }
+    } else {
+      _guardResponse(
+        result,
+        serverErrorMessage: '教务返回了错误/维护页面，登录请求未正常处理',
+        checkLogin: false,
+        isAuth: true,
+      );
     }
 
     final identity = await _readIdentity();
@@ -1371,6 +1324,11 @@ class ZhengfangClient {
   Future<ZfRoute> _discoverScheduleRoute() async {
     final page =
         await _http.get(_app(_indexMenuPath), const HttpRequestOptions());
+    assertActive();
+    _guardResponse(
+      page,
+      serverErrorMessage: '教务返回了错误/维护页面，无法获取课表入口',
+    );
     final routes = <ZfRoute>[];
     for (final node in allTags(page.body)) {
       final onclick = node.attrs['onclick'];
@@ -1434,6 +1392,28 @@ class ZhengfangClient {
 
   void assertActive() {
     if (_closed) throw AcademicError(ErrorCode.cancelled, '客户端已释放');
+  }
+
+  /// 统一拦截登录失效页与服务端异常/403 拦截页，避免各业务接口漏检或误报 PAGE_CHANGED。
+  void _guardResponse(
+    HttpResponse response, {
+    required String serverErrorMessage,
+    bool checkLogin = true,
+    bool isAuth = false,
+  }) {
+    if (checkLogin && isLoginPage(response.body)) {
+      throw AcademicError(ErrorCode.sessionExpired, '登录已失效，请重新登录');
+    }
+    final diagnosis = inspectResponse(
+      statusCode: response.status,
+      body: response.body,
+      isAuth: isAuth,
+    );
+    throwIfResponseAbnormal(
+      diagnosis,
+      statusCode: response.status,
+      serverErrorMessage: serverErrorMessage,
+    );
   }
 
   void _debug(String event, Map<String, Object?> data) {

@@ -470,6 +470,142 @@ void main() {
             .having((error) => error.code, 'code', ErrorCode.accessForbidden)),
       );
     });
+
+    test('正方 ZFSOFT-SERVER 404/405 等通用错误页 → SERVER_ERROR 并保留真实状态码', () async {
+      const zf404Html = '<!doctype html><html lang="zh"><head>'
+          '<title>HTTP Status 404 – 未找到</title></head>'
+          '<body><h1>HTTP Status 404 – 未找到</h1><hr class="line" />'
+          '<p><b>Type</b> Status Report</p>'
+          '<p><b>消息</b> /jwglxt/kbcx/xskbcx_cxXskbcxIndex.html</p>'
+          '<p><b>描述</b> 源服务器未能找到目标资源的表示或者是不愿公开一个已经存在的资源表示。</p>'
+          '<hr class="line" /><h3>ZFSOFT-SERVER</h3></body></html>';
+      const zf405Html = '<!doctype html><html lang="zh"><head>'
+          '<title>HTTP Status 405 – 方法不允许</title></head>'
+          '<body><h1>HTTP Status 405 – 方法不允许</h1>'
+          '<p><b>Type</b> Status Report</p><h3>ZFSOFT-SERVER</h3></body></html>';
+
+      expect(looksLikeServerError(zf404Html), isTrue);
+      expect(looksLikeServerError(zf405Html), isTrue);
+      expect(looksLikeAccessForbidden(zf404Html), isFalse);
+
+      final d404 = inspectResponse(statusCode: 404, body: zf404Html);
+      expect(d404.isServerError, isTrue);
+      expect(d404.httpStatus, 404);
+      expect(d404.detail, contains('HTTP Status 404 – 未找到'));
+
+      // 即使网关包装成 HTTP 200，也能从 Tomcat/ZFSOFT-SERVER 模板提取真实状态码。
+      final d200 = inspectResponse(statusCode: 200, body: zf404Html);
+      expect(d200.isServerError, isTrue);
+      expect(d200.httpStatus, 404);
+
+      final d405 = inspectResponse(statusCode: 200, body: zf405Html);
+      expect(d405.isServerError, isTrue);
+      expect(d405.httpStatus, 405);
+
+      // 空响应体的非 2xx（除 401/403）同样归为 serverError 并保留状态码。
+      final empty404 = inspectResponse(statusCode: 404, body: '');
+      expect(empty404.isServerError, isTrue);
+      expect(empty404.httpStatus, 404);
+      final empty400 = inspectResponse(statusCode: 400, body: '');
+      expect(empty400.isServerError, isTrue);
+      expect(empty400.httpStatus, 400);
+
+      // listRows 与 requireQueryPage 均抛出 serverError 并透传真实 httpStatus。
+      expect(
+        () => listRows(zf404Html, const <String>['kbList'], statusCode: 404),
+        throwsA(isA<AcademicError>()
+            .having((e) => e.code, 'code', ErrorCode.serverError)
+            .having((e) => e.httpStatus, 'httpStatus', 404)),
+      );
+      expect(
+        () => listRows(zf404Html, const <String>['kbList'], statusCode: 200),
+        throwsA(isA<AcademicError>()
+            .having((e) => e.code, 'code', ErrorCode.serverError)
+            .having((e) => e.httpStatus, 'httpStatus', 404)),
+      );
+      expect(
+        () => listRows(zf405Html, const <String>['kbList'], statusCode: 200),
+        throwsA(isA<AcademicError>()
+            .having((e) => e.code, 'code', ErrorCode.serverError)
+            .having((e) => e.httpStatus, 'httpStatus', 405)),
+      );
+      expect(
+        () => requireQueryPage(zf404Html, 404),
+        throwsA(isA<AcademicError>()
+            .having((e) => e.code, 'code', ErrorCode.serverError)
+            .having((e) => e.httpStatus, 'httpStatus', 404)),
+      );
+
+      // RequestLog 标记明确的 HTTP 404 issue。
+      final logs = <RequestLog>[];
+      final fake = FakeTransport(<RawHttpResponse>[
+        _response(404, body: zf404Html),
+      ]);
+      final client = _client(fake, onRequest: logs.add);
+      await client.get('$_root/kbcx/xskbcx_cxXskbcxIndex.html');
+      expect(logs.single.status, 404);
+      expect(logs.single.issue, 'HTTP 404');
+    });
+
+    test('fetchTerms 遇到源服务器 404 页直接抛出 SERVER_ERROR (404) 而不是 PAGE_CHANGED',
+        () async {
+      const zf404Html = '<!doctype html><html lang="zh"><head>'
+          '<title>HTTP Status 404 – 未找到</title></head>'
+          '<body><h1>HTTP Status 404 – 未找到</h1>'
+          '<p><b>Type</b> Status Report</p>'
+          '<p><b>消息</b> /jwglxt/kbcx/xskbcx_cxXskbcxIndex.html</p>'
+          '<p><b>描述</b> 源服务器未能找到目标资源的表示或者是不愿公开一个已经存在的资源表示。</p>'
+          '<h3>ZFSOFT-SERVER</h3></body></html>';
+
+      final fake = FakeTransport(<RawHttpResponse>[
+        _response(
+          404,
+          url: '$_root/kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=N2151',
+          body: zf404Html,
+        ),
+      ]);
+      final client = ZhengfangClient(ZfClientConfig(
+        baseUrl: _root,
+        endpoints: qustZfEndpoints,
+        transport: fake.call,
+      ));
+      addTearDown(client.dispose);
+
+      await expectLater(
+        client.fetchTerms(),
+        throwsA(isA<AcademicError>()
+            .having((e) => e.code, 'code', ErrorCode.serverError)
+            .having((e) => e.httpStatus, 'httpStatus', 404)),
+      );
+      expect(fake.seen.length, 1, reason: '识别到源服务器 404 后立即报错，不盲目继续回退');
+    });
+
+    test('getImage 遇到 404 或 200 包装错误页报 SERVER_ERROR，而非 PAGE_CHANGED', () async {
+      const zf404Html =
+          '<html><head><title>HTTP Status 404 – 未找到</title></head>'
+          '<body><h1>HTTP Status 404 – 未找到</h1><h3>ZFSOFT-SERVER</h3></body></html>';
+      final fake404 = FakeTransport(<RawHttpResponse>[
+        _response(404, url: '$_root/kaptcha', body: zf404Html),
+      ]);
+      final client404 = _client(fake404);
+      await expectLater(
+        client404.getImage('$_root/kaptcha'),
+        throwsA(isA<AcademicError>()
+            .having((e) => e.code, 'code', ErrorCode.serverError)
+            .having((e) => e.httpStatus, 'httpStatus', 404)),
+      );
+
+      final fake200 = FakeTransport(<RawHttpResponse>[
+        _response(200, url: '$_root/kaptcha', body: zf404Html),
+      ]);
+      final client200 = _client(fake200);
+      await expectLater(
+        client200.getImage('$_root/kaptcha'),
+        throwsA(isA<AcademicError>()
+            .having((e) => e.code, 'code', ErrorCode.serverError)
+            .having((e) => e.httpStatus, 'httpStatus', 404)),
+      );
+    });
   });
 
   group('状态码映射与重试', () {

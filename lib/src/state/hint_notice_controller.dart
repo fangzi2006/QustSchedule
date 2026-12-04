@@ -299,7 +299,10 @@ class HintNoticeController extends ChangeNotifier {
             : '（HTTP ${error.httpStatus}）';
         return '教务系统异常$status：返回错误或维护页面。请稍后重试或切换线路。';
       case ErrorCode.pageChanged:
-        return '课表数据格式与预期不符。若持续出现，请前往「调试信息」查看请求记录。';
+        final status = error.httpStatus == null
+            ? ''
+            : '（HTTP ${error.httpStatus}）';
+        return '教务数据格式与预期不符$status。若持续出现，请前往「调试信息」查看请求记录。';
       case ErrorCode.unsupported:
         return '该账号无课表查询权限。';
       case ErrorCode.accessForbidden:
