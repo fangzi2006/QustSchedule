@@ -104,6 +104,14 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Cache Pub dependencies
+        uses: actions/cache@v6
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock', 'packages/zf_academic/pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
+
       - name: Get dependencies (Main & zf_academic)
         run: |
           flutter pub get
@@ -156,6 +164,14 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Cache Pub dependencies
+        uses: actions/cache@v6
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock', 'packages/zf_academic/pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
+
       # android/gradlew 与 local.properties 被 .gitignore 排除，先由 Flutter 生成配置再跑原生校验与单测。
       - name: "Test: Android Manifest, Kotlin compile & JVM unit tests"
         run: |
@@ -198,6 +214,14 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: 'stable'
           cache: true
+
+      - name: Cache Pub dependencies
+        uses: actions/cache@v6
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock', 'packages/zf_academic/pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
 
       - name: Restore Android Keystore (required for v* tags)
         env:
@@ -292,6 +316,14 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: 'stable'
           cache: true
+
+      - name: Cache Pub dependencies
+        uses: actions/cache@v6
+        with:
+          path: ~/AppData/Local/Pub/Cache
+          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock', 'packages/zf_academic/pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
 
       # flutter build 会自动执行 pub get，不再单独跑一步。
       - name: Build Windows Release
