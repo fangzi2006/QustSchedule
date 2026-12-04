@@ -497,6 +497,34 @@ void main() {
         (await rig.credentials.get('$_baseUrl|20240001'))?.password,
         'brand-new-pass',
       );
+      expect(
+        rig.backend.cookies.cookies.single.value,
+        'fresh',
+        reason: '改密验证失败必须回滚原有有效会话 Cookie',
+      );
+
+      // 遇到验证码同样不能破坏原有效会话 Cookie
+      rig.backend.loginBehavior = (call, credentials) async =>
+          const CaptchaState(
+            continuationId: 'cp-cap',
+            imageBase64: 'iVBORw0KGgo=',
+            mimeType: 'image/png',
+          );
+      await expectLater(
+        rig.model.changePassword('need-captcha'),
+        throwsA(
+          isA<AcademicError>().having(
+            (e) => e.code,
+            'code',
+            ErrorCode.captchaRequired,
+          ),
+        ),
+      );
+      expect(
+        rig.backend.cookies.cookies.single.value,
+        'fresh',
+        reason: '改密遇到验证码被拒时同样须回滚原会话 Cookie',
+      );
     });
 
     test('刷新课表已解析学期列表时直接复用 lastTerms，不重复发起二次 fetchTerms()', () async {

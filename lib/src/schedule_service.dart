@@ -512,22 +512,37 @@ class ScheduleService {
 
   /// 用账号密码登录。[remember] 为 true 时把凭据写入安全存储。
   ///
+  /// [restoreSessionOnFailure] 为 true 时（如已登录状态下的「修改/更新密码」验证），
+  /// 登录失败或未直接认证成功时自动回滚原有内存 Cookie，不破坏当前有效会话。
   /// 返回登录结果：验证码状态下调用方应展示验证码页并调用 [submitCaptcha]。
   Future<AuthState> signIn(
     String username,
     String password, {
     bool remember = true,
+    bool restoreSessionOnFailure = false,
   }) async {
     try {
       await _waitForRelogin();
     } catch (_) {}
     final creds = Credentials(username, password);
     _pendingSignIn = null;
-    // 登录入口本身会作废内存 Cookie，跳过 bootstrap 避免切校试登阶段误删磁盘上原校 Cookie 快照。
-    final client = await _ensureClient(loadCookies: false);
-    final state = await client.login(creds);
+    // 普通登录/切校试登跳过 bootstrap 避免误删磁盘原校快照；
+    // 改密验证（restoreSessionOnFailure: true）须先加载当前校会话，以便失败时完整回滚。
+    final client = await _ensureClient(loadCookies: restoreSessionOnFailure);
+    final CookieStoreSnapshot? rollback = restoreSessionOnFailure
+        ? client.exportCookies()
+        : null;
+    final AuthState state;
+    try {
+      state = await client.login(creds);
+    } catch (_) {
+      if (rollback != null) _restore(client, rollback);
+      rethrow;
+    }
     if (state is AuthenticatedState) {
       await _saveAuthenticatedSignIn(client, creds, remember);
+    } else if (restoreSessionOnFailure) {
+      if (rollback != null) _restore(client, rollback);
     } else if (state is CaptchaState) {
       _pendingSignIn = (credentials: creds, remember: remember);
     }

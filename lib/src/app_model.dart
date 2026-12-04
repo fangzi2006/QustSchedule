@@ -1308,6 +1308,7 @@ class AppModel extends ChangeNotifier {
       account,
       newPassword,
       remember: true,
+      restoreSessionOnFailure: true,
     );
     if (state is CaptchaState) {
       throw AcademicError(

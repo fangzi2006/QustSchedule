@@ -200,7 +200,7 @@ class AppModel extends ChangeNotifier {
      - **永不计次**：用户在验证码页主动取消（`code == null`），以及一切网络/环境异常（`networkRetryable`/`timeout`/`serverError`/`accessForbidden`/`untrustedUrl`/`pageChanged`/`validationFailed`/`staleContext`/`resultUnknown`/`cancelled`）；
      - **清零/解除**：重登后业务成功清空 `_autoLoginFailures`；`_breakerOpen == true` 仅手动 `signIn`/`submitCaptcha` 成功或 `switchSchool` 调 `resetBreaker()` 解除。
   5. 校验 `_client == client` 后 `_persist(client)`、递增 `_sessionVersion` 并返回新 `_reloginEpoch`。
-  6. `signIn()` 走 `_ensureClient(loadCookies: false)` 跳过 `bootstrap()`；`exportCurrentCookies()` 仅导出当前内存非空快照。
+  6. `signIn()` 走 `_ensureClient(loadCookies: restoreSessionOnFailure)`（普通登录/切校跳过 `bootstrap()` 护磁盘原校快照；`changePassword` 传 `restoreSessionOnFailure: true` 加载并在验证失败/遇验证码时自动回滚原内存 Cookie）；`exportCurrentCookies()` 仅导出当前内存非空快照。
 
 ### 3.2 `AcademicService` & `GradeStats` (`lib/src/academic_service.dart`)
 
