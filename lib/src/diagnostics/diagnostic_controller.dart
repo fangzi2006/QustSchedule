@@ -13,7 +13,7 @@ import '../schedule_service.dart';
 import 'diagnostic_models.dart';
 
 class DiagnosticController extends ChangeNotifier {
-  DiagnosticController({String? sessionId, this.supportDirectoryLoader})
+  DiagnosticController({String? sessionId, this.exportDirectoryLoader})
     : sessionId = sessionId ?? _defaultSessionId();
 
   static const int maxMemoryEvents = 250;
@@ -22,7 +22,7 @@ class DiagnosticController extends ChangeNotifier {
   static const Duration _flushDelay = Duration(seconds: 2);
 
   final String sessionId;
-  final Future<Directory> Function()? supportDirectoryLoader;
+  final Future<Directory?> Function()? exportDirectoryLoader;
   int _seq = 0;
   final List<DiagnosticEvent> _events = <DiagnosticEvent>[];
   List<DiagnosticEvent> _previousSessionEvents = const <DiagnosticEvent>[];
@@ -44,16 +44,17 @@ class DiagnosticController extends ChangeNotifier {
   Future<void> bindDirectory(Directory dir) async {
     if (_disposed) return;
     _supportDir = dir;
-    _logFile = SafeJsonFile(
+    final file = SafeJsonFile(
       File('${dir.path}${Platform.pathSeparator}debug-events.json'),
     );
-    await _loadPreviousSession();
+    await _loadPreviousSession(file);
+    if (_disposed) return;
+    _logFile = file;
     if (_events.isNotEmpty) _scheduleFlush();
   }
 
-  Future<void> _loadPreviousSession() async {
-    final file = _logFile;
-    if (file == null || _disposed) return;
+  Future<void> _loadPreviousSession(SafeJsonFile file) async {
+    if (_disposed) return;
     final res = await file.readJson(isValid: (d) => d is Map);
     if (_disposed || res.data is! Map) return;
     final map = Map<String, dynamic>.from(res.data as Map);
@@ -181,18 +182,13 @@ class DiagnosticController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  Future<Directory?> _resolveSupportDirectory() async {
-    if (_supportDir != null) return _supportDir;
-    final loader = supportDirectoryLoader;
-    if (loader == null) return null;
-    final dir = await loader();
-    if (!_disposed && _supportDir == null) {
-      _supportDir = dir;
-      _logFile ??= SafeJsonFile(
-        File('${dir.path}${Platform.pathSeparator}debug-events.json'),
-      );
+  Future<Directory?> _resolveExportDirectory() async {
+    final loader = exportDirectoryLoader;
+    if (loader != null) {
+      final dir = await loader();
+      if (dir != null) return dir;
     }
-    return dir;
+    return _supportDir;
   }
 
   /// 轻量扫描本地数据文件与凭据键存在性（绝不读取密码明文）。
@@ -263,8 +259,8 @@ class DiagnosticController extends ChangeNotifier {
     String content, {
     Directory? directory,
   }) async {
-    final baseDir = directory ?? await _resolveSupportDirectory();
-    if (baseDir == null) throw StateError('应用支持目录尚未就绪');
+    final baseDir = directory ?? await _resolveExportDirectory();
+    if (baseDir == null) throw StateError('导出目录尚未就绪');
     final outDir = Directory(
       '${baseDir.path}${Platform.pathSeparator}diagnostics',
     );

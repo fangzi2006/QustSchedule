@@ -39,6 +39,8 @@ part 'debug/debug_network_tab.dart';
 part 'debug/debug_overview_tab.dart';
 part 'debug/debug_system_tab.dart';
 
+enum _ExportSheetAction { none, copying, saving }
+
 class DebugPage extends StatefulWidget {
   const DebugPage({
     super.key,
@@ -115,13 +117,13 @@ class _DebugPageState extends State<DebugPage> {
     var redactPersonal = true;
     var includeRaw = false;
     var includePrevious = true;
-    var saving = false;
-    String? saveError;
+    var activeAction = _ExportSheetAction.none;
+    String? actionError;
 
     await showAppModalBottomSheet<void>(
       context: context,
       builder: (sheetCtx) => StatefulBuilder(
-        builder: (_, setSheetState) {
+        builder: (innerCtx, setSheetState) {
           String buildJson() => encodePrettyJson(
             _snapshot(context).toExportJson(
               redactPersonalInfo: redactPersonal,
@@ -133,6 +135,7 @@ class _DebugPageState extends State<DebugPage> {
           final evCount = widget.model.diagnostics.events.length;
           final prevCount =
               widget.model.diagnostics.previousSessionEvents.length;
+          final busy = activeAction != _ExportSheetAction.none;
           return ScrollableBottomSheetFrame(
             padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
             child: Column(
@@ -158,22 +161,31 @@ class _DebugPageState extends State<DebugPage> {
                   title: const Text('脱敏学号与姓名'),
                   subtitle: const Text('对学号/姓名打码后导出（推荐）'),
                   value: redactPersonal,
-                  onChanged: (v) => setSheetState(() => redactPersonal = v),
+                  onChanged: (v) {
+                    if (busy) return;
+                    setSheetState(() => redactPersonal = v);
+                  },
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('包含上一次会话事件'),
                   value: includePrevious,
-                  onChanged: (v) => setSheetState(() => includePrevious = v),
+                  onChanged: (v) {
+                    if (busy) return;
+                    setSheetState(() => includePrevious = v);
+                  },
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('附带原始教务响应'),
                   subtitle: const Text('体积较大，仅在排查解析问题时开启'),
                   value: includeRaw,
-                  onChanged: (v) => setSheetState(() => includeRaw = v),
+                  onChanged: (v) {
+                    if (busy) return;
+                    setSheetState(() => includeRaw = v);
+                  },
                 ),
-                if (saveError != null) ...<Widget>[
+                if (actionError != null) ...<Widget>[
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(
@@ -186,7 +198,7 @@ class _DebugPageState extends State<DebugPage> {
                       borderRadius: BorderRadius.circular(AppRadius.medium),
                     ),
                     child: Text(
-                      saveError!,
+                      actionError!,
                       style: Theme.of(sheetCtx).textTheme.bodySmall?.copyWith(
                         color: Theme.of(sheetCtx).colorScheme.error,
                       ),
@@ -201,29 +213,68 @@ class _DebugPageState extends State<DebugPage> {
                     TactileActionButton(
                       variant: TactileActionVariant.filled,
                       icon: const Icon(Icons.copy_rounded, size: 16),
-                      label: const Text('复制'),
+                      label: Text(
+                        activeAction == _ExportSheetAction.copying
+                            ? '复制中...'
+                            : '复制',
+                      ),
                       onPressed: () async {
-                        await Clipboard.setData(
-                          ClipboardData(text: buildJson()),
-                        );
-                        if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
-                        if (!mounted) return;
-                        showAppSnackBar(
-                          context,
-                          message: '完整 JSON 诊断包已复制',
-                          type: AppSnackBarType.copy,
-                        );
+                        if (activeAction != _ExportSheetAction.none ||
+                            !mounted) {
+                          return;
+                        }
+                        setSheetState(() {
+                          activeAction = _ExportSheetAction.copying;
+                          actionError = null;
+                        });
+                        try {
+                          await Clipboard.setData(
+                            ClipboardData(text: buildJson()),
+                          );
+                          if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
+                          if (!mounted) return;
+                          showAppSnackBar(
+                            context,
+                            message: '完整 JSON 诊断包已复制',
+                            type: AppSnackBarType.copy,
+                          );
+                        } catch (e) {
+                          widget.model.diagnostics.recordError(
+                            DiagnosticCategory.app,
+                            'debug_export_copy_failed',
+                            e,
+                          );
+                          if (innerCtx.mounted) {
+                            setSheetState(() {
+                              activeAction = _ExportSheetAction.none;
+                              actionError = '复制失败: $e';
+                            });
+                          } else if (mounted) {
+                            showAppSnackBar(
+                              context,
+                              message: '复制失败: $e',
+                              type: AppSnackBarType.error,
+                            );
+                          }
+                        }
                       },
                     ),
                     TactileActionButton(
                       variant: TactileActionVariant.outlined,
                       icon: const Icon(Icons.save_alt_rounded, size: 16),
-                      label: Text(saving ? '保存中...' : '保存为文件'),
+                      label: Text(
+                        activeAction == _ExportSheetAction.saving
+                            ? '保存中...'
+                            : '保存为文件',
+                      ),
                       onPressed: () async {
-                        if (saving) return;
+                        if (activeAction != _ExportSheetAction.none ||
+                            !mounted) {
+                          return;
+                        }
                         setSheetState(() {
-                          saving = true;
-                          saveError = null;
+                          activeAction = _ExportSheetAction.saving;
+                          actionError = null;
                         });
                         try {
                           final path = await widget.model.diagnostics
@@ -250,10 +301,10 @@ class _DebugPageState extends State<DebugPage> {
                             'debug_export_file_failed',
                             e,
                           );
-                          if (sheetCtx.mounted) {
+                          if (innerCtx.mounted) {
                             setSheetState(() {
-                              saving = false;
-                              saveError = '保存失败: $e';
+                              activeAction = _ExportSheetAction.none;
+                              actionError = '保存失败: $e';
                             });
                           } else if (mounted) {
                             showAppSnackBar(

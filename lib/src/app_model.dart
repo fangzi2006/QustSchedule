@@ -92,9 +92,9 @@ class AppModel extends ChangeNotifier {
         !_examCacheReady ||
         !_gradesCacheReady;
     diagnostics = DiagnosticController(
-      supportDirectoryLoader:
+      exportDirectoryLoader:
           supportDirectoryLoader ??
-          (needsSupportDir ? getApplicationSupportDirectory : null),
+          (needsSupportDir ? _loadDefaultDiagnosticExportDirectory : null),
     );
     prefs = PreferencesController(
       preferences: preferences,
@@ -170,6 +170,18 @@ class AppModel extends ChangeNotifier {
 
   /// 学业考试成绩控制器。
   late final AcademicController academic;
+
+  /// 解析诊断包导出目录：Android 优先用免权限应用外部目录（用户可在文件管理器中访问），
+  /// 不可用或其他平台回退应用支持目录。
+  static Future<Directory> _loadDefaultDiagnosticExportDirectory() async {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final external = await getExternalStorageDirectory();
+        if (external != null) return external;
+      } catch (_) {}
+    }
+    return getApplicationSupportDirectory();
+  }
 
   /// 顶层页面路由监听源：仅在页面切换条件、登录提示或错误码变化时通知。
   final ChangeNotifier routeNotifier = ChangeNotifier();

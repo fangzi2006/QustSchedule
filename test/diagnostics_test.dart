@@ -90,25 +90,48 @@ void main() {
       second.dispose();
     });
 
-    test(
-      '未先调用 bindDirectory 时，exportReportToFile 懒加载 supportDirectoryLoader',
-      () async {
-        final dir = await Directory.systemTemp.createTemp('qust_diag_lazy_');
-        addTearDown(() => dir.delete(recursive: true));
+    test('未先调用 bindDirectory 时，exportReportToFile 使用 exportDirectoryLoader 且不覆盖历史会话日志', () async {
+      final supportDir = await Directory.systemTemp.createTemp(
+        'qust_diag_support_',
+      );
+      final exportDir = await Directory.systemTemp.createTemp(
+        'qust_diag_export_dir_',
+      );
+      addTearDown(() async {
+        await supportDir.delete(recursive: true);
+        await exportDir.delete(recursive: true);
+      });
 
-        final controller = DiagnosticController(
-          sessionId: 'lazy',
-          supportDirectoryLoader: () async => dir,
-        );
-        addTearDown(controller.dispose);
+      // 先写入一次历史会话事件到 supportDir。
+      final prev = DiagnosticController(sessionId: 's_prev');
+      await prev.bindDirectory(supportDir);
+      prev.record(DiagnosticCategory.app, 'prev_evt', message: 'keep me');
+      await prev.flushNow();
+      prev.dispose();
 
-        expect(controller.supportDirectory, isNull);
-        final exportPath = await controller.exportReportToFile('{"lazy":true}');
-        expect(controller.supportDirectory?.path, dir.path);
-        expect(File(exportPath).existsSync(), isTrue);
-        expect(await File(exportPath).readAsString(), '{"lazy":true}');
-      },
-    );
+      // 新会话在 bindDirectory 之前先导出并记录新事件：不得半初始化 _logFile 导致历史事件被清空。
+      final current = DiagnosticController(
+        sessionId: 's_curr',
+        exportDirectoryLoader: () async => exportDir,
+      );
+      addTearDown(current.dispose);
+
+      final exportPath = await current.exportReportToFile('{"lazy":true}');
+      expect(current.supportDirectory, isNull);
+      expect(exportPath.startsWith(exportDir.path), isTrue);
+      expect(File(exportPath).existsSync(), isTrue);
+      expect(await File(exportPath).readAsString(), '{"lazy":true}');
+
+      current.record(DiagnosticCategory.app, 'before_bind');
+      await current.flushNow();
+
+      // 随后 bindDirectory 仍能完整读回上一会话事件。
+      await current.bindDirectory(supportDir);
+      expect(
+        current.previousSessionEvents.any((e) => e.event == 'prev_evt'),
+        isTrue,
+      );
+    });
   });
 
   group('HealthCheckRunner 与 ScheduleService 调试接口', () {
@@ -292,6 +315,41 @@ void main() {
       expect(
         model.diagnostics.events.any(
           (e) => e.event == 'debug_export_file_failed',
+        ),
+        isTrue,
+      );
+    });
+
+    testWidgets('导出弹窗复制失败时在弹窗内直接展示错误提示并记录事件', (tester) async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'Clipboard.setData') {
+              throw PlatformException(code: 'CLIPBOARD_BUSY', message: '剪贴板占用');
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      final model = buildModel();
+      addTearDown(model.dispose);
+      await tester.pumpWidget(wrap(DebugPage(model: model)));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('导出'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('复制'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('导出诊断包'), findsOneWidget);
+      expect(find.textContaining('复制失败:'), findsOneWidget);
+      expect(
+        model.diagnostics.events.any(
+          (e) => e.event == 'debug_export_copy_failed',
         ),
         isTrue,
       );
