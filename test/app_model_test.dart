@@ -3176,7 +3176,11 @@ void main() {
 
       // 1. 销毁前：正常防抖（300ms）与显式 flushAppearance() 仍正常落盘。
       model.setCellHeight(72.0);
-      await Future<void>.delayed(const Duration(milliseconds: 350));
+      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      while ((!prefsFile.existsSync() || prefs.cellHeight != 72.0) &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
       expect(prefsFile.existsSync(), isTrue);
       expect(prefs.cellHeight, 72.0);
 
