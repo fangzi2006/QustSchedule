@@ -299,13 +299,12 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
     steps:
-      # Windows 上解压 Flutter SDK（几十万个小文件）的大头是 Defender 实时扫描，先关掉。
-      - name: Disable Windows Defender real-time scanning
+      # Windows 上解压 Flutter SDK（数万小文件）与编译的大头是 Defender 实时/压缩包扫描，先统一关掉并开 git 长路径。
+      - name: Prepare Windows environment (Defender & Git)
         shell: pwsh
-        run: Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
-
-      - name: Enable git long paths (Windows)
-        run: git config --global core.longpaths true
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $true -DisableIOAVProtection $true -DisableArchiveScanning $true -ErrorAction SilentlyContinue
+          git config --global core.longpaths true
 
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -325,33 +324,65 @@ jobs:
           restore-keys: |
             pub-${{ runner.os }}-
 
-      # flutter build 会自动执行 pub get，不再单独跑一步。
-      - name: Build Windows Release
-        run: flutter build windows --release
+      # 缓存 CMake 配置与 MSVC 中间产物，跳过重复编译器探测与未变更目标重编（不缓存 ephemeral/ 里的目录联接）。
+      - name: Cache Windows CMake & MSBuild artifacts
+        uses: actions/cache@v6
+        with:
+          path: build/windows/x64
+          key: win-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('pubspec.yaml', 'pubspec.lock', 'packages/zf_academic/pubspec.lock', 'windows/**') }}
+          restore-keys: |
+            win-build-${{ env.FLUTTER_VERSION }}-
 
-      - name: Ensure Inno Setup is installed
+      # flutter build 会自动执行 pub get，不再单独跑一步。
+      # Flutter 调用 cmake --build 默认不传 --parallel（MSBuild 单核串行），通过 CMAKE_BUILD_PARALLEL_LEVEL 启用全核并行。
+      - name: Build Windows Release
+        shell: pwsh
+        env:
+          MSBUILDDISABLENODEREUSE: '1'
+        run: |
+          if (Test-Path "build/windows/x64/runner/Release") {
+            Remove-Item -Recurse -Force "build/windows/x64/runner/Release"
+          }
+          $env:CMAKE_BUILD_PARALLEL_LEVEL = $env:NUMBER_OF_PROCESSORS
+          flutter build windows --release
+
+      - name: Package Windows Installer & Zip
+        id: package
         shell: pwsh
         run: |
           if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
             choco install innosetup -y --no-progress
           }
 
-      - name: Package Windows Installer & Zip
-        id: package
-        shell: pwsh
-        run: |
           $Version = ((Select-String -Path pubspec.yaml -Pattern '^version:').Line -replace '^version:\s*','' -replace '\+.*','').Trim()
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $DistDir = (New-Item -ItemType Directory -Force -Path dist).FullName
+          $ZipPath = "dist/QustSchedule_v${Version}-windows-x64.zip"
+          $ZipFullPath = Join-Path $DistDir "QustSchedule_v${Version}-windows-x64.zip"
+          $ReleaseDir = (Resolve-Path "build/windows/x64/runner/Release").Path
 
-          # 1. Inno Setup 安装包直接输出到 dist
+          # 并行打包：后台 7z 压便携版 Zip，前台 Inno Setup 编译安装包（均只读 Release 目录，无冲突）
+          $SevenZip = Get-Command 7z -ErrorAction SilentlyContinue
+          $ZipProc = $null
+          if ($SevenZip) {
+            $ZipProc = Start-Process -FilePath $SevenZip.Source `
+              -ArgumentList @('a', '-tzip', '-mx=5', $ZipFullPath, '*') `
+              -WorkingDirectory $ReleaseDir -NoNewWindow -PassThru
+          }
+
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=$Version /O"dist" "windows\packaging\setup.iss"
           if ($LASTEXITCODE -ne 0) {
+            if ($ZipProc -and -not $ZipProc.HasExited) { $ZipProc.Kill() }
             throw "Inno Setup 编译失败，退出码：$LASTEXITCODE"
           }
 
-          # 2. 便携版 Zip
-          $ZipPath = "dist/QustSchedule_v${Version}-windows-x64.zip"
-          Compress-Archive -Path "build/windows/x64/runner/Release/*" -DestinationPath $ZipPath -Force
+          if ($ZipProc) {
+            $ZipProc.WaitForExit()
+            if ($ZipProc.ExitCode -ne 0) {
+              throw "7z 打包便携版 Zip 失败，退出码：$($ZipProc.ExitCode)"
+            }
+          } else {
+            Compress-Archive -Path "$ReleaseDir\*" -DestinationPath $ZipFullPath -Force
+          }
 
           $SetupPath = (Get-ChildItem -Path dist -Filter "*setup.exe" | Select-Object -First 1).FullName
           "setup=$SetupPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
