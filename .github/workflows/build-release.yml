@@ -298,22 +298,22 @@ jobs:
     name: "Build Windows Client"
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
-    env:
-      # 将 Pub 缓存放在工作区所在的 D:\ 临时 NVMe 盘（避免慢速 C:\ 系统盘与跨盘开销）
-      PUB_CACHE: ${{ runner.workspace }}\_pub_cache
     steps:
       # 单独调用 DisableRealtimeMonitoring，避免合并多参数时因单一策略项被拒导致整条命令静默失效。
-      - name: Prepare Windows environment (Defender & Git)
+      # 将 PUB_CACHE 指向工作区同盘的 RUNNER_TEMP (D:\a\_temp)，避免慢速 C:\ 系统盘与跨盘开销。
+      - name: Prepare Windows environment (Defender, Git & D:\ cache)
         shell: pwsh
         run: |
           Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
           Add-MpPreference -ExclusionPath $env:RUNNER_WORKSPACE -ErrorAction SilentlyContinue
+          Add-MpPreference -ExclusionPath $env:RUNNER_TEMP -ErrorAction SilentlyContinue
           git config --global core.longpaths true
+          "PUB_CACHE=$env:RUNNER_TEMP\_pub_cache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      # 将 Flutter SDK 缓存也放在 D:\ 工作区盘，避开慢速 C:\hostedtoolcache。
+      # 将 Flutter SDK 缓存也放在 D:\ (runner.temp)，避开慢速 C:\hostedtoolcache。
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -321,7 +321,7 @@ jobs:
           channel: 'stable'
           cache: true
           cache-key: "flutter-d-:os:-:channel:-:version:-:arch:-:hash:"
-          cache-path: "${{ runner.workspace }}/_flutter/:channel:-:version:-:arch:"
+          cache-path: "${{ runner.temp }}/_flutter/:channel:-:version:-:arch:"
 
       - name: Cache Pub dependencies
         uses: actions/cache@v6
