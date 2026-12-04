@@ -1,5 +1,7 @@
 package com.fangzi.qustschedule
 
+import android.content.Intent
+import com.fangzi.qustschedule.export.FileExportBridge
 import com.fangzi.qustschedule.reminder.ReminderBridge
 import com.fangzi.qustschedule.updater.AppUpdaterBridge
 import com.fangzi.qustschedule.widget.WidgetBridge
@@ -9,6 +11,7 @@ import io.flutter.embedding.engine.FlutterEngine
 
 class MainActivity : FlutterActivity() {
 
+    private var fileExportBridge: FileExportBridge? = null
     private var reminderBridge: ReminderBridge? = null
     private var updaterBridge: AppUpdaterBridge? = null
     private var widgetBridge: WidgetBridge? = null
@@ -53,6 +56,19 @@ class MainActivity : FlutterActivity() {
             this,
             flutterEngine.dartExecutor.binaryMessenger,
         ).also { it.attach() }
+
+        fileExportBridge = FileExportBridge(
+            this,
+            flutterEngine.dartExecutor.binaryMessenger,
+        ).also { it.attach() }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (fileExportBridge?.onActivityResult(requestCode, resultCode, data) == true) {
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onRequestPermissionsResult(
@@ -67,6 +83,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        fileExportBridge?.dispose()
+        fileExportBridge = null
         widgetBridge?.dispose()
         widgetBridge = null
         updaterBridge?.dispose()

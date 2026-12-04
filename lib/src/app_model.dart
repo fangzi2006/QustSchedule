@@ -18,6 +18,7 @@ import 'academic_service.dart';
 import 'app_version.dart';
 import 'diagnostics/diagnostic_controller.dart';
 import 'diagnostics/diagnostic_models.dart';
+import 'diagnostics/file_export_gateway.dart';
 import 'preferences_repository.dart';
 import 'reminder_planner.dart';
 import 'reschedule.dart';
@@ -78,6 +79,7 @@ class AppModel extends ChangeNotifier {
     UpdateFlowController? updateFlow,
     String? schoolBaseUrl,
     this.supportDirectoryLoader,
+    FileExportGateway? fileExportGateway,
   }) : _repositoryReady = repository != null,
        _preferencesReady = preferences != null,
        _cacheReady = scheduleCache != null,
@@ -95,6 +97,13 @@ class AppModel extends ChangeNotifier {
       exportDirectoryLoader:
           supportDirectoryLoader ??
           (needsSupportDir ? _loadDefaultDiagnosticExportDirectory : null),
+      fileExportGateway:
+          fileExportGateway ??
+          (needsSupportDir &&
+                  supportDirectoryLoader == null &&
+                  defaultTargetPlatform == TargetPlatform.android
+              ? const MethodChannelFileExportGateway()
+              : null),
     );
     prefs = PreferencesController(
       preferences: preferences,
@@ -171,15 +180,13 @@ class AppModel extends ChangeNotifier {
   /// 学业考试成绩控制器。
   late final AcademicController academic;
 
-  /// 解析诊断包导出目录：Android 优先用免权限应用外部目录（用户可在文件管理器中访问），
-  /// 不可用或其他平台回退应用支持目录。
+  /// 解析诊断包导出目录：桌面端优先使用系统「下载」目录（子目录 `diagnostics/` 仅清理自身导出文件），
+  /// 不可用时回退应用支持目录。
   static Future<Directory> _loadDefaultDiagnosticExportDirectory() async {
-    if (defaultTargetPlatform == TargetPlatform.android) {
-      try {
-        final external = await getExternalStorageDirectory();
-        if (external != null) return external;
-      } catch (_) {}
-    }
+    try {
+      final downloads = await getDownloadsDirectory();
+      if (downloads != null) return downloads;
+    } catch (_) {}
     return getApplicationSupportDirectory();
   }
 

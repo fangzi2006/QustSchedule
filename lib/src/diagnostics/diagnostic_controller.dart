@@ -11,10 +11,14 @@ import '../preferences_repository.dart';
 import '../safe_json_file.dart';
 import '../schedule_service.dart';
 import 'diagnostic_models.dart';
+import 'file_export_gateway.dart';
 
 class DiagnosticController extends ChangeNotifier {
-  DiagnosticController({String? sessionId, this.exportDirectoryLoader})
-    : sessionId = sessionId ?? _defaultSessionId();
+  DiagnosticController({
+    String? sessionId,
+    this.exportDirectoryLoader,
+    this.fileExportGateway,
+  }) : sessionId = sessionId ?? _defaultSessionId();
 
   static const int maxMemoryEvents = 250;
   static const int maxPersistedEventsPerSession = 120;
@@ -23,6 +27,7 @@ class DiagnosticController extends ChangeNotifier {
 
   final String sessionId;
   final Future<Directory?> Function()? exportDirectoryLoader;
+  final FileExportGateway? fileExportGateway;
   int _seq = 0;
   final List<DiagnosticEvent> _events = <DiagnosticEvent>[];
   List<DiagnosticEvent> _previousSessionEvents = const <DiagnosticEvent>[];
@@ -254,6 +259,31 @@ class DiagnosticController extends ChangeNotifier {
     };
   }
 
+  /// 生成标准诊断包文件名（如 `qustschedule-diag-20261204-095100.json`）。
+  static String buildExportFileName([DateTime? now]) {
+    final dt = now ?? DateTime.now();
+    String p2(int v) => v.toString().padLeft(2, '0');
+    final stamp =
+        '${dt.year}${p2(dt.month)}${p2(dt.day)}-${p2(dt.hour)}${p2(dt.minute)}${p2(dt.second)}';
+    return 'qustschedule-diag-$stamp.json';
+  }
+
+  /// 调用系统「另存为」界面让用户自选保存位置（Android SAF / Windows 原生保存框）。
+  ///
+  /// 未注入 [fileExportGateway] 时回退到本地目录导出 [exportReportToFile]。
+  Future<FileExportResult> exportReportWithPicker(String content) async {
+    final gateway = fileExportGateway;
+    if (gateway != null) {
+      return gateway.saveTextFile(
+        fileName: buildExportFileName(),
+        mimeType: 'application/json',
+        content: content,
+      );
+    }
+    final path = await exportReportToFile(content);
+    return FileExportResult.saved(path);
+  }
+
   /// 将诊断 JSON 写入 `diagnostics/` 并保留最近 5 份，返回文件路径。
   Future<String> exportReportToFile(
     String content, {
@@ -266,12 +296,8 @@ class DiagnosticController extends ChangeNotifier {
     );
     await outDir.create(recursive: true);
 
-    final now = DateTime.now();
-    String p2(int v) => v.toString().padLeft(2, '0');
-    final stamp =
-        '${now.year}${p2(now.month)}${p2(now.day)}-${p2(now.hour)}${p2(now.minute)}${p2(now.second)}';
     final file = File(
-      '${outDir.path}${Platform.pathSeparator}qustschedule-diag-$stamp.json',
+      '${outDir.path}${Platform.pathSeparator}${buildExportFileName()}',
     );
     await file.writeAsString(content, encoding: utf8, flush: true);
 

@@ -10,12 +10,14 @@ import 'package:qustschedule/src/app_model.dart';
 import 'package:qustschedule/src/diagnostics/diagnostic_collector.dart';
 import 'package:qustschedule/src/diagnostics/diagnostic_controller.dart';
 import 'package:qustschedule/src/diagnostics/diagnostic_models.dart';
+import 'package:qustschedule/src/diagnostics/file_export_gateway.dart';
 import 'package:qustschedule/src/preferences_repository.dart';
 import 'package:qustschedule/src/schedule_cache.dart';
 import 'package:qustschedule/src/schedule_service.dart';
 import 'package:zf_academic/zf_academic_io.dart';
 
 import 'support/fake_backend.dart';
+import 'support/fake_file_export_gateway.dart';
 import 'support/widget_test_helpers.dart';
 
 void main() {
@@ -353,6 +355,86 @@ void main() {
         ),
         isTrue,
       );
+    });
+
+    testWidgets('导出弹窗调用系统保存器：保存成功关闭弹窗，用户取消时留在弹窗且不报错', (tester) async {
+      final gateway = FakeFileExportGateway(cancelled: true);
+      final model = AppModel(
+        service: ScheduleService(
+          credentials: InMemoryCredentialStore(),
+          cookieStorage: FakeSessionRepository(),
+          backendFactory: (_) => FakeBackend(),
+          baseUrl: 'https://jw.example.edu.cn/jwglxt',
+        ),
+        preferences: Preferences.inMemory(),
+        schoolBaseUrl: 'https://jw.example.edu.cn/jwglxt',
+        fileExportGateway: gateway,
+      );
+      addTearDown(model.dispose);
+      await tester.pumpWidget(wrap(DebugPage(model: model)));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('导出'));
+      await tester.pumpAndSettle();
+
+      // 用户取消：抽屉保持打开，不显示错误也不写错误事件。
+      await tester.tap(find.text('保存为文件'));
+      await tester.pumpAndSettle();
+      expect(gateway.callCount, 1);
+      expect(gateway.lastMimeType, 'application/json');
+      expect(gateway.lastFileName, endsWith('.json'));
+      expect(find.text('导出诊断包'), findsOneWidget);
+      expect(find.textContaining('保存失败:'), findsNothing);
+
+      // 用户确认保存（如 Android SAF 返回展示文件名）：关闭抽屉并提示已保存。
+      gateway
+        ..cancelled = false
+        ..nextLocation = 'qustschedule-diag-custom.json';
+      await tester.tap(find.text('保存为文件'));
+      await tester.pumpAndSettle();
+      expect(gateway.callCount, 2);
+      expect(find.text('导出诊断包'), findsNothing);
+      expect(find.text('已保存: qustschedule-diag-custom.json'), findsOneWidget);
+      final decoded = jsonDecode(gateway.lastContent!) as Map<String, dynamic>;
+      expect(decoded['exportedAt'], isA<String>());
+    });
+
+    test('MethodChannelFileExportGateway 透传参数并区分保存与取消', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannelFileExportGateway.defaultChannel;
+      String? reply = 'qustschedule-diag.json';
+      Map<Object?, Object?>? lastArgs;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            expect(call.method, 'saveTextFile');
+            lastArgs = call.arguments as Map<Object?, Object?>;
+            return reply;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      const gateway = MethodChannelFileExportGateway();
+      final saved = await gateway.saveTextFile(
+        fileName: 'a.json',
+        mimeType: 'application/json',
+        content: '{"ok":true}',
+      );
+      expect(saved.cancelled, isFalse);
+      expect(saved.location, 'qustschedule-diag.json');
+      expect(lastArgs?['fileName'], 'a.json');
+      expect(lastArgs?['mimeType'], 'application/json');
+      expect(lastArgs?['content'], '{"ok":true}');
+
+      reply = null;
+      final cancelled = await gateway.saveTextFile(
+        fileName: 'a.json',
+        mimeType: 'application/json',
+        content: '{"ok":true}',
+      );
+      expect(cancelled.cancelled, isTrue);
+      expect(cancelled.location, isNull);
     });
 
     testWidgets('统一时间线合流展示 HTTP 与诊断事件，新增事件实时刷新且支持仅异常过滤', (tester) async {

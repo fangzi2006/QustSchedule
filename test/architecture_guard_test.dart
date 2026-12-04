@@ -910,6 +910,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       'MethodChannel containment & no direct service instantiation in UI',
       () {
         const allowedMethodChannelFiles = <String>{
+          'lib/src/diagnostics/file_export_gateway.dart',
           'lib/src/reminder_gateway.dart',
           'lib/src/widget_gateway.dart',
           'lib/src/updater/app_installer.dart',
@@ -922,7 +923,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
           root: root,
         );
         final forbiddenUiInstantiation = RegExp(
-          r'\b(?:MethodChannel|UpdateService|ScheduleService|AcademicService|ReminderService|DesktopWidgetService|MethodChannelReminderGateway|MethodChannelDesktopWidgetGateway|MethodChannelUpdaterGateway)\s*\(|\bMethodChannelDesktopWidgetGateway\.livePinnedCounts\b',
+          r'\b(?:MethodChannel|UpdateService|ScheduleService|AcademicService|ReminderService|DesktopWidgetService|MethodChannelReminderGateway|MethodChannelDesktopWidgetGateway|MethodChannelUpdaterGateway|MethodChannelFileExportGateway)\s*\(|\bMethodChannelDesktopWidgetGateway\.livePinnedCounts\b',
         );
 
         final violations = <String>[];
@@ -1141,6 +1142,20 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         expect(updaterDart, contains("'$m'"));
         expect(updaterBridgeKt, contains('"$m" ->'));
       }
+
+      final fileExportDart = readRel(
+        'lib/src/diagnostics/file_export_gateway.dart',
+      );
+      final fileExportBridgeKt = readRel(
+        'android/app/src/main/kotlin/com/fangzi/qustschedule/export/FileExportBridge.kt',
+      );
+      expect(fileExportDart, contains("'qustschedule/file_export'"));
+      expect(fileExportDart, contains("'saveTextFile'"));
+      expect(
+        fileExportBridgeKt,
+        contains('const val CHANNEL_NAME = "qustschedule/file_export"'),
+      );
+      expect(fileExportBridgeKt, contains('call.method != "saveTextFile"'));
     });
   });
 

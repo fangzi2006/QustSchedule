@@ -277,20 +277,37 @@ class _DebugPageState extends State<DebugPage> {
                           actionError = null;
                         });
                         try {
-                          final path = await widget.model.diagnostics
-                              .exportReportToFile(buildJson());
+                          final res = await widget.model.diagnostics
+                              .exportReportWithPicker(buildJson());
+                          if (res.cancelled) {
+                            if (innerCtx.mounted) {
+                              setSheetState(() {
+                                activeAction = _ExportSheetAction.none;
+                              });
+                            }
+                            return;
+                          }
+                          final location = res.location ?? '';
+                          final isFilePath =
+                              location.contains('/') || location.contains('\\');
                           var copiedPath = false;
-                          try {
-                            await Clipboard.setData(ClipboardData(text: path));
-                            copiedPath = true;
-                          } catch (_) {}
+                          if (isFilePath) {
+                            try {
+                              await Clipboard.setData(
+                                ClipboardData(text: location),
+                              );
+                              copiedPath = true;
+                            } catch (_) {}
+                          }
                           if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
                           if (!mounted) return;
                           showAppSnackBar(
                             context,
                             message: copiedPath
-                                ? '已保存并复制路径: $path'
-                                : '已保存: $path',
+                                ? '已保存并复制路径: $location'
+                                : (location.isNotEmpty
+                                      ? '已保存: $location'
+                                      : '诊断包已保存'),
                             type: copiedPath
                                 ? AppSnackBarType.copy
                                 : AppSnackBarType.success,
