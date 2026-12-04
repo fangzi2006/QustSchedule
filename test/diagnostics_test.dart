@@ -89,6 +89,26 @@ void main() {
       expect(await File(exportPath).readAsString(), '{"ok":true}');
       second.dispose();
     });
+
+    test(
+      '未先调用 bindDirectory 时，exportReportToFile 懒加载 supportDirectoryLoader',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('qust_diag_lazy_');
+        addTearDown(() => dir.delete(recursive: true));
+
+        final controller = DiagnosticController(
+          sessionId: 'lazy',
+          supportDirectoryLoader: () async => dir,
+        );
+        addTearDown(controller.dispose);
+
+        expect(controller.supportDirectory, isNull);
+        final exportPath = await controller.exportReportToFile('{"lazy":true}');
+        expect(controller.supportDirectory?.path, dir.path);
+        expect(File(exportPath).existsSync(), isTrue);
+        expect(await File(exportPath).readAsString(), '{"lazy":true}');
+      },
+    );
   });
 
   group('HealthCheckRunner 与 ScheduleService 调试接口', () {
@@ -185,6 +205,96 @@ void main() {
       expect(decoded['exportedAt'], isA<String>());
       expect(decoded['environment'], isA<Map<String, dynamic>>());
       expect(decoded['healthChecks'], isA<List<dynamic>>());
+    });
+
+    testWidgets('导出弹窗点击保存为文件写入合法 JSON、关闭弹窗并复制路径', (tester) async {
+      final dir = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('qust_diag_export_'),
+      );
+      addTearDown(() => dir!.delete(recursive: true));
+
+      String? copiedText;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'Clipboard.setData') {
+              copiedText = (call.arguments as Map<Object?, Object?>)['text']
+                  ?.toString();
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      final model = AppModel(
+        service: ScheduleService(
+          credentials: InMemoryCredentialStore(),
+          cookieStorage: FakeSessionRepository(),
+          backendFactory: (_) => FakeBackend(),
+          baseUrl: 'https://jw.example.edu.cn/jwglxt',
+        ),
+        preferences: Preferences.inMemory(),
+        schoolBaseUrl: 'https://jw.example.edu.cn/jwglxt',
+        supportDirectoryLoader: () async => dir!,
+      );
+      addTearDown(model.dispose);
+      await tester.pumpWidget(wrap(DebugPage(model: model)));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('导出'));
+      await tester.pumpAndSettle();
+
+      await tester.runAsync(() async {
+        await tester.tap(find.text('保存为文件'));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('导出诊断包'), findsNothing);
+      expect(copiedText, isNotNull);
+      final exportedFile = File(copiedText!);
+      expect(exportedFile.existsSync(), isTrue);
+      final decoded =
+          jsonDecode(exportedFile.readAsStringSync()) as Map<String, dynamic>;
+      expect(decoded['exportedAt'], isA<String>());
+      expect(find.textContaining('已保存并复制路径:'), findsOneWidget);
+    });
+
+    testWidgets('导出弹窗保存为文件失败时在弹窗内直接展示错误提示而非静默无响应', (tester) async {
+      final model = AppModel(
+        service: ScheduleService(
+          credentials: InMemoryCredentialStore(),
+          cookieStorage: FakeSessionRepository(),
+          backendFactory: (_) => FakeBackend(),
+          baseUrl: 'https://jw.example.edu.cn/jwglxt',
+        ),
+        preferences: Preferences.inMemory(),
+        schoolBaseUrl: 'https://jw.example.edu.cn/jwglxt',
+        supportDirectoryLoader: () async =>
+            throw const FileSystemException('磁盘不可写'),
+      );
+      addTearDown(model.dispose);
+      await tester.pumpWidget(wrap(DebugPage(model: model)));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('导出'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('保存为文件'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('导出诊断包'), findsOneWidget);
+      expect(find.textContaining('保存失败:'), findsOneWidget);
+      expect(find.textContaining('磁盘不可写'), findsOneWidget);
+      expect(
+        model.diagnostics.events.any(
+          (e) => e.event == 'debug_export_file_failed',
+        ),
+        isTrue,
+      );
     });
 
     testWidgets('统一时间线合流展示 HTTP 与诊断事件，新增事件实时刷新且支持仅异常过滤', (tester) async {

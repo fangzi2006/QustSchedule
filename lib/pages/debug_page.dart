@@ -115,6 +115,8 @@ class _DebugPageState extends State<DebugPage> {
     var redactPersonal = true;
     var includeRaw = false;
     var includePrevious = true;
+    var saving = false;
+    String? saveError;
 
     await showAppModalBottomSheet<void>(
       context: context,
@@ -171,6 +173,26 @@ class _DebugPageState extends State<DebugPage> {
                   value: includeRaw,
                   onChanged: (v) => setSheetState(() => includeRaw = v),
                 ),
+                if (saveError != null) ...<Widget>[
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Theme.of(sheetCtx).colorScheme.errorContainer
+                          .withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(AppRadius.medium),
+                    ),
+                    child: Text(
+                      saveError!,
+                      style: Theme.of(sheetCtx).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(sheetCtx).colorScheme.error,
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
@@ -196,26 +218,50 @@ class _DebugPageState extends State<DebugPage> {
                     TactileActionButton(
                       variant: TactileActionVariant.outlined,
                       icon: const Icon(Icons.save_alt_rounded, size: 16),
-                      label: const Text('保存为文件'),
+                      label: Text(saving ? '保存中...' : '保存为文件'),
                       onPressed: () async {
+                        if (saving) return;
+                        setSheetState(() {
+                          saving = true;
+                          saveError = null;
+                        });
                         try {
                           final path = await widget.model.diagnostics
                               .exportReportToFile(buildJson());
-                          await Clipboard.setData(ClipboardData(text: path));
+                          var copiedPath = false;
+                          try {
+                            await Clipboard.setData(ClipboardData(text: path));
+                            copiedPath = true;
+                          } catch (_) {}
                           if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
                           if (!mounted) return;
                           showAppSnackBar(
                             context,
-                            message: '已保存并复制路径: $path',
-                            type: AppSnackBarType.copy,
+                            message: copiedPath
+                                ? '已保存并复制路径: $path'
+                                : '已保存: $path',
+                            type: copiedPath
+                                ? AppSnackBarType.copy
+                                : AppSnackBarType.success,
                           );
                         } catch (e) {
-                          if (!mounted) return;
-                          showAppSnackBar(
-                            context,
-                            message: '保存失败: $e',
-                            type: AppSnackBarType.error,
+                          widget.model.diagnostics.recordError(
+                            DiagnosticCategory.storage,
+                            'debug_export_file_failed',
+                            e,
                           );
+                          if (sheetCtx.mounted) {
+                            setSheetState(() {
+                              saving = false;
+                              saveError = '保存失败: $e';
+                            });
+                          } else if (mounted) {
+                            showAppSnackBar(
+                              context,
+                              message: '保存失败: $e',
+                              type: AppSnackBarType.error,
+                            );
+                          }
                         }
                       },
                     ),

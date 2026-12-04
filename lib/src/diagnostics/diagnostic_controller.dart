@@ -13,7 +13,7 @@ import '../schedule_service.dart';
 import 'diagnostic_models.dart';
 
 class DiagnosticController extends ChangeNotifier {
-  DiagnosticController({String? sessionId})
+  DiagnosticController({String? sessionId, this.supportDirectoryLoader})
     : sessionId = sessionId ?? _defaultSessionId();
 
   static const int maxMemoryEvents = 250;
@@ -22,6 +22,7 @@ class DiagnosticController extends ChangeNotifier {
   static const Duration _flushDelay = Duration(seconds: 2);
 
   final String sessionId;
+  final Future<Directory> Function()? supportDirectoryLoader;
   int _seq = 0;
   final List<DiagnosticEvent> _events = <DiagnosticEvent>[];
   List<DiagnosticEvent> _previousSessionEvents = const <DiagnosticEvent>[];
@@ -180,6 +181,20 @@ class DiagnosticController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  Future<Directory?> _resolveSupportDirectory() async {
+    if (_supportDir != null) return _supportDir;
+    final loader = supportDirectoryLoader;
+    if (loader == null) return null;
+    final dir = await loader();
+    if (!_disposed && _supportDir == null) {
+      _supportDir = dir;
+      _logFile ??= SafeJsonFile(
+        File('${dir.path}${Platform.pathSeparator}debug-events.json'),
+      );
+    }
+    return dir;
+  }
+
   /// 轻量扫描本地数据文件与凭据键存在性（绝不读取密码明文）。
   Future<Map<String, Object?>> inspectStorage({
     required Preferences prefs,
@@ -248,7 +263,7 @@ class DiagnosticController extends ChangeNotifier {
     String content, {
     Directory? directory,
   }) async {
-    final baseDir = directory ?? _supportDir;
+    final baseDir = directory ?? await _resolveSupportDirectory();
     if (baseDir == null) throw StateError('应用支持目录尚未就绪');
     final outDir = Directory(
       '${baseDir.path}${Platform.pathSeparator}diagnostics',

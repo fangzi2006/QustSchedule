@@ -85,6 +85,17 @@ class AppModel extends ChangeNotifier {
        _gradesCacheReady = gradesCache != null,
        _academicServiceReady = academicService != null,
        hints = HintNoticeController() {
+    final needsSupportDir =
+        !_repositoryReady ||
+        !_preferencesReady ||
+        !_cacheReady ||
+        !_examCacheReady ||
+        !_gradesCacheReady;
+    diagnostics = DiagnosticController(
+      supportDirectoryLoader:
+          supportDirectoryLoader ??
+          (needsSupportDir ? getApplicationSupportDirectory : null),
+    );
     prefs = PreferencesController(
       preferences: preferences,
       updateFlow: updateFlow ?? UpdateFlowController(),
@@ -146,7 +157,7 @@ class AppModel extends ChangeNotifier {
   final HintNoticeController hints;
 
   /// 运行时诊断事件总线与存储体检控制器。
-  final DiagnosticController diagnostics = DiagnosticController();
+  late final DiagnosticController diagnostics;
 
   /// 用户偏好与外观防抖控制器。
   late final PreferencesController prefs;
