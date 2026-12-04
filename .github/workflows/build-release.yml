@@ -298,47 +298,52 @@ jobs:
     name: "Build Windows Client"
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
+    env:
+      # 将 Pub 缓存放在工作区所在的 D:\ 临时 NVMe 盘（避免慢速 C:\ 系统盘与跨盘开销）
+      PUB_CACHE: ${{ runner.workspace }}\_pub_cache
     steps:
-      # Windows 上解压 Flutter SDK（数万小文件）与编译的大头是 Defender 实时/压缩包扫描，先统一关掉并开 git 长路径。
+      # 单独调用 DisableRealtimeMonitoring，避免合并多参数时因单一策略项被拒导致整条命令静默失效。
       - name: Prepare Windows environment (Defender & Git)
         shell: pwsh
         run: |
-          Set-MpPreference -DisableRealtimeMonitoring $true -DisableIOAVProtection $true -DisableArchiveScanning $true -ErrorAction SilentlyContinue
+          Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
+          Add-MpPreference -ExclusionPath $env:RUNNER_WORKSPACE -ErrorAction SilentlyContinue
           git config --global core.longpaths true
 
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      # 将 Flutter SDK 缓存也放在 D:\ 工作区盘，避开慢速 C:\hostedtoolcache。
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: 'stable'
           cache: true
+          cache-key: "flutter-d-:os:-:channel:-:version:-:arch:-:hash:"
+          cache-path: "${{ runner.workspace }}/_flutter/:channel:-:version:-:arch:"
 
       - name: Cache Pub dependencies
         uses: actions/cache@v6
         with:
-          path: ~/AppData/Local/Pub/Cache
-          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock', 'packages/zf_academic/pubspec.lock') }}
+          path: ${{ env.PUB_CACHE }}
+          key: pub-d-${{ runner.os }}-${{ hashFiles('pubspec.lock', 'packages/zf_academic/pubspec.lock') }}
           restore-keys: |
-            pub-${{ runner.os }}-
+            pub-d-${{ runner.os }}-
 
       # 缓存 CMake 配置与 MSVC 中间产物，跳过重复编译器探测与未变更目标重编（不缓存 ephemeral/ 里的目录联接）。
       - name: Cache Windows CMake & MSBuild artifacts
         uses: actions/cache@v6
         with:
           path: build/windows/x64
-          key: win-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('pubspec.yaml', 'pubspec.lock', 'packages/zf_academic/pubspec.lock', 'windows/**') }}
+          key: win-build-d-${{ env.FLUTTER_VERSION }}-${{ hashFiles('pubspec.yaml', 'pubspec.lock', 'packages/zf_academic/pubspec.lock', 'windows/**') }}
           restore-keys: |
-            win-build-${{ env.FLUTTER_VERSION }}-
+            win-build-d-${{ env.FLUTTER_VERSION }}-
 
       # flutter build 会自动执行 pub get，不再单独跑一步。
-      # Flutter 调用 cmake --build 默认不传 --parallel（MSBuild 单核串行），通过 CMAKE_BUILD_PARALLEL_LEVEL 启用全核并行。
+      # 仅通过 CMAKE_BUILD_PARALLEL_LEVEL 开启 MSBuild 项目级并行（/m:N），禁与 MSVC /MP 叠加防止 N×N 进程争抢。
       - name: Build Windows Release
         shell: pwsh
-        env:
-          MSBUILDDISABLENODEREUSE: '1'
         run: |
           if (Test-Path "build/windows/x64/runner/Release") {
             Remove-Item -Recurse -Force "build/windows/x64/runner/Release"
@@ -346,6 +351,7 @@ jobs:
           $env:CMAKE_BUILD_PARALLEL_LEVEL = $env:NUMBER_OF_PROCESSORS
           flutter build windows --release
 
+      # 串行打包：ISCC (lzma2/max) 与 7z 均多线程吃满 CPU，并行会互相争抢反而翻倍耗时。
       - name: Package Windows Installer & Zip
         id: package
         shell: pwsh
@@ -360,25 +366,23 @@ jobs:
           $ZipFullPath = Join-Path $DistDir "QustSchedule_v${Version}-windows-x64.zip"
           $ReleaseDir = (Resolve-Path "build/windows/x64/runner/Release").Path
 
-          # 并行打包：后台 7z 压便携版 Zip，前台 Inno Setup 编译安装包（均只读 Release 目录，无冲突）
-          $SevenZip = Get-Command 7z -ErrorAction SilentlyContinue
-          $ZipProc = $null
-          if ($SevenZip) {
-            $ZipProc = Start-Process -FilePath $SevenZip.Source `
-              -ArgumentList @('a', '-tzip', '-mx=5', $ZipFullPath, '*') `
-              -WorkingDirectory $ReleaseDir -NoNewWindow -PassThru
-          }
-
+          # 1. Inno Setup 安装包直接输出到 dist
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=$Version /O"dist" "windows\packaging\setup.iss"
           if ($LASTEXITCODE -ne 0) {
-            if ($ZipProc -and -not $ZipProc.HasExited) { $ZipProc.Kill() }
             throw "Inno Setup 编译失败，退出码：$LASTEXITCODE"
           }
 
-          if ($ZipProc) {
-            $ZipProc.WaitForExit()
-            if ($ZipProc.ExitCode -ne 0) {
-              throw "7z 打包便携版 Zip 失败，退出码：$($ZipProc.ExitCode)"
+          # 2. 便携版 Zip（优先用预装 7z 替代慢速 Compress-Archive，保持根目录平铺结构）
+          $SevenZip = Get-Command 7z -ErrorAction SilentlyContinue
+          if ($SevenZip) {
+            Push-Location $ReleaseDir
+            try {
+              & $SevenZip.Source a -tzip -mx=5 $ZipFullPath * | Out-Null
+              if ($LASTEXITCODE -ne 0) {
+                throw "7z 打包便携版 Zip 失败，退出码：$LASTEXITCODE"
+              }
+            } finally {
+              Pop-Location
             }
           } else {
             Compress-Archive -Path "$ReleaseDir\*" -DestinationPath $ZipFullPath -Force
