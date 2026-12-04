@@ -50,6 +50,9 @@ abstract class ScheduleBackend {
   /// 最近一次学期列表查询的原始页面。
   String? get lastTermsRawBody;
 
+  /// 最近一次成功解析出的学期列表（随当前会话有效，供上层避免重复拉取）。
+  Terms? get lastTerms;
+
   /// 最近一次考试查询的原始响应文本与原始行。
   String? get lastExamsRawBody;
   List<Map<String, dynamic>> get lastExamsRows;
@@ -123,6 +126,9 @@ class ZfBackend implements ScheduleBackend {
 
   @override
   String? get lastTermsRawBody => _client.lastTermsRawBody;
+
+  @override
+  Terms? get lastTerms => _client.lastTerms;
 
   @override
   String? get lastExamsRawBody => _client.lastExamsRawBody;

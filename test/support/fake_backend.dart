@@ -152,6 +152,12 @@ class FakeBackend implements ScheduleBackend {
   /// 最近一次 importCookies 收到的快照（回滚断言）。
   CookieStoreSnapshot? lastImported;
 
+  /// 最近一次 fetchTerms 解析出的学期列表。
+  Terms? _lastTerms;
+
+  @override
+  Terms? get lastTerms => _lastTerms;
+
   @override
   Future<Schedule> fetchSchedule([String? termId]) async {
     fetchCount++;
@@ -180,11 +186,14 @@ class FakeBackend implements ScheduleBackend {
   Future<Terms> fetchTerms() async {
     termsCount++;
     final behavior = termsBehavior;
-    if (behavior != null) return behavior(termsCount);
-    return const Terms(
-      currentId: '2026-2027-1',
-      items: <Term>[Term(id: '2026-2027-1', name: '2026-2027 第1学期')],
-    );
+    final result = behavior != null
+        ? await behavior(termsCount)
+        : const Terms(
+            currentId: '2026-2027-1',
+            items: <Term>[Term(id: '2026-2027-1', name: '2026-2027 第1学期')],
+          );
+    _lastTerms = result;
+    return result;
   }
 
   @override

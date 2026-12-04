@@ -773,7 +773,13 @@ class AppModel extends ChangeNotifier {
       } else {
         hints.clearScheduleHint();
       }
-      unawaited(_loadTermsQuietly());
+      final cachedTerms = session.service.lastTerms;
+      if (cachedTerms != null && cachedTerms.items.isNotEmpty) {
+        scheduleState.setTerms(cachedTerms);
+        _notifyStateChanged();
+      } else {
+        unawaited(_loadTermsQuietly());
+      }
       unawaited(session.syncIdentityQuietly());
       return true;
     } on AcademicError catch (error) {

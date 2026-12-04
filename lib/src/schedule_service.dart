@@ -149,6 +149,9 @@ class ScheduleService {
   /// 最近一次学期列表查询的原始页面。
   String? get lastTermsRawBody => _client?.lastTermsRawBody;
 
+  /// 最近一次成功解析出的学期列表（随当前会话有效，供上层避免重复拉取）。
+  Terms? get lastTerms => _client?.lastTerms;
+
   /// 最近一次考试查询的原始响应文本与原始行。
   String? get lastExamsRawBody => _client?.lastExamsRawBody;
   List<Map<String, dynamic>> get lastExamsRows =>

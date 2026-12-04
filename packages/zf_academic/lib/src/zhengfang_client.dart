@@ -162,6 +162,7 @@ class ZhengfangClient {
   Identity _identity = const Identity(studentName: '', studentId: '');
   String _username = '';
   ZfRoute? _route;
+  Terms? _lastTerms;
   String? _csrfTokenLogout;
   bool _closed = false;
 
@@ -276,6 +277,7 @@ class ZhengfangClient {
     _identity = const Identity(studentName: '', studentId: '');
     _username = '';
     _route = null;
+    _lastTerms = null;
     _csrfTokenLogout = null;
   }
 
@@ -630,7 +632,9 @@ class ZhengfangClient {
     final current = firstOf(selected) ??
         firstOf(sorted.where((item) => item.id == calendarTerm().id)) ??
         sorted.first;
-    return Terms(items: sorted, currentId: current.id);
+    final terms = Terms(items: sorted, currentId: current.id);
+    _lastTerms = terms;
+    return terms;
   }
 
   /// 查询课表。不传 `termId` 时用 `fetchTerms()` 推出来的当前学期。
@@ -690,6 +694,9 @@ class ZhengfangClient {
 
   /// 最近一次学期列表查询的原始页面（可能是课表页或成绩页，取决于哪个先成功）。
   String? lastTermsRawBody;
+
+  /// 最近一次成功解析出的学期列表（随会话生命周期有效，`invalidate()` 时清空）。
+  Terms? get lastTerms => _lastTerms;
 
   static String _weekRangeOf(List<ScheduleEntry> entries) {
     final all = <int>{};

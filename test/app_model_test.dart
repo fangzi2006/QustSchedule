@@ -499,6 +499,27 @@ void main() {
       );
     });
 
+    test('刷新课表已解析学期列表时直接复用 lastTerms，不重复发起二次 fetchTerms()', () async {
+      late FakeBackend backend;
+      backend = FakeBackend(
+        fetchBehavior: (call, termId) async {
+          if (termId == null) {
+            final terms = await backend.fetchTerms();
+            return sampleSchedule(terms.currentId);
+          }
+          return sampleSchedule(termId);
+        },
+      );
+      final rig = buildRig(backend: backend);
+      addTearDown(rig.model.dispose);
+
+      await rig.model.refresh();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(backend.termsCount, 1, reason: '课表刷新内部已拉取学期列表，不应再次静默重拉');
+      expect(rig.model.terms?.currentId, '2026-2027-1');
+    });
+
     test('修改密码：Cookie 恢复客户端且 sessionInfo.username 为空串时回退本地已保存账号', () async {
       final prefs = Preferences.inMemory();
       await prefs.setIdentityOf(
