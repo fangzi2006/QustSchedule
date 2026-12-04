@@ -285,6 +285,7 @@ class AcademicController extends ChangeNotifier {
       if (silentAutoSync && drivesUi) {
         _loadingAcademicTerm = target;
         _academicLoading = true;
+        _academicNeedsRelogin = false;
         startedUiLoading = true;
         notifyListeners();
         _hints.showHint('更新中...', scope: HintScope.academic);
@@ -381,7 +382,7 @@ class AcademicController extends ChangeNotifier {
           outcome.error != null &&
           (!silentAutoSync || !hasAnyDataNow)) {
         _academicError = outcome.error;
-        _academicNeedsRelogin = outcome.needsRelogin;
+        _academicNeedsRelogin = !silentAutoSync && outcome.needsRelogin;
       }
 
       final changeMsg = _diffChangeMessage(
@@ -409,16 +410,20 @@ class AcademicController extends ChangeNotifier {
         _hints.showAcademicUpdateHint(changeMsg);
       } else if (drivesUi) {
         if (outcome.error != null) {
-          if (silentAutoSync) {
+          if (!silentAutoSync && outcome.needsRelogin) {
+            // 手动加载遇到认证失效/熔断：常驻右上角气泡并提供「重新登录」入口，与课表页一致。
+            _hints.showHint(
+              outcome.error!,
+              error: true,
+              scope: HintScope.academic,
+            );
+          } else {
             _hints.showHint(
               '更新失败：${outcome.error}',
               error: true,
               clearAfter: const Duration(seconds: 3),
               scope: HintScope.academic,
             );
-          } else {
-            // 手动加载失败由顶部红底横幅展示，收起进行中气泡避免重复报错。
-            _hints.clearAcademicHint();
           }
         } else if (outcome.captchaCanceled) {
           _hints.clearAcademicHint();
@@ -432,8 +437,25 @@ class AcademicController extends ChangeNotifier {
       }
     } catch (e) {
       if (!silentAutoSync && isStillValid()) {
-        if (_isReloginRequiredError(e)) _academicNeedsRelogin = true;
-        _academicError ??= _describeAcademicError(e);
+        final needsRelogin = _isReloginRequiredError(e);
+        if (needsRelogin) _academicNeedsRelogin = true;
+        final errMsg = _academicError ??= _describeAcademicError(e);
+        if (startedUiLoading) {
+          _academicLoading = false;
+          _loadingAcademicTerm = null;
+          startedUiLoading = false;
+        }
+        notifyListeners();
+        if (needsRelogin) {
+          _hints.showHint(errMsg, error: true, scope: HintScope.academic);
+        } else {
+          _hints.showHint(
+            '更新失败：$errMsg',
+            error: true,
+            clearAfter: const Duration(seconds: 3),
+            scope: HintScope.academic,
+          );
+        }
       }
     } finally {
       if (silentAutoSync && _activeQuietSyncTerm == target) {

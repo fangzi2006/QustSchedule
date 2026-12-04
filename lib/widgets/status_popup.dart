@@ -83,12 +83,22 @@ class StatusPopup extends StatelessWidget {
               },
               onRetry: () {
                 if (scope == HintScope.academic) {
-                  model.refreshAcademicData();
+                  if (model.academicNeedsRelogin) {
+                    model.clearAcademicHint();
+                    model.retryAfterSessionLoss();
+                  } else {
+                    model.refreshAcademicData();
+                  }
                 } else {
                   model.retry();
                 }
               },
-              retryLabel: model.needsReloginError ? '重新登录' : '重试',
+              retryLabel:
+                  (scope == HintScope.academic
+                      ? model.academicNeedsRelogin
+                      : model.needsReloginError)
+                  ? '重新登录'
+                  : '重试',
               onOpenDebug: onOpenDebug,
             ),
     );
@@ -166,6 +176,7 @@ class StatusPopup extends StatelessWidget {
             text: model.academicHint,
             busy: model.academicLoading && !error,
             error: error,
+            showActions: error && model.academicNeedsRelogin,
           );
         }
         return null;

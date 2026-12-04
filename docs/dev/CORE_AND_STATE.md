@@ -139,8 +139,8 @@ class AppModel extends ChangeNotifier {
 - **`AcademicController` (`academic_controller.dart`)**：
   - `academicTermId` 优先级：显式选中 `_academicTermId` > `_fallbackTermIdReader()` (`scheduleState.termId`) > `_termsReader()?.currentId` > `''`。
   - `loadedAcademicTerm` 防串台：切到无缓存新学期拉取前立即清空 `_exams`/`_grades`、置 `_isNotEvaluated = false`、更新 `_loadedAcademicTerm = target`。
-  - 错误处理：考试 `ErrorCode.notOpen` 静默；成绩 `ErrorCode.notEvaluated` 置 `_isNotEvaluated = true`、保留 `existingGrades` 并写回 `GradesCache`、不写 `_academicError`；其余经 `humanizeError` 写 `_academicError`，若 `sessionExpired`/`invalidCredentials` 置 `_academicNeedsRelogin = true`。
-  - `syncQuietly(termId)`：单飞防重入，与 `loadAcademicData()` 共享 `_academicLoadSeq`（停在目标学期时置 `_academicLoading = true` 并在 `HintScope.academic` 走 `更新中... → 已更新 (1.5s)` / `更新失败：... (3s)`，避免切入空页重复发请求；停在历史学期时仅后台刷当前学期缓存与全局喜报，不污染历史学期 UI；遇真实错误仅空页时同步写 `_academicError`；重登保持 `reportReloginStage: false`）。
+  - 错误处理：考试 `ErrorCode.notOpen` 静默；成绩 `ErrorCode.notEvaluated` 置 `_isNotEvaluated = true`、保留 `existingGrades` 并写回 `GradesCache`、不写 `_academicError`；其余经 `humanizeError` 记入 `_academicError`（供诊断），UI 统一走右上角 `HintScope.academic` 气泡（无顶部红底横幅）：手动加载遇 `sessionExpired`/`invalidCredentials` 置 `_academicNeedsRelogin = true` 并弹常驻错误气泡（含「关闭 / 重新登录」），其余手动/静默错误均弹 3s `更新失败：...`。
+  - `syncQuietly(termId)`：单飞防重入，与 `loadAcademicData()` 共享 `_academicLoadSeq`（停在目标学期时置 `_academicLoading = true` 并在 `HintScope.academic` 走 `更新中... → 已更新 (1.5s)` / `更新失败：... (3s)`，避免切入空页重复发请求；停在历史学期时仅后台刷当前学期缓存与全局喜报，不污染历史学期 UI；遇真实错误仅空页时同步记 `_academicError` 且不置 `_academicNeedsRelogin`；重登保持 `reportReloginStage: false`）。
   - `_diffChangeMessage`：原有缓存 (`hasOldExams || hasOldGrades`) 或 `_academicDataClearedForDebug` 且 `!listEquals` 时弹 3s 全局喜报（`isAcademicUpdate: true`，点击切回当前课表学期并跳转学业页）。
 - **`PreferencesController` (`preferences_controller.dart`)**：
   - 300ms 防抖草稿：`setCellHeight` / `setCourseTextScale` 仅更 `_cellHeightDraft` / `_courseTextScaleDraft` 并重置 `_appearanceTimer`，到期或 `flushAppearance()` 合并调 `Preferences.setAppearance()` 落盘；`dispose()` 置 `_disposed = true`、取消定时器并清空草稿（**不触发落盘**）。

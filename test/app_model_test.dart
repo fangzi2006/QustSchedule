@@ -1243,9 +1243,9 @@ void main() {
     });
 
     test(
-      'syncSilently 学业失败在学业槽弹错误气泡：有旧缓存不污染常驻横幅，无缓存同步写 academicError',
+      'syncSilently 学业失败在学业槽弹错误气泡：有旧缓存不写诊断错误，无缓存记录 academicError 且不置重登态',
       () async {
-        // 1. 有旧缓存时失败：仅弹学业错误气泡，保留旧数据，不污染常驻横幅
+        // 1. 有旧缓存时失败：仅弹学业错误气泡，保留旧数据，不写 academicError
         final examCache = InMemoryExamCache();
         await examCache.save('2026-2027-1', sampleExams('2026-2027-1'));
         final gradesCache = InMemoryGradesCache();

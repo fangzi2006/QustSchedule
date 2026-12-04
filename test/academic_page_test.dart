@@ -126,29 +126,36 @@ void main() {
   });
 
   testWidgets(
-    'AcademicPage shows friendly error banners and retry button on network errors',
+    'AcademicPage shows friendly error popup on network errors and auto-clears after 3s',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      for (final (Object error, String expectedBanner) in [
+      for (final (Object error, String expectedMessage) in [
         (const SocketException('Connection refused'), '无法连接教务网，请检查网络或连接校园网后重试'),
         (TimeoutException('request timeout'), '网络请求超时，请检查网络后重试'),
       ]) {
         final backend = FakeBackend();
         backend.gradesBehavior = (_, _) => throw error;
         final model = _buildTestModel(backend: backend);
+        addTearDown(model.dispose);
+        model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
 
         await tester.pumpWidget(_wrap(AcademicPage(model: model)));
-        await tester.tap(find.byTooltip('刷新学业数据'));
         await tester.pumpAndSettle();
-        await tester.pump(const Duration(seconds: 5));
-        await tester.pump(const Duration(seconds: 5));
+        await tester.tap(find.byTooltip('刷新学业数据'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
 
-        expect(find.text(expectedBanner), findsOneWidget);
-        expect(find.text('重试'), findsOneWidget);
+        expect(find.text('更新失败：$expectedMessage'), findsOneWidget);
+        expect(find.text('重试'), findsNothing);
+
+        // 3 秒后自动收起，与课表页保持一致
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pumpAndSettle();
+        expect(find.text('更新失败：$expectedMessage'), findsNothing);
       }
     },
   );
@@ -1108,7 +1115,7 @@ void main() {
     });
   });
 
-  testWidgets('学业页遇自动登录熔断时横幅展示统一提示与「重新登录」按钮，点击进入登录页', (tester) async {
+  testWidgets('学业页遇自动登录熔断时右上角气泡展示统一提示与「重新登录」按钮，点击进入登录页', (tester) async {
     tester.view.physicalSize = const Size(800, 1800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -1132,16 +1139,61 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('自动登录已暂停（多次失败或密码已变更），请重新登录。'), findsOneWidget);
-    final reloginBtn = find.widgetWithText(TextButton, '重新登录');
+    final reloginBtn = find.widgetWithText(FilledButton, '重新登录');
     expect(reloginBtn, findsOneWidget);
-    expect(find.widgetWithText(TextButton, '重试'), findsNothing);
+    expect(find.widgetWithText(TextButton, '关闭'), findsOneWidget);
+    expect(find.text('重试'), findsNothing);
 
     await tester.tap(reloginBtn);
     await tester.pump();
     expect(model.status, AppStatus.needLogin);
+    expect(model.message, '自动登录已暂停（多次失败或密码已变更），请重新登录。');
   });
 
-  testWidgets('学业页刷新按钮保持静态禁用且气泡统一「更新中...」，失败仅展顶部红底横幅不重复弹红气泡', (tester) async {
+  testWidgets('手动认证失败关闭气泡后，后续静默同步遇普通网络错误不误显「重新登录」按钮', (tester) async {
+    final backend = FakeBackend();
+    final model = _buildTestModel(backend: backend);
+    addTearDown(model.dispose);
+    await model.signIn('20240001', 'pw');
+    model.hydrateForTest(
+      schedule: sampleSchedule('2026-2027-1'),
+      exams: sampleExams('2026-2027-1'),
+      grades: sampleGrades('2026-2027-1'),
+    );
+
+    backend.examsBehavior = (_, _) async => throw expired();
+    backend.gradesBehavior = (_, _) async => throw expired();
+    backend.loginBehavior = (_, _) async => throw badCredentials();
+
+    await model.refreshAcademicData(showHint: false);
+    await tester.pumpWidget(_wrap(AcademicPage(model: model)));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(FilledButton, '重新登录'), findsOneWidget);
+
+    // 关闭重登气泡
+    await tester.tap(find.widgetWithText(TextButton, '关闭'));
+    await tester.pumpAndSettle();
+    expect(model.academicHint, isEmpty);
+
+    // 后续后台静默同步遇到网络超时：仅弹 3 秒普通错误气泡，绝不误挂「重新登录」按钮
+    backend.examsBehavior = (_, _) async =>
+        throw const AcademicError(ErrorCode.networkRetryable, '网络超时');
+    backend.gradesBehavior = (_, _) async =>
+        throw const AcademicError(ErrorCode.networkRetryable, '网络超时');
+    await model.syncSilently();
+    await model.academicSyncForTest;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.textContaining('更新失败：'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, '重新登录'), findsNothing);
+
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(model.academicHint, isEmpty);
+  });
+
+  testWidgets('学业页刷新按钮保持静态禁用且气泡统一「更新中...」，失败在右上角弹红气泡并于 3 秒后收起', (tester) async {
     final examsGate = Completer<List<ExamItem>>();
     final gradesGate = Completer<List<GradeItem>>();
     final backend = FakeBackend()
@@ -1180,20 +1232,27 @@ void main() {
     expect(model.academicHint, '更新中...');
     expect(find.text('更新中...'), findsOneWidget);
 
-    // 2. 失败时仅由顶部红底横幅承载错误，右上角气泡收起不重复弹红气泡
+    // 2. 失败时统一由右上角气泡承载「更新失败：...」，不再渲染顶部红底横幅
     examsGate.completeError(
       const AcademicError(ErrorCode.networkRetryable, '网络不稳定'),
     );
     gradesGate.completeError(
       const AcademicError(ErrorCode.networkRetryable, '网络不稳定'),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
 
     expect(model.academicError, isNotNull);
-    expect(model.academicHint, isEmpty);
-    expect(find.textContaining('更新失败：'), findsNothing);
-    expect(find.widgetWithText(TextButton, '重试'), findsOneWidget);
+    expect(model.academicHintIsError, isTrue);
+    expect(model.academicHint, startsWith('更新失败：'));
+    expect(find.textContaining('更新失败：'), findsOneWidget);
+    expect(find.text('重试'), findsNothing);
     expect(tester.widget<IconButton>(refreshBtnFinder).onPressed, isNotNull);
+
+    // 3 秒后自动收起
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(model.academicHint, isEmpty);
   });
 
   testWidgets('自动更新 syncSilently 在途时切入空态学业页，不重复发请求并展示更新中→已更新', (tester) async {

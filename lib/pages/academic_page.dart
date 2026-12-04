@@ -203,22 +203,6 @@ class _AcademicPageState extends State<AcademicPage> {
                       ),
                       sliver: SliverMainAxisGroup(
                         slivers: <Widget>[
-                          if (model.academicError != null) ...<Widget>[
-                            SliverToBoxAdapter(
-                              child: _ErrorBanner(
-                                message: model.academicError!,
-                                actionLabel: model.academicNeedsRelogin
-                                    ? '重新登录'
-                                    : '重试',
-                                onAction: model.academicNeedsRelogin
-                                    ? model.retryAfterSessionLoss
-                                    : () => model.refreshAcademicData(),
-                              ),
-                            ),
-                            const SliverToBoxAdapter(
-                              child: SizedBox(height: 12),
-                            ),
-                          ],
                           SliverToBoxAdapter(
                             child: _SectionHeader(
                               title: '考试安排',
@@ -1515,54 +1499,6 @@ class _EvaluationWarningBanner extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _ErrorBanner extends StatelessWidget {
-  const _ErrorBanner({
-    required this.message,
-    required this.onAction,
-    this.actionLabel = '重试',
-  });
-
-  final String message;
-  final VoidCallback onAction;
-  final String actionLabel;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: scheme.errorContainer.withValues(alpha: 0.5),
-        borderRadius: BorderRadius.circular(AppRadius.medium),
-        border: Border.all(color: scheme.error.withValues(alpha: 0.3)),
-      ),
-      child: Row(
-        children: <Widget>[
-          Icon(Icons.info_outline_rounded, color: scheme.error, size: 20),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              message,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onErrorContainer,
-              ),
-            ),
-          ),
-          TactileActionButton(
-            variant: TactileActionVariant.text,
-            onPressed: onAction,
-            visualDensity: VisualDensity.compact,
-            foregroundColor: scheme.error,
-            label: Text(actionLabel),
-          ),
-        ],
       ),
     );
   }

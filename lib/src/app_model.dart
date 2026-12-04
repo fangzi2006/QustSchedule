@@ -1331,6 +1331,9 @@ class AppModel extends ChangeNotifier {
   void retryAfterSessionLoss() {
     final prompt = _message.isNotEmpty && needsReloginError
         ? _message
+        : (academic.academicNeedsRelogin &&
+              (academic.academicError?.isNotEmpty ?? false))
+        ? academic.academicError!
         : '会话已过期，请重新登录';
     _pendingSchoolSwitchUrl = null;
     _captchaSchoolSwitch = null;
