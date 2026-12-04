@@ -74,7 +74,7 @@
 
 - **隐私安全**：密码不明文存储，退出登录立即彻底清除本地账号与登录状态。
 - **教务线路切换**：内置青岛科技大学外网可用默认教务线路（`https://jwglxt.qust.edu.cn/jwglxt`），同时支持手动添加自定义教务地址，切换后可自动使用当前账号重新登录。
-- **内置调试中心**：分栏展示运行状态、网络请求与事件记录、课表/学业数据与系统信息，支持保留上次运行日志并一键导出（自动隐藏个人敏感信息），登录页与异常提示弹窗也可直接进入排查。
+- **内置调试中心**：分栏展示运行状态、网络请求与事件记录、课表/学业数据与系统信息，支持保留上次运行日志并脱敏导出（Android 支持系统自选保存位置，Windows 一键保存至下载目录），登录页与异常提示弹窗也可直接进入排查。
 
 ## 快速开始
 
@@ -110,7 +110,7 @@ qustschedule/
 │   │   ├── app_version.dart           应用版本号管理（运行时读取 pubspec.yaml）
 │   │   ├── state/                     五大细粒度控制器（auth_session/schedule/academic/preferences/hint_notice）
 │   │   ├── updater/                   应用内更新状态机、多线程下载器、Windows/Android 安装器
-│   │   ├── diagnostics/               调试中心诊断采集、跨会话日志缓冲与脱敏导出
+│   │   ├── diagnostics/               调试中心诊断采集、跨会话日志缓冲与跨端脱敏导出
 │   │   ├── schedule_service.dart      课表拉取编排：Cookie 优先、全局 Mutex Flight、熔断与降级
 │   │   ├── academic_service.dart      学业编排：考试/成绩拉取、未评教拦截诊断、原生 GPA 统计
 │   │   ├── academic_cache.dart        学业离线缓存（ExamCache、GradesCache，按学期 JSON 隔离落盘）
@@ -144,7 +144,7 @@ qustschedule/
 ├── test/                              单元、状态机、UI 性能契约、架构守卫与并发回归测试
 ├── tool/verify.dart                   本地与 CI 共用的统一格式、分析与测试验证入口
 ├── docs/                              项目文档、Logo 与界面预览截图
-├── android/                           Android 原生工程（Kotlin + AlarmManager + 流体云 + 桌面小组件）
+├── android/                           Android 原生工程（Kotlin + AlarmManager + 流体云 + 桌面小组件 + SAF 导出）
 ├── windows/                           Windows 原生工程（CMake + MSVC + 单实例互斥锁 + Inno Setup）
 ├── .github/workflows/                 GitHub Actions 持续集成与多端自动发版
 └── pubspec.yaml                       项目包配置与版本号定义
