@@ -177,7 +177,7 @@ class AppModel extends ChangeNotifier {
 | `_authEpoch` (`int`) | `AppModel` | `_resetAuthFlight()`（`signIn`/`changeSchool`/`signOut` 触发）自增 `_authEpoch` 并清空 `scheduleLoad`/`refreshing`/`_reloginStageActive`/挂起 `captcha`。重登恢复后须校验 `epoch == _authEpoch`。 |
 | `scheduleLoad` (`Future<Schedule>?`) | `ScheduleController` | `_loadSchedule` 登记所有权指针；`await` 返回/异常后须校验 `scheduleLoad == loadFuture` 才写状态；置 `null` 即作废在途请求。 |
 | `_reloginFlight` / `_reloginEpoch` / `_sessionVersion` | `ScheduleService` | `getSchedule`/`fetchTerms`/`fetchExams`/`fetchGrades` 遇 `sessionExpired` 先比对 `_sessionVersion`（已升级则直接拿新凭证重试 1 次，防并发时间差二次重登），否则共享全局单 flight 重登（返回递增 `_reloginEpoch`）；`reportReloginStage` 隔离可见/静默重登，网关自行广播 `stageRelogin`/`stageReloginFinished` 摘牌，不触碰课表 `refreshing`；同批次并发再过期按 `_reloginEpoch` 去重仅计 1 次。 |
-| `_silentSyncFlight` | `AppModel` | `syncSilently()` 总调度单飞防重入；并行拉起课表与学业静默线（课表失败不连累学业），课表刷新复用本次 `lastTerms` 免二次 `fetchTerms()`，跨学期时自动为学业补跑；静默重登遇验证码取消且有本地课表时留 `ready` 轻提示不踢登录页。 |
+| `_silentSyncFlight` | `AppModel` | `syncSilently()` 总调度单飞防重入；并行拉起课表与学业静默线（双线均 `reportReloginStage: false`，课表失败不连累学业），课表刷新复用本次 `lastTerms` 免二次 `fetchTerms()`，跨学期时自动为学业补跑；静默重登遇验证码取消且有本地课表时留 `ready` 轻提示不踢登录页。 |
 | `_schoolSwitchInFlight` / `_schoolSwitchSeq` | `AppModel` | 覆盖读安全存储到新校登录完整窗口防连点重入；`_resetAuthFlight()` 递增 `_schoolSwitchSeq` 作废在途切校。 |
 | `_inFlight` / `_clientFlight` | `ScheduleService` | `_inFlight` 合并并发 `getSchedule()`；`_clientFlight` 合并 `_ensureClient()` 首次构造与 `bootstrap()`。 |
 | `_academicLoadSeq` / `_networkSyncedRevision` | `AcademicController` | `loadAcademicData()` / `resetOnSignOut()` 自增 `_academicLoadSeq`；`restoreCachedData` 额外校验 `_networkSyncedRevision` 防冷启动旧读盘结果覆盖已落盘的新网络同步。 |

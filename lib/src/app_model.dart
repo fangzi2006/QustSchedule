@@ -748,7 +748,10 @@ class AppModel extends ChangeNotifier {
       hints.showHint(loadingText, scope: HintScope.schedule);
     }
 
-    final loadFuture = session.service.getSchedule(termId: termId);
+    final loadFuture = session.service.getSchedule(
+      termId: termId,
+      reportReloginStage: !silentAutoSync,
+    );
     scheduleState.scheduleLoad = loadFuture;
     try {
       final fetched = await loadFuture;

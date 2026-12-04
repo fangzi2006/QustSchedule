@@ -520,6 +520,40 @@ void main() {
       expect(rig.model.terms?.currentId, '2026-2027-1');
     });
 
+    test('syncSilently() 课表线与学业线遇会话过期重登均保持静默，不弹出全局重登提示', () async {
+      var scheduleCalls = 0;
+      final backend = FakeBackend(
+        fetchBehavior: (call, termId) async {
+          scheduleCalls++;
+          if (scheduleCalls == 1) {
+            throw const AcademicError(ErrorCode.sessionExpired, '会话已过期');
+          }
+          return sampleSchedule('2026-2027-1');
+        },
+      );
+      final rig = buildRig(backend: backend);
+      addTearDown(rig.model.dispose);
+      await rig.credentials.save(
+        '$_baseUrl|20240001',
+        const Credentials('20240001', 'pw'),
+      );
+      rig.model.service.accountHint = '20240001';
+      rig.model.session.username = '20240001';
+      rig.model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
+
+      final globalHints = <String>[];
+      rig.model.hints.addListener(() {
+        if (rig.model.hints.systemGlobalHint.isNotEmpty) {
+          globalHints.add(rig.model.hints.systemGlobalHint);
+        }
+      });
+
+      await rig.model.syncSilently();
+
+      expect(backend.loginCount, 1);
+      expect(globalHints, isEmpty, reason: '静默同步触发的后台重登不应弹出全局「重新登录中」提示');
+    });
+
     test('修改密码：Cookie 恢复客户端且 sessionInfo.username 为空串时回退本地已保存账号', () async {
       final prefs = Preferences.inMemory();
       await prefs.setIdentityOf(
