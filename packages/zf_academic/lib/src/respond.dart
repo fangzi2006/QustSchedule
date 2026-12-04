@@ -470,6 +470,26 @@ List<Map<String, dynamic>> listRows(
   }
 
   if (root == null) {
+    if (statusCode >= 400) {
+      final diagnosis = inspectResponse(statusCode: statusCode, body: text);
+      throwIfResponseAbnormal(
+        diagnosis,
+        statusCode: statusCode,
+        serverErrorMessage: '教务返回了错误/维护页面，不是课表数据',
+      );
+      if (statusCode == 401) {
+        throw AcademicError(ErrorCode.sessionExpired, '登录已失效，请重新登录',
+            httpStatus: 401);
+      }
+      if (statusCode == 403) {
+        throw AcademicError(
+          ErrorCode.accessForbidden,
+          '访问被拒绝（403）：访问策略禁止外网访问，请连接校园网后重试',
+          httpStatus: 403,
+        );
+      }
+      changed('教务返回了无法识别的列表，请重新进入页面', statusCode);
+    }
     return const <Map<String, dynamic>>[];
   }
 

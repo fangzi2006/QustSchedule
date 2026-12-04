@@ -332,7 +332,12 @@ class ZhengfangClient {
     HttpResponse page;
     try {
       page = await _http.get(
-          loginPageUrl, const HttpRequestOptions(purpose: RequestPurpose.auth));
+        loginPageUrl,
+        const HttpRequestOptions(
+          purpose: RequestPurpose.auth,
+          useCookies: false,
+        ),
+      );
     } on AcademicError catch (error) {
       if (error.code == ErrorCode.cancelled) rethrow;
       notes.add('无法打开登录页：${_describe(error)}');
@@ -408,10 +413,11 @@ class ZhengfangClient {
     );
   }
 
-  /// 登录。探测到统一认证时抛 UNSUPPORTED（CAS 支持下阶段提供），否则走表单直登。
+  /// 登录。仅当显式配置了 `casLoginUrl` 时按统一认证抛 UNSUPPORTED，否则直接走表单直登
+  /// （不在登录热路径主动探测 `/sso/zfiotlogin`，避免额外 RTT、污染会话或误阻断直登）。
   ///
   /// 成功返回 `{status:'authenticated'}`；需要验证码返回 `{status:'captcha'}`；
-  /// 其余失败抛 `AcademicError`（INVALID_CREDENTIALS / PAGE_CHANGED / NETWORK_RETRYABLE ...）。
+  /// 其余失败抛 `AcademicError`（INVALID_CREDENTIALS / WEB_LOGIN_REQUIRED / PAGE_CHANGED ...）。
   Future<AuthState> login(Credentials credentials) async {
     assertActive();
     _pending = null;
@@ -421,9 +427,7 @@ class ZhengfangClient {
     _identity = const Identity(studentName: '', studentId: '');
     _username = credentials.username;
 
-    final casLoginUrl = await _discoverCasLoginUrl();
-    assertActive();
-    if (casLoginUrl != null) {
+    if (_config.casLoginUrl != null && _config.casLoginUrl!.trim().isNotEmpty) {
       throw AcademicError(
         ErrorCode.unsupported,
         '该校使用正方统一认证（CAS），登录支持下阶段提供；可先在教务网页登录后导入 Cookie',
@@ -599,7 +603,7 @@ class ZhengfangClient {
           break;
         }
       } catch (error) {
-        // 会话过期、取消、权限类错误不能被吞掉，否则会把"读不到"当成"没有学期"。
+        // 会话过期、取消、权限类与服务端异常不能被吞掉，否则会把"读不到"当成"没有学期"。
         final academic =
             error is AcademicError ? error : asAcademicError(error);
         if (!const [
@@ -864,12 +868,24 @@ class ZhengfangClient {
 
   Future<AuthState> _loginViaForm(Credentials credentials) async {
     final url = _app('${_endpoints.loginPagePath}?time=${_nowMs()}');
-    final page = await _http.get(
-        url, const HttpRequestOptions(purpose: RequestPurpose.auth));
+    final HttpResponse page;
+    try {
+      page = await _http.get(
+          url, const HttpRequestOptions(purpose: RequestPurpose.auth));
+    } on AcademicError catch (error) {
+      // 登录页本身就 302 到外部 CAS/SSO 域时，属于学校强制统一认证，而非会话过期。
+      if (error.code == ErrorCode.sessionExpired) {
+        throw AcademicError(
+          ErrorCode.webLoginRequired,
+          '教务登录页跳转到了统一认证，暂不支持自动登录',
+          httpStatus: error.httpStatus,
+          cause: error,
+        );
+      }
+      rethrow;
+    }
     assertActive();
     final hidden = hiddenFields(page.body);
-    final encryption = _readEncryptionFlag(page.body);
-    if (encryption != null) hidden['mmsfjm'] = encryption;
     if (hidden['csrftoken'] == null) {
       _guardResponse(
         page,
@@ -883,6 +899,8 @@ class ZhengfangClient {
         httpStatus: page.status >= 400 ? page.status : null,
       );
     }
+    final encryption = _readEncryptionFlag(page.body);
+    if (encryption != null) hidden['mmsfjm'] = encryption;
 
     // login_logoutAccount.html 需要的令牌：按 id 或 name 找，找不到就留空（与浏览器一致）。
     final logoutField = firstOf(allTags(page.body).where((element) =>
@@ -1063,6 +1081,7 @@ class ZhengfangClient {
 
     // 学校真的拒绝了这次登录时，先报它的原因，再去试着读身份信息——否则错误会被后续
     // 的"登录页重定向"覆盖成一句含糊的提示。
+    ResponseDiagnosis? postDiagnosis;
     if (isLoginPage(result.body)) {
       final failure = _classifyLoginFailure(result.body);
       if (failure != null && failure.code == ErrorCode.invalidCredentials) {
@@ -1074,15 +1093,36 @@ class ZhengfangClient {
         throw AcademicError(ErrorCode.captchaRequired, failure.message);
       }
     } else {
-      _guardResponse(
-        result,
-        serverErrorMessage: '教务返回了错误/维护页面，登录请求未正常处理',
-        checkLogin: false,
+      postDiagnosis = inspectResponse(
+        statusCode: result.status,
+        body: result.body,
         isAuth: true,
       );
+      if (postDiagnosis.isAccessForbidden) {
+        throwIfResponseAbnormal(
+          postDiagnosis,
+          statusCode: result.status,
+          serverErrorMessage: '教务返回了错误/维护页面，登录请求未正常处理',
+        );
+      }
     }
 
-    final identity = await _readIdentity();
+    // 登录后重定向落点可能是 404/定制错误页，但会话 Cookie 已签发成功；
+    // 统一以 _readIdentity() 作为登录是否成功的唯一真源，仅在身份校验未通过时才按
+    // postDiagnosis 抛出服务端异常。
+    Identity identity;
+    if (postDiagnosis != null && postDiagnosis.isServerError) {
+      try {
+        identity = await _readIdentity();
+      } on AcademicError catch (error) {
+        if (error.code == ErrorCode.cancelled) rethrow;
+        identity = const Identity(studentName: '', studentId: '');
+      } catch (_) {
+        identity = const Identity(studentName: '', studentId: '');
+      }
+    } else {
+      identity = await _readIdentity();
+    }
     assertActive();
     if (identity.studentName.isNotEmpty || identity.studentId.isNotEmpty) {
       _pending = null;
@@ -1092,6 +1132,13 @@ class ZhengfangClient {
         studentId:
             identity.studentId.isNotEmpty ? identity.studentId : username,
         studentName: identity.studentName,
+      );
+    }
+    if (postDiagnosis != null && !postDiagnosis.isOk) {
+      throwIfResponseAbnormal(
+        postDiagnosis,
+        statusCode: result.status,
+        serverErrorMessage: '教务返回了错误/维护页面，登录请求未正常处理',
       );
     }
     if (RegExp(r'密码错误|用户名或密码').hasMatch(result.body)) {
@@ -1178,7 +1225,10 @@ class ZhengfangClient {
       final response = await _http.get(
         probeUrl.toString(),
         const HttpRequestOptions(
-            followRedirects: false, purpose: RequestPurpose.auth),
+          followRedirects: false,
+          purpose: RequestPurpose.auth,
+          useCookies: false,
+        ),
       );
       assertActive();
       if (response.status < 300 || response.status > 399) {
@@ -1210,12 +1260,15 @@ class ZhengfangClient {
       return _cachedCasLoginUrl;
     } on AcademicError catch (error) {
       if (error.code == ErrorCode.cancelled) rethrow;
-      _cachedCasLoginUrl = null;
-      _casDiscoveryDone = true;
+      // 瞬时网络/超时/服务端故障不固化缓存，避免偶发抖动永久误判为非 CAS。
+      if (error.code != ErrorCode.timeout &&
+          error.code != ErrorCode.networkRetryable &&
+          error.code != ErrorCode.serverError) {
+        _cachedCasLoginUrl = null;
+        _casDiscoveryDone = true;
+      }
       return null;
     } catch (_) {
-      _cachedCasLoginUrl = null;
-      _casDiscoveryDone = true;
       return null;
     }
   }

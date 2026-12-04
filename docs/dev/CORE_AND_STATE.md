@@ -378,12 +378,12 @@ class AppModel extends ChangeNotifier {
 
 1. **生命周期与取消保护**：`close()` 幂等置 `_closed = true`、清空 `_username`/`_csrfTokenLogout`/`last*RawBody`/`last*Rows` 并调用 `_http.close()`；`dispose() => close()`；每个公开请求入口及关键 `await` 后调用 `assertActive()`，关闭后统一抛 `ErrorCode.cancelled`。
 2. **表单登录 (`login` -> `_loginViaForm` -> `_submitFormLogin`)**：
-   - 入口 `_cookies.invalidate()` 递增 `generation`；探测 `/sso/zfiotlogin` (`followRedirects: false`)，遇 CAS 跳抛 `ErrorCode.unsupported`。
-   - GET 登录页提 `input[type=hidden]`（缺 `csrftoken` 先 `inspectResponse` 否则 `PAGE_CHANGED`）、`mmsfjm`（须唯一且为 `'0'`/`'1'` 否则 `PAGE_CHANGED`）、`csrfTokenLogout`。
+   - 入口 `_cookies.invalidate()` 递增 `generation`；仅显式配置 `casLoginUrl` 时抛 `ErrorCode.unsupported`，**不在登录热路径主动探测 `/sso/zfiotlogin`**（`/sso/zfiotlogin` 探测仅归 `probe()` 以 `useCookies: false` 只读执行）；若登录页本身 302 跳转外域 CAS 则转抛 `ErrorCode.webLoginRequired`。
+   - GET 登录页提 `input[type=hidden]`（先判缺 `csrftoken` 走 `_guardResponse` 否则 `PAGE_CHANGED`，再校验 `mmsfjm` 须唯一且为 `'0'`/`'1'`）、`csrfTokenLogout`。
    - `detectCaptcha` 扫 `RANDOMCODE`/`yzm`/`authcode`/`captcha`：命中存 `FormPendingLogin`（`_pendingTtlMs = 300000` 5m，绑 `generation`），拉图经 `sniffMimeType` 验 PNG/GIF/JPEG/BMP/WEBP 魔数返 `CaptchaState`。
    - `mmsfjm == '1'` 时每次针对新 `JSESSIONID` 实时 GET `publicKeyPath`（**禁跨登录缓存 RSA 公钥**），`zfFormEncryptPassword` 执行 `RSA/ECB/PKCS1Padding` + base64。
    - 先 POST `/xtgl/login_logoutAccount.html` (`csrfTokenLogout`，忽略异常)；POST `login_slogin.html?time=<ms>` 用 `postPairs` 发双同名 `('mm', mm)`（`#mm` + `#hidMm`）。
-   - 仍为 `isLoginPage` 时 `_classifyLoginFailure` 区分 `invalidCredentials` / `captchaRequired`（`submitCaptcha` 错码自动 `refreshCaptcha()`）；成功调 `_readIdentity()` 返 `AuthenticatedState`。
+   - 仍为 `isLoginPage` 时 `_classifyLoginFailure` 区分 `invalidCredentials` / `captchaRequired`（`submitCaptcha` 错码自动 `refreshCaptcha()`）；非登录页遇 `accessForbidden` 立即抛出，其余一律以 `_readIdentity()` 作为会话生效真源（避免登录后 302 落点 404/维护页误杀已签发会话），身份未通过时再按 `postDiagnosis` 上报 `serverError` 或回退 `validationFailed`。
 3. **三态会话 (`checkSession()`)**：返 `SessionState(status, studentId, studentName)`：`authenticated`（读到身份或已登录词）/ `expired`（无 Cookie、`SESSION_EXPIRED` 或 `isLoginPage`）/ `unknown`（非 2xx 或无特征非登录页，**绝不当过期触发重登**）。
 4. **课表路由发现 (`_discoverScheduleRoute`)**：遇 `"没有访问权限"`/`"无访问权限"` (`isPermissionDenied`) 查 `/xtgl/index_initMenu.html` 扫 `clickMenu('N...', '/kbcx/...', ...)` 提取 `gnmkdm`/路径重试；`fetchTerms()` 每次刷新 `lastTermsRawBody`。
 5. **成绩查询 (`fetchGrades`)**：先 `listRowsOrEmpty(body, ['items','data','rows'])`，**`rows.isNotEmpty` 直接返回**；仅 `rows.isEmpty` 时查 `messageOf` 含 `'评价'`/`'评教'` 或正文含 `'教学质量评价'`/`'请先评教'` 抛 `ErrorCode.notEvaluated`；`listRows()`/`requireQueryPage()` 与 `changed(..., httpStatus)` 透传真实 HTTP 状态码。

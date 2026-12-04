@@ -57,6 +57,10 @@ class HttpRequestOptions {
   /// 302 的 Location，不能被自动跟随掉（对应原项目的 `followRedirects(false)`）。
   final bool followRedirects;
 
+  /// 默认 true。设为 false 时不携带当前 Cookie，也不写回响应的 Set-Cookie，
+  /// 供 CAS 入口探测与只读站点探测使用，避免污染会话或植入服务端 SavedRequest。
+  final bool useCookies;
+
   const HttpRequestOptions({
     this.form,
     this.formPairs,
@@ -65,6 +69,7 @@ class HttpRequestOptions {
     this.ajax = false,
     this.purpose = RequestPurpose.query,
     this.followRedirects = true,
+    this.useCookies = true,
   });
 }
 
@@ -392,12 +397,17 @@ class AcademicHttpClient {
       }
 
       // Set-Cookie 收集放在客户端（对应 TS 版 collect() 的职责），传输层只负责搬字节。
-      final setCookie = raw.headers['set-cookie'];
-      if (setCookie != null && setCookie.isNotEmpty) {
-        _cookies.setCookies(Uri.parse(raw.url), setCookie);
+      if (options.useCookies) {
+        final setCookie = raw.headers['set-cookie'];
+        if (setCookie != null && setCookie.isNotEmpty) {
+          _cookies.setCookies(Uri.parse(raw.url), setCookie);
+        }
       }
 
-      final issue = _issueFor(raw);
+      final issue = _issueFor(
+        raw,
+        isAuth: options.purpose == RequestPurpose.auth,
+      );
       final location = (raw.status >= 300 && raw.status <= 399)
           ? _firstHeader(raw.headers, 'location')
           : null;
@@ -619,12 +629,16 @@ class AcademicHttpClient {
   }
 
   /// 这条响应看起来哪里不对（null = 正常）。用于调试页的"请求记录"。
-  String? _issueFor(RawHttpResponse raw) {
+  String? _issueFor(RawHttpResponse raw, {bool isAuth = false}) {
     if (raw.status >= 500) return 'HTTP ${raw.status} 服务端异常';
     if (raw.status == 429) return 'HTTP 429 请求过多';
 
     final snippet = _snippetOf(raw);
-    final diag = inspectResponse(statusCode: raw.status, body: snippet);
+    final diag = inspectResponse(
+      statusCode: raw.status,
+      body: snippet,
+      isAuth: isAuth,
+    );
     if (diag.isAccessForbidden) return '访问被拦截（403）';
 
     if (raw.status >= 400) return 'HTTP ${raw.status}';
@@ -695,8 +709,10 @@ class AcademicHttpClient {
     }
     final referer = options.referer;
     if (referer != null) headers['Referer'] = referer;
-    final cookie = _cookies.cookieHeaderFor(Uri.parse(url));
-    if (cookie.isNotEmpty) headers['Cookie'] = cookie;
+    if (options.useCookies) {
+      final cookie = _cookies.cookieHeaderFor(Uri.parse(url));
+      if (cookie.isNotEmpty) headers['Cookie'] = cookie;
+    }
     return headers;
   }
 

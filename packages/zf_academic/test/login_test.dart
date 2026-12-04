@@ -102,7 +102,7 @@ void main() {
       });
     });
 
-    test('二次重登复用 CAS 探测，但每次登录都重新获取当前会话的 RSA 公钥', () async {
+    test('登录不主动探测 CAS，且每次登录都重新获取当前会话的 RSA 公钥', () async {
       await withServer((server) async {
         final client =
             vmZhengfangClient(ZfClientConfig(baseUrl: server.baseUrl));
@@ -114,7 +114,7 @@ void main() {
         final firstCasCount =
             server.paths().where((p) => p.endsWith('/sso/zfiotlogin')).length;
         expect(firstKeyCount, 1);
-        expect(firstCasCount, 1);
+        expect(firstCasCount, 0, reason: '正常表单登录不应主动探测 /sso/zfiotlogin');
 
         // 二次登录（模拟 Cookie 过期后同一实例重新登录，会建立新 JSESSIONID）
         await client.login(Credentials(server.username, server.password));
@@ -125,7 +125,7 @@ void main() {
         final secondCasCount =
             server.paths().where((p) => p.endsWith('/sso/zfiotlogin')).length;
         expect(secondKeyCount, 2, reason: '正方 RSA 公钥与会话绑定，每次登录必须重新获取');
-        expect(secondCasCount, 1, reason: 'CAS 探测结果应复用，不重复探测');
+        expect(secondCasCount, 0, reason: '二次重登同样不探测 /sso/zfiotlogin');
         client.dispose();
       });
     });
@@ -166,9 +166,8 @@ void main() {
           throwsA(isA<AcademicError>().having(
               (error) => error.code, 'code', ErrorCode.invalidCredentials)),
         );
-        // 与主分支 ZfLoginFailureTest 的期望一致：探测 + 取登录页 + 清理会话 + 提交，之后不再请求 initMenu。
+        // 取登录页 + 清理会话 + 提交，不主动探测 CAS，也不再请求 initMenu。
         expect(server.paths(), <String>[
-          '/jwglxt/sso/zfiotlogin',
           '/jwglxt/xtgl/login_slogin.html',
           '/jwglxt/xtgl/login_logoutAccount.html',
           '/jwglxt/xtgl/login_slogin.html',
@@ -177,17 +176,43 @@ void main() {
       }, const SyntheticZfOptions(encrypt: false));
     });
 
-    test('统一认证学校：login() 抛 UNSUPPORTED 而不是硬走表单', () async {
+    test(
+        '显式配置 casLoginUrl 时 login() 抛 UNSUPPORTED；登录页 302 外域 CAS 抛 WEB_LOGIN_REQUIRED',
+        () async {
       await withServer((server) async {
-        final client =
-            vmZhengfangClient(ZfClientConfig(baseUrl: server.baseUrl));
+        final client = vmZhengfangClient(ZfClientConfig(
+          baseUrl: server.baseUrl,
+          casLoginUrl: 'https://cas.example.edu.cn/cas/login',
+        ));
         await expectLater(
           client.login(Credentials(server.username, server.password)),
           throwsA(isA<AcademicError>()
               .having((error) => error.code, 'code', ErrorCode.unsupported)),
         );
+        expect(server.paths(), isEmpty, reason: '显式配置 CAS 时不发多余网络请求');
         client.dispose();
-      }, const SyntheticZfOptions(casRedirect: true));
+      });
+
+      const base = 'https://jw.example.edu.cn/jwglxt';
+      final casRedirectClient = ZhengfangClient(ZfClientConfig(
+        baseUrl: base,
+        transport: (RawHttpRequest req) async => RawHttpResponse(
+          status: 302,
+          url: req.url.toString(),
+          bytes: utf8.encode(''),
+          headers: const <String, List<String>>{
+            'location': <String>[
+              'https://cas.example.edu.cn/cas/login?service=https%3A%2F%2Fjw.example.edu.cn%2Fjwglxt',
+            ],
+          },
+        ),
+      ));
+      addTearDown(casRedirectClient.close);
+      await expectLater(
+        casRedirectClient.login(const Credentials('24070001', 'pw')),
+        throwsA(isA<AcademicError>()
+            .having((error) => error.code, 'code', ErrorCode.webLoginRequired)),
+      );
     });
 
     test('mmsfjm 取值矛盾时报 PAGE_CHANGED，不拿着不确定的值去赌', () async {
@@ -1196,6 +1221,215 @@ void main() {
           const <String>['kbList'],
           statusCode: 404,
         ),
+        throwsA(
+          isA<AcademicError>()
+              .having((e) => e.code, 'code', ErrorCode.serverError)
+              .having((e) => e.httpStatus, 'httpStatus', 404),
+        ),
+      );
+      expect(
+        () => listRows(
+          'null',
+          const <String>['kbList'],
+          statusCode: 404,
+        ),
+        throwsA(
+          isA<AcademicError>()
+              .having((e) => e.code, 'code', ErrorCode.serverError)
+              .having((e) => e.httpStatus, 'httpStatus', 404),
+        ),
+      );
+    });
+
+    test('login() 不触碰 /sso/zfiotlogin，且 probe() 为无状态请求不污染已登录 Cookie', () async {
+      const base = 'https://jw.example.edu.cn/jwglxt';
+      var casHitsDuringLogin = 0;
+      String? probeCasCookieSeen;
+      String? probeLoginCookieSeen;
+      var inProbe = false;
+
+      final client = ZhengfangClient(ZfClientConfig(
+        baseUrl: base,
+        transport: (RawHttpRequest req) async {
+          final path = req.url.path;
+          if (path.endsWith('/sso/zfiotlogin')) {
+            if (inProbe) {
+              probeCasCookieSeen = req.headers['Cookie'];
+            } else {
+              casHitsDuringLogin += 1;
+            }
+            return RawHttpResponse(
+              status: 302,
+              url: req.url.toString(),
+              bytes: utf8.encode(''),
+              headers: const <String, List<String>>{
+                'location': <String>['/jwglxt/xtgl/login_slogin.html'],
+                'set-cookie': <String>[
+                  'JSESSIONID=polluted-by-sso; Path=/jwglxt; HttpOnly',
+                ],
+              },
+            );
+          }
+          if (path.endsWith('/xtgl/login_slogin.html') && req.method == 'GET') {
+            if (inProbe) {
+              probeLoginCookieSeen = req.headers['Cookie'];
+            }
+            return RawHttpResponse(
+              status: 200,
+              url: req.url.toString(),
+              bytes: utf8.encode(
+                '<form><input type="hidden" name="csrftoken" value="tok">'
+                '<input type="hidden" name="mmsfjm" value="0"></form>',
+              ),
+              headers: <String, List<String>>{
+                'content-type': const <String>['text/html; charset=utf-8'],
+                'set-cookie': <String>[
+                  inProbe
+                      ? 'JSESSIONID=polluted-by-probe; Path=/jwglxt; HttpOnly'
+                      : 'JSESSIONID=clean-login-session; Path=/jwglxt; HttpOnly',
+                ],
+              },
+            );
+          }
+          if (path.endsWith('/xtgl/login_logoutAccount.html')) {
+            return htmlResp(200, req.url.toString(), 'null');
+          }
+          if (path.endsWith('/xtgl/login_slogin.html') &&
+              req.method == 'POST') {
+            return htmlResp(
+                200, req.url.toString(), '<html><body>ok</body></html>');
+          }
+          if (path.endsWith('/xtgl/index_cxYhxxIndex.html')) {
+            return htmlResp(
+              200,
+              req.url.toString(),
+              '<div class="infoContentTitle">房同学-24070001</div>',
+            );
+          }
+          return htmlResp(404, req.url.toString(), 'unexpected');
+        },
+      ));
+      addTearDown(client.close);
+
+      final state = await client.login(const Credentials('24070001', 'pw'));
+      expect(state, isA<AuthenticatedState>());
+      expect(casHitsDuringLogin, 0, reason: '正常登录流程不应请求 /sso/zfiotlogin');
+      expect(client.cookieHeader, contains('JSESSIONID=clean-login-session'));
+
+      // 已登录后调用 probe() 不得携带也不得覆写当前会话 Cookie
+      inProbe = true;
+      final report = await client.probe();
+      expect(report.reachable, isTrue);
+      expect(probeCasCookieSeen, isNull);
+      expect(probeLoginCookieSeen, isNull);
+      expect(client.cookieHeader, contains('JSESSIONID=clean-login-session'));
+      expect(client.cookieHeader, isNot(contains('polluted-by-probe')));
+    });
+
+    test('登录 POST 重定向落点返回 404 但会话已签发时以身份校验为准成功登录，真失败仍报 404', () async {
+      const base = 'https://jw.example.edu.cn/jwglxt';
+      const zf404Html =
+          '<!DOCTYPE html><html><head><title>系统维护页面</title></head>'
+          '<body><p>您访问的页面不存在哦</p></body></html>';
+
+      // 场景 1：登录成功（302 到 404 落点页），但 Cookie 有效且 _readIdentity 成功
+      final clientSuccess = ZhengfangClient(ZfClientConfig(
+        baseUrl: base,
+        transport: (RawHttpRequest req) async {
+          final path = req.url.path;
+          if (path.endsWith('/sso/zfiotlogin') &&
+              req.headers['Cookie'] == null) {
+            return RawHttpResponse(
+              status: 302,
+              url: req.url.toString(),
+              bytes: utf8.encode(''),
+              headers: const <String, List<String>>{
+                'location': <String>['/jwglxt/xtgl/login_slogin.html'],
+              },
+            );
+          }
+          if (path.endsWith('/xtgl/login_slogin.html') && req.method == 'GET') {
+            return RawHttpResponse(
+              status: 200,
+              url: req.url.toString(),
+              bytes: utf8.encode(
+                '<form><input type="hidden" name="csrftoken" value="tok">'
+                '<input type="hidden" name="mmsfjm" value="0"></form>',
+              ),
+              headers: const <String, List<String>>{
+                'content-type': <String>['text/html; charset=utf-8'],
+                'set-cookie': <String>['JSESSIONID=authed; Path=/jwglxt'],
+              },
+            );
+          }
+          if (path.endsWith('/xtgl/login_logoutAccount.html')) {
+            return htmlResp(200, req.url.toString(), 'null');
+          }
+          if (path.endsWith('/xtgl/login_slogin.html') &&
+              req.method == 'POST') {
+            return RawHttpResponse(
+              status: 302,
+              url: req.url.toString(),
+              bytes: utf8.encode(''),
+              headers: const <String, List<String>>{
+                'location': <String>['/jwglxt/sso/zfiotlogin'],
+              },
+            );
+          }
+          if (path.endsWith('/sso/zfiotlogin')) {
+            return htmlResp(404, req.url.toString(), zf404Html);
+          }
+          if (path.endsWith('/xtgl/index_cxYhxxIndex.html')) {
+            return htmlResp(
+              200,
+              req.url.toString(),
+              '<div class="infoContentTitle">房同学-24070001</div>',
+            );
+          }
+          return htmlResp(404, req.url.toString(), zf404Html);
+        },
+      ));
+      addTearDown(clientSuccess.close);
+
+      final auth =
+          await clientSuccess.login(const Credentials('24070001', 'pw'));
+      expect(auth, isA<AuthenticatedState>());
+      expect((auth as AuthenticatedState).studentId, '24070001');
+
+      // 场景 2：登录 POST 真实 404 且身份校验也未通过 → 准确上报 serverError(404)
+      final clientFail = ZhengfangClient(ZfClientConfig(
+        baseUrl: base,
+        transport: (RawHttpRequest req) async {
+          final path = req.url.path;
+          if (path.endsWith('/sso/zfiotlogin')) {
+            return htmlResp(404, req.url.toString(), 'no cas');
+          }
+          if (path.endsWith('/xtgl/login_slogin.html') && req.method == 'GET') {
+            return htmlResp(
+              200,
+              req.url.toString(),
+              '<form><input type="hidden" name="csrftoken" value="tok">'
+              '<input type="hidden" name="mmsfjm" value="0"></form>',
+            );
+          }
+          if (path.endsWith('/xtgl/login_logoutAccount.html')) {
+            return htmlResp(200, req.url.toString(), 'null');
+          }
+          if (path.endsWith('/xtgl/login_slogin.html') &&
+              req.method == 'POST') {
+            return htmlResp(404, req.url.toString(), zf404Html);
+          }
+          return htmlResp(
+            200,
+            req.url.toString(),
+            '<form><input name="yhm"><input type="password" name="mm"></form>',
+          );
+        },
+      ));
+      addTearDown(clientFail.close);
+
+      await expectLater(
+        clientFail.login(const Credentials('24070001', 'pw')),
         throwsA(
           isA<AcademicError>()
               .having((e) => e.code, 'code', ErrorCode.serverError)
