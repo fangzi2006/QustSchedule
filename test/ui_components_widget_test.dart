@@ -146,10 +146,9 @@ void main() {
         ),
       );
       expect(tester.getSize(find.byWidget(shortPill)).width, lessThan(220));
-      expect(
-        (shortPill.decoration as BoxDecoration).borderRadius,
-        BorderRadius.circular(999),
-      );
+      final shortDec = shortPill.decoration as BoxDecoration;
+      expect(shortDec.borderRadius, BorderRadius.circular(999));
+      expect(shortDec.boxShadow, isNull);
 
       await tester.tap(find.text('触发长报错'));
       await tester.pumpAndSettle();

@@ -174,13 +174,6 @@ class _AppSnackBarPill extends StatelessWidget {
                 color: scheme.surfaceContainerLowest,
                 borderRadius: BorderRadius.circular(radius),
                 border: Border.all(color: borderColor),
-                boxShadow: <BoxShadow>[
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.10),
-                    blurRadius: 16,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
               ),
               child: Padding(
                 padding: EdgeInsets.fromLTRB(leftPad, 10, rightPad, 10),
