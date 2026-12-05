@@ -1,12 +1,14 @@
 /// 更新日志页面：展示根目录 CHANGELOG.md 中的版本历史与改进说明。
 ///
-/// 并发与转场解耦设计：
-/// - 资产读取、UTF-8 解码、Markdown 结构解析与行内 `**加粗**`/`` `代码` `` 分词
-///   在进入页面时立即并行发起，并卸载到后台 Isolate 执行（UI 线程 0ms 解析开销）；
-/// - 260ms 路由滑入期间仅渲染超轻量骨架外壳且不中途触发 `setState`，
-///   动画落稳瞬间直接挂载已就绪数据，交由原生 `ListView.separated` 按视口懒构建。
+/// 零写死等待 + 零中途卡顿设计：
+/// - `< 64KB` 资产直接解码解析（约 1ms），超大文档卸载到后台 Isolate；
+/// - 点击入口 [ChangelogPage.open] 在推入路由前给予 24ms 极短竞速窗口，正常 1~2ms 即携数据
+///   在 Frame 0 一次性构建并缓存进路由 RepaintBoundary，260ms 滑入全程 0 setState、0 骨架、0 写死等待；
+/// - 若偶发超过 24ms 未就绪则立即推入，仅在加载期间以轻量骨架过渡，就绪后立即淡入展示，
+///   由行级扁平化 `ListView.builder` 按视口懒构建。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -25,11 +27,15 @@ class ChangelogPage extends StatefulWidget {
   const ChangelogPage({
     super.key,
     this.initialReleases,
+    this.initialErrorMessage,
     this.forceRefresh = false,
   });
 
   /// 可选的预加载更新日志列表（命中缓存或测试传入时无需再读资产）
   final List<ReleaseLog>? initialReleases;
+
+  /// 可选的初始错误信息（经 [open] 快速竞速捕获异常时直出错误与重试，避免重复失败请求）
+  final String? initialErrorMessage;
 
   /// 是否忽略内存缓存重新加载并解析
   final bool forceRefresh;
@@ -68,28 +74,62 @@ class ChangelogPage extends StatefulWidget {
     return future;
   }
 
+  static const int _isolateThresholdBytes = 64 * 1024;
+  static const Duration _openFastRaceTimeout = Duration(milliseconds: 24);
+  static bool _isOpening = false;
+
   static Future<List<ReleaseLog>> _loadAndParseReleases() async {
     final data = await rootBundle.load('CHANGELOG.md');
     final bytes = Uint8List.fromList(
       data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
     );
-    // 全量卸载至后台 Isolate 解析，保证 260ms 路由滑入期 UI 线程 0ms 解析开销。
-    final parsed = await runInBackground<List<ReleaseLog>>(
-      () => parseChangelogBytes(bytes),
-    );
+    // 小于 64KB 直接解析（约 1ms），避免 Android Isolate.run 20~40ms 派生延迟；
+    // 超大文档仍卸载后台 Isolate。
+    final parsed = bytes.length >= _isolateThresholdBytes
+        ? await runInBackground<List<ReleaseLog>>(
+            () => parseChangelogBytes(bytes),
+          )
+        : parseChangelogBytes(bytes);
     final unmodifiable = List<ReleaseLog>.unmodifiable(parsed);
     _cachedReleases = unmodifiable;
     return unmodifiable;
   }
 
-  /// 点击「更新日志」时的即时导航快捷方法：
-  /// 立即发起切页动画不阻塞点击响应，同时在页面挂载首帧并行加载与解析日志。
-  static Future<void> open(BuildContext context, {bool forceRefresh = false}) {
-    final cached = !forceRefresh ? _cachedReleases : null;
-    return Navigator.of(context).push<void>(
+  /// 点击「更新日志」的即时导航入口：
+  /// 推入路由前给予极短 24ms 竞速窗口（21KB 资产约 1~2ms 即就绪），
+  /// 命中时直接携数据在 Frame 0 一次性构建并缓存进路由 RepaintBoundary，
+  /// 260ms 滑入全程 0 setState、0 骨架、0 写死等待；若偶发超过 24ms 则立即推入并在加载期间以骨架过渡。
+  static Future<void> open(
+    BuildContext context, {
+    bool forceRefresh = false,
+  }) async {
+    if (_isOpening) return;
+    _isOpening = true;
+    List<ReleaseLog>? preloaded = !forceRefresh ? _cachedReleases : null;
+    String? initialError;
+    try {
+      if (preloaded == null) {
+        final future = loadReleases(forceRefresh: forceRefresh);
+        try {
+          preloaded = await future.timeout(_openFastRaceTimeout);
+        } on TimeoutException {
+          // 超过 24ms 仍未就绪：不阻塞点击，立即推入并复用同一在途 _inFlightLoad。
+        } catch (e) {
+          // 捕获竞速期异常并传递给页面直出错误与重试按钮，避免首帧重复失败请求。
+          initialError = '无法加载更新日志: $e';
+        }
+      }
+    } finally {
+      _isOpening = false;
+    }
+    if (!context.mounted) return;
+    await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            ChangelogPage(initialReleases: cached, forceRefresh: forceRefresh),
+        builder: (_) => ChangelogPage(
+          initialReleases: preloaded,
+          initialErrorMessage: initialError,
+          forceRefresh: forceRefresh && preloaded == null,
+        ),
       ),
     );
   }
@@ -98,8 +138,7 @@ class ChangelogPage extends StatefulWidget {
   State<ChangelogPage> createState() => _ChangelogPageState();
 }
 
-class _ChangelogPageState extends State<ChangelogPage>
-    with RouteSettledStateMixin<ChangelogPage> {
+class _ChangelogPageState extends State<ChangelogPage> {
   List<ReleaseLog>? _releases;
   List<_ChangelogRow> _rows = const <_ChangelogRow>[];
   String? _errorMessage;
@@ -115,9 +154,10 @@ class _ChangelogPageState extends State<ChangelogPage>
     if (preloaded != null) {
       _setReleases(preloaded);
       _hadInitialData = true;
+    } else if (widget.initialErrorMessage != null) {
+      _errorMessage = widget.initialErrorMessage;
+      _hadInitialData = true;
     } else {
-      // 冷打开：与 260ms 滑入动画错峰并行在后台 Isolate 解析，
-      // 动效期间绝不中途 setState 抢占主线程与光栅线程，落稳瞬间丝滑淡入。
       _loadChangelog(forceRefresh: widget.forceRefresh);
     }
   }
@@ -134,17 +174,15 @@ class _ChangelogPageState extends State<ChangelogPage>
         forceRefresh: forceRefresh,
       );
       if (!mounted || generation != _loadGeneration) return;
-      _setReleases(parsed);
-      _errorMessage = null;
-      if (isRouteSettled) {
-        setState(() {});
-      }
+      setState(() {
+        _setReleases(parsed);
+        _errorMessage = null;
+      });
     } catch (e) {
       if (!mounted || generation != _loadGeneration) return;
-      _errorMessage = '无法加载更新日志: $e';
-      if (isRouteSettled) {
-        setState(() {});
-      }
+      setState(() {
+        _errorMessage = '无法加载更新日志: $e';
+      });
     }
   }
 
@@ -162,7 +200,7 @@ class _ChangelogPageState extends State<ChangelogPage>
         child: _hadInitialData
             ? body
             : AnimatedSwitcher(
-                duration: const Duration(milliseconds: 160),
+                duration: const Duration(milliseconds: 140),
                 switchInCurve: Curves.easeOut,
                 switchOutCurve: Curves.easeIn,
                 child: body,
@@ -172,15 +210,6 @@ class _ChangelogPageState extends State<ChangelogPage>
   }
 
   Widget _buildBody(ThemeData theme) {
-    // 动效优先：冷打开滑入动画期间仅展示零排版轻量骨架，绝不中途抢帧；
-    // 落稳后通过 AnimatedSwitcher 160ms 丝滑淡入行级懒切片正文。
-    if (!_hadInitialData && !isRouteSettled) {
-      return const KeyedSubtree(
-        key: ValueKey<String>('changelog-skeleton'),
-        child: CardListTransitionPlaceholder(cardCount: 2),
-      );
-    }
-
     if (_errorMessage != null) {
       return KeyedSubtree(
         key: const ValueKey<String>('changelog-error'),

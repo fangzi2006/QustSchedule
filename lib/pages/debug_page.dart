@@ -20,7 +20,6 @@ import '../src/reminder_gateway.dart';
 import '../src/reminder_planner.dart';
 import '../src/reminder_service.dart';
 import '../src/reschedule.dart';
-import '../src/route_settled.dart';
 import '../src/term_calendar.dart'
     show conflictLayout, entriesOfWeek, formatIsoDate;
 import '../src/term_selector_helper.dart';
@@ -31,7 +30,6 @@ import '../widgets/app_bottom_sheet.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/course_detail_sheet.dart'
     show compressWeeks, showEntryDetails;
-import '../widgets/page_skeleton.dart';
 import '../widgets/tactile_button.dart';
 
 part 'debug/debug_data_tab.dart';
@@ -368,31 +366,28 @@ class _DebugPageState extends State<DebugPage> {
           ],
           bottom: const TabBar(isScrollable: true, tabs: tabs),
         ),
-        body: RouteSettledGate(
-          placeholder: const CardListTransitionPlaceholder(cardCount: 1),
-          builder: (_) => ListenableBuilder(
-            listenable: _liveSources,
-            builder: (context, _) {
-              final snap = _snapshot(context);
-              return TabBarView(
-                children: <Widget>[
-                  _OverviewTab(
-                    snapshot: snap,
-                    reminders: widget.reminders,
-                    onResample: _sampleAsyncDiagnostics,
-                  ),
-                  _NetworkAndEventsTab(model: widget.model),
-                  _DataTab(model: widget.model),
-                  _ReminderAndWidgetTab(
-                    snapshot: snap,
-                    reminders: widget.reminders,
-                    desktopWidgets: widget.desktopWidgets,
-                    onResample: _sampleAsyncDiagnostics,
-                  ),
-                ],
-              );
-            },
-          ),
+        body: ListenableBuilder(
+          listenable: _liveSources,
+          builder: (context, _) {
+            final snap = _snapshot(context);
+            return TabBarView(
+              children: <Widget>[
+                _OverviewTab(
+                  snapshot: snap,
+                  reminders: widget.reminders,
+                  onResample: _sampleAsyncDiagnostics,
+                ),
+                _NetworkAndEventsTab(model: widget.model),
+                _DataTab(model: widget.model),
+                _ReminderAndWidgetTab(
+                  snapshot: snap,
+                  reminders: widget.reminders,
+                  desktopWidgets: widget.desktopWidgets,
+                  onResample: _sampleAsyncDiagnostics,
+                ),
+              ],
+            );
+          },
         ),
       ),
     );

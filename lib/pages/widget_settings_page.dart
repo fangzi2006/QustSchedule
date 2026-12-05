@@ -13,7 +13,6 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../src/app_model.dart';
-import '../src/route_settled.dart';
 import '../src/timetable.dart';
 import '../src/widget_planner.dart';
 import '../src/widget_service.dart';
@@ -21,7 +20,6 @@ import '../src/widget_style.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/desktop_widget_preview.dart';
-import '../widgets/page_skeleton.dart';
 import '../widgets/section_title.dart';
 import '../widgets/tactile_button.dart';
 
@@ -53,21 +51,17 @@ class WidgetSettingsPage extends StatefulWidget {
 }
 
 class _WidgetSettingsPageState extends State<WidgetSettingsPage>
-    with WidgetsBindingObserver, RouteSettledStateMixin<WidgetSettingsPage> {
+    with WidgetsBindingObserver {
   late DesktopWidgetKind _selectedKind = widget.initialKind;
   PreviewWallpaper _wallpaper = PreviewWallpaper.softLight;
   bool _todayNarrow = false;
   bool _nextWide = false;
   bool _useSampleData = true;
 
-  // 缓存真实快照与黄金示例快照，彻底消除滑块拖动 60fps 重建整份 14 天日程快照；
-  // 推入动画期间立即在后台 Isolate 并行计算，滑入期保持骨架避免中途 setState 抢帧掉帧，
-  // 路由落稳瞬间一次性挂载真实预览舞台。
+  // 缓存真实快照与黄金示例快照（已优化至 <1ms），在 initState 一次性算完，
+  // 第 0 帧直接构建完整预览舞台并缓存在路由 RepaintBoundary 中，
+  // 260ms 滑入全程 0 骨架、0 写死等待、0 整页 setState。
   bool _snapshotsInitialized = false;
-  bool _backgroundSnapshotStarted = false;
-  bool _pendingRealSnapshotRefresh = false;
-  bool _pendingForceRealSnapshotRefresh = false;
-  int _snapshotGeneration = 0;
   WidgetSnapshot? _cachedRealSnapshot;
   WidgetSnapshot? _cachedSampleSnapshot;
   DateTime? _sampleClock;
@@ -80,7 +74,6 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
 
   bool _pinning = false;
   int _pinnedEpoch = 0;
-  Map<DesktopWidgetKind, int>? _pendingPinnedCounts;
   final ValueNotifier<Map<DesktopWidgetKind, int>> _pinnedCounts =
       ValueNotifier<Map<DesktopWidgetKind, int>>(
         const <DesktopWidgetKind, int>{},
@@ -96,24 +89,8 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
     unawaited(widget.widgetService.ensureLivePinnedUpdates());
     widget.widgetService.livePinnedCounts.addListener(_onLivePinnedCounts);
 
-    // 立即并行发起后台线程查询已添加的小组件数量与后台 Isolate 快照计算。
+    _ensureSnapshotsInitializedSync();
     unawaited(_refreshPinnedCounts());
-    unawaited(_startBackgroundSnapshotInit());
-  }
-
-  @override
-  void onRouteSettled() {
-    _flushPendingPinnedCounts();
-    if (!_snapshotsInitialized && !_backgroundSnapshotStarted) {
-      _ensureSnapshotsInitializedSync();
-    } else if (_snapshotsInitialized && _pendingRealSnapshotRefresh) {
-      final force = _pendingForceRealSnapshotRefresh;
-      _pendingRealSnapshotRefresh = false;
-      _pendingForceRealSnapshotRefresh = false;
-      _refreshRealSnapshotCache(force: force);
-      _applyInitialSampleToggle();
-    }
-    super.onRouteSettled();
   }
 
   @override
@@ -146,13 +123,8 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
             last.day != now.day ||
             now.difference(last) >= _resumeSnapshotCooldown;
         if (dataChanged || cooldownExpired) {
-          if (!isRouteSettled) {
-            _pendingRealSnapshotRefresh = true;
-            _pendingForceRealSnapshotRefresh = true;
-          } else {
-            _refreshRealSnapshotCache(force: true);
-            if (mounted) setState(() {});
-          }
+          _refreshRealSnapshotCache(force: true);
+          if (mounted) setState(() {});
         }
       }
       unawaited(_refreshPinnedCounts());
@@ -190,48 +162,6 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
     _applyInitialSampleToggle();
   }
 
-  Future<void> _startBackgroundSnapshotInit() async {
-    if (_snapshotsInitialized || _backgroundSnapshotStarted) return;
-    _backgroundSnapshotStarted = true;
-    final generation = ++_snapshotGeneration;
-    final clock = samplePreviewClock();
-    final sourceKey = _computeSourceDataKey();
-    final realInput = widget.widgetService.captureSnapshotInput();
-    try {
-      final result = await runInBackground(
-        () => computeWidgetSettingsSnapshots(clock, realInput),
-      );
-      if (!mounted || generation != _snapshotGeneration) return;
-      _sampleClock = clock;
-      _cachedSampleSnapshot = result.sample;
-      if (_computeSourceDataKey() == sourceKey) {
-        _lastDataKey = sourceKey;
-        _cachedRealSnapshot = result.real;
-        _lastRealSnapshotAt = DateTime.now();
-        _applyInitialSampleToggle();
-      } else if (isRouteSettled) {
-        _refreshRealSnapshotCache(force: true);
-        _applyInitialSampleToggle();
-      } else {
-        _lastDataKey = null;
-        _cachedRealSnapshot = result.real;
-        _pendingRealSnapshotRefresh = true;
-        _pendingForceRealSnapshotRefresh = true;
-      }
-      _snapshotsInitialized = true;
-      if (isRouteSettled) {
-        setState(() {});
-      }
-    } catch (_) {
-      if (!mounted || generation != _snapshotGeneration) return;
-      _backgroundSnapshotStarted = false;
-      if (isRouteSettled) {
-        _ensureSnapshotsInitializedSync();
-        setState(() {});
-      }
-    }
-  }
-
   Object _computeSourceDataKey() {
     final counts = widget.model.sectionCounts;
     return Object.hash(
@@ -259,10 +189,6 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
 
   void _onSourceDataChanged() {
     if (!_snapshotsInitialized) return;
-    if (!isRouteSettled) {
-      _pendingRealSnapshotRefresh = true;
-      return;
-    }
     final prevKey = _lastDataKey;
     final hadReal = _hasRealSnapshotContent(_cachedRealSnapshot);
     _refreshRealSnapshotCache();
@@ -276,19 +202,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
 
   void _commitOrQueuePinnedCounts(Map<DesktopWidgetKind, int> counts) {
     if (!mounted) return;
-    if (isRouteSettled) {
-      _pendingPinnedCounts = null;
-      _pinnedCounts.value = counts;
-    } else {
-      _pendingPinnedCounts = counts;
-    }
-  }
-
-  void _flushPendingPinnedCounts() {
-    final pending = _pendingPinnedCounts;
-    if (pending == null) return;
-    _pendingPinnedCounts = null;
-    _pinnedCounts.value = pending;
+    _pinnedCounts.value = counts;
   }
 
   void _onLivePinnedCounts() {
@@ -433,26 +347,12 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
 
   @override
   Widget build(BuildContext context) {
-    final bodyReady = isRouteSettled && _snapshotsInitialized;
     return Scaffold(
       appBar: TactileAppBar(
         leading: const TactileBackButton(),
         title: const Text('桌面小组件'),
       ),
-      body: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 160),
-        switchInCurve: Curves.easeOut,
-        switchOutCurve: Curves.easeIn,
-        child: bodyReady
-            ? KeyedSubtree(
-                key: const ValueKey<String>('widget-settings-content'),
-                child: _buildSettledBody(context),
-              )
-            : const KeyedSubtree(
-                key: ValueKey<String>('widget-settings-skeleton'),
-                child: PreviewSettingsTransitionPlaceholder(),
-              ),
-      ),
+      body: _buildSettledBody(context),
     );
   }
 

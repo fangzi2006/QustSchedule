@@ -327,11 +327,7 @@ class _AboutPageState extends State<AboutPage> {
                       title: const Text('开源协议'),
                       subtitle: const Text('GNU GPL v3 · 协议全文'),
                       trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const LicenseTextPage(),
-                        ),
-                      ),
+                      onTap: () => LicenseTextPage.open(context),
                     ),
                     const Divider(height: 0, indent: 56),
                     ListTile(
@@ -365,13 +361,26 @@ List<String> reflowLicenseBytes(Uint8List bytes) {
   return LicenseTextPage.reflowParagraphs(utf8.decode(bytes));
 }
 
-/// 本应用开源协议全文（GPL v3）：从 asset 里的 LICENSE 并行后台解码重排，
-/// 并在入场转场落稳后懒渲染展示，不阻塞 260ms 滑入动画。
+/// 本应用开源协议全文（GPL v3）：点击 [open] 时给予 24ms 极短竞速窗口直出 Frame 0，
+/// 仅在偶发超时时以轻量骨架过渡并复用在途加载，零写死等待。
 class LicenseTextPage extends StatefulWidget {
-  const LicenseTextPage({super.key});
+  const LicenseTextPage({
+    super.key,
+    this.initialParagraphs,
+    this.initialFailed = false,
+  });
+
+  /// 可选预加载段落列表（经 [open] 快速竞速拿到或测试注入时第 0 帧直出）。
+  final List<String>? initialParagraphs;
+
+  /// 是否在 [open] 竞速期即读取失败（直出错误与重试按钮，避免重复失败请求）。
+  final bool initialFailed;
 
   static final RegExp _blankLineSplitRegex = RegExp(r'\n[ \t]*\n');
   static final RegExp _lineBreakCollapseRegex = RegExp(r'\s*\n\s*');
+  static const int _isolateThresholdBytes = 64 * 1024;
+  static const Duration _openFastRaceTimeout = Duration(milliseconds: 24);
+  static bool _isOpening = false;
 
   static List<String>? _cachedParagraphs;
   static Future<List<String>>? _inFlightLoad;
@@ -380,6 +389,38 @@ class LicenseTextPage extends StatefulWidget {
   static void resetCache() {
     _cachedParagraphs = null;
     _inFlightLoad = null;
+  }
+
+  /// 点击「开源协议」的即时导航入口：推入前给予 24ms 极短竞速窗口，
+  /// 正常 ~2ms 即携带数据进入 Frame 0，实现 0 骨架、0 写死等待、滑入全程 0 setState。
+  static Future<void> open(BuildContext context) async {
+    if (_isOpening) return;
+    _isOpening = true;
+    List<String>? preloaded = _cachedParagraphs;
+    var initialFailed = false;
+    try {
+      if (preloaded == null) {
+        try {
+          preloaded = await loadParagraphs().timeout(_openFastRaceTimeout);
+        } on TimeoutException {
+          // 超过 24ms 仍未就绪：立即推入并复用同一在途加载。
+        } catch (_) {
+          // 捕获竞速期异常并传递给页面直出错误与重试按钮，避免重复失败请求。
+          initialFailed = true;
+        }
+      }
+    } finally {
+      _isOpening = false;
+    }
+    if (!context.mounted) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => LicenseTextPage(
+          initialParagraphs: preloaded,
+          initialFailed: initialFailed,
+        ),
+      ),
+    );
   }
 
   /// 将 LICENSE 文本规范化并按段落拆分，仅在加载时执行一次。
@@ -422,9 +463,9 @@ class LicenseTextPage extends StatefulWidget {
     final bytes = Uint8List.fromList(
       data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
     );
-    final paragraphs = await runInBackground<List<String>>(
-      () => reflowLicenseBytes(bytes),
-    );
+    final paragraphs = bytes.length >= _isolateThresholdBytes
+        ? await runInBackground<List<String>>(() => reflowLicenseBytes(bytes))
+        : reflowLicenseBytes(bytes);
     final unmodifiable = List<String>.unmodifiable(paragraphs);
     _cachedParagraphs = unmodifiable;
     return unmodifiable;
@@ -434,8 +475,7 @@ class LicenseTextPage extends StatefulWidget {
   State<LicenseTextPage> createState() => _LicenseTextPageState();
 }
 
-class _LicenseTextPageState extends State<LicenseTextPage>
-    with RouteSettledStateMixin<LicenseTextPage> {
+class _LicenseTextPageState extends State<LicenseTextPage> {
   List<String>? _paragraphs;
   bool _failed = false;
   bool _hadInitialData = false;
@@ -444,12 +484,15 @@ class _LicenseTextPageState extends State<LicenseTextPage>
   @override
   void initState() {
     super.initState();
-    final cached = LicenseTextPage._cachedParagraphs;
+    final cached =
+        widget.initialParagraphs ?? LicenseTextPage._cachedParagraphs;
     if (cached != null) {
       _paragraphs = cached;
       _hadInitialData = true;
+    } else if (widget.initialFailed) {
+      _failed = true;
+      _hadInitialData = true;
     } else {
-      // 冷打开：与 260ms 滑入动画错峰在后台 Isolate 解码重排，落稳后丝滑淡入。
       _load();
     }
   }
@@ -461,17 +504,15 @@ class _LicenseTextPageState extends State<LicenseTextPage>
         forceRefresh: forceRefresh,
       );
       if (!mounted || generation != _loadGeneration) return;
-      _paragraphs = paragraphs;
-      _failed = false;
-      if (isRouteSettled) {
-        setState(() {});
-      }
+      setState(() {
+        _paragraphs = paragraphs;
+        _failed = false;
+      });
     } catch (_) {
       if (!mounted || generation != _loadGeneration) return;
-      _failed = true;
-      if (isRouteSettled) {
-        setState(() {});
-      }
+      setState(() {
+        _failed = true;
+      });
     }
   }
 
@@ -488,7 +529,7 @@ class _LicenseTextPageState extends State<LicenseTextPage>
         child: _hadInitialData
             ? body
             : AnimatedSwitcher(
-                duration: const Duration(milliseconds: 160),
+                duration: const Duration(milliseconds: 140),
                 switchInCurve: Curves.easeOut,
                 switchOutCurve: Curves.easeIn,
                 child: body,
@@ -498,12 +539,6 @@ class _LicenseTextPageState extends State<LicenseTextPage>
   }
 
   Widget _buildBody(ThemeData theme) {
-    if (!_hadInitialData && !isRouteSettled) {
-      return const KeyedSubtree(
-        key: ValueKey<String>('license-skeleton'),
-        child: DocumentTransitionPlaceholder(),
-      );
-    }
     if (_failed) {
       return KeyedSubtree(
         key: const ValueKey<String>('license-error'),

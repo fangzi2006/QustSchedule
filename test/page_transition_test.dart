@@ -689,11 +689,7 @@ void main() {
                     child: const Text('open-changelog-err'),
                   ),
                   ElevatedButton(
-                    onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const LicenseTextPage(),
-                      ),
-                    ),
+                    onPressed: () => LicenseTextPage.open(context),
                     child: const Text('open-license-err'),
                   ),
                 ],
@@ -703,17 +699,14 @@ void main() {
         ),
       );
 
-      // 1. ChangelogPage 冷打开加载失败 -> 滑入期保持骨架不中途抢帧，落稳后淡入错误并支持点击重试恢复
+      // 1. ChangelogPage 加载失败立即展示错误并支持点击重试恢复（无写死 260ms 等待）
       await tester.tap(find.text('open-changelog-err'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expect(find.byType(CardListTransitionPlaceholder), findsOneWidget);
-      expect(find.text('重试'), findsNothing);
-
-      await tester.pumpAndSettle();
       expect(find.text('重试'), findsOneWidget);
       expect(find.textContaining('无法加载更新日志'), findsOneWidget);
 
+      await tester.pumpAndSettle();
       await tester.tap(find.text('重试'));
       await tester.pumpAndSettle();
       expect(find.text('重试'), findsNothing);
@@ -723,16 +716,14 @@ void main() {
       await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
 
-      // 2. LicenseTextPage 冷打开加载失败 -> 滑入期保持骨架不中途抢帧，落稳后淡入错误与重试按钮
+      // 2. LicenseTextPage 加载失败立即展示错误与重试按钮（无写死 260ms 等待）
       await tester.tap(find.text('open-license-err'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expect(find.byType(DocumentTransitionPlaceholder), findsOneWidget);
-      expect(find.text('重试'), findsNothing);
-
-      await tester.pumpAndSettle();
       expect(find.text('协议文件读取失败'), findsOneWidget);
       expect(find.text('重试'), findsOneWidget);
+
+      await tester.pumpAndSettle();
 
       await tester.tap(find.text('重试'));
       await tester.pumpAndSettle();
@@ -1480,17 +1471,14 @@ void main() {
         Navigator.of(tester.element(find.byType(ChangelogPage))).pop();
         await tester.pumpAndSettle();
 
-        // 2. WidgetSettingsPage：滑入期间并行查询已添加数量且不中途抢帧重绘，落稳瞬间直出
+        // 2. WidgetSettingsPage：首帧直出预览舞台与异步计数，零写死 260ms 等待
         expect(widgetGateway.pinnedQueryCount, 0);
         await tester.tap(find.text('open-widget-settings'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
         expect(widgetGateway.pinnedQueryCount, 1);
-        expect(
-          find.byType(PreviewSettingsTransitionPlaceholder),
-          findsOneWidget,
-        );
-        expect(find.byType(DesktopWidgetPreview), findsNothing);
+        expect(find.byType(PreviewSettingsTransitionPlaceholder), findsNothing);
+        expect(find.byType(DesktopWidgetPreview), findsOneWidget);
 
         await tester.pumpAndSettle();
         expect(widgetGateway.pinnedQueryCount, 1);
@@ -1500,12 +1488,12 @@ void main() {
         Navigator.of(tester.element(find.byType(WidgetSettingsPage))).pop();
         await tester.pumpAndSettle();
 
-        // 3. DebugPage：滑入期间保持骨架保护转场帧率，落稳后 160ms 淡入 TabBarView/SelectionArea
+        // 3. DebugPage：内存快照已就绪，首帧直出 TabBarView/SelectionArea，零写死 260ms 等待
         await tester.tap(find.text('open-debug'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
-        expect(find.byType(CardListTransitionPlaceholder), findsOneWidget);
-        expect(find.byType(TabBarView), findsNothing);
+        expect(find.byType(CardListTransitionPlaceholder), findsNothing);
+        expect(find.byType(TabBarView), findsOneWidget);
 
         await tester.pumpAndSettle();
         expect(find.byType(TabBarView), findsOneWidget);
@@ -1584,7 +1572,7 @@ void main() {
     );
 
     testWidgets(
-      'WidgetSettingsPage 推入路由走后台并行快照准备（0 次同步 buildSnapshot），DebugPage 滑入末期切换 Tab 落稳一致',
+      'WidgetSettingsPage 首帧直出同步快照预览（零写死等待），DebugPage 滑入期间切换 Tab 落稳一致',
       (tester) async {
         final model = _buildTransitionTestModel();
         await model.boot();
@@ -1638,21 +1626,21 @@ void main() {
           ),
         );
 
-        // 1. 推入 WidgetSettingsPage：滑入期间并行走 captureSnapshotInput，落稳时不阻塞 UI 线程同步构建
+        // 1. 推入 WidgetSettingsPage：initState 同步生成首个快照（<1ms），Frame 0 直接展示预览舞台
         await tester.tap(find.text('push-widget-bg'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 80));
-        expect(widgetService.captureInputCalls, 1);
-        expect(widgetService.syncBuildCalls, 0);
+        expect(widgetService.syncBuildCalls, 1);
+        expect(find.byType(DesktopWidgetPreview), findsOneWidget);
 
         await tester.pumpAndSettle();
-        expect(widgetService.syncBuildCalls, 0);
+        expect(widgetService.syncBuildCalls, 1);
         expect(find.byType(DesktopWidgetPreview), findsOneWidget);
 
         Navigator.of(tester.element(find.byType(WidgetSettingsPage))).pop();
         await tester.pumpAndSettle();
 
-        // 2. DebugPage 在 240ms（TabBarView 挂载前 20ms）点击「课表与学业」Tab，落稳后准确落在目标页签
+        // 2. DebugPage 滑入期间已直接挂载 TabBarView，点击「课表与学业」Tab 落稳后准确落在目标页签
         await tester.tap(find.text('push-debug-tab'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 240));
