@@ -11,12 +11,15 @@ library;
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../src/app_version.dart';
 import '../src/formatted_text.dart';
 import '../src/route_settled.dart';
+import '../theme/app_theme.dart';
 import '../widgets/changelog_category_badge.dart';
 import '../widgets/formatted_text_span.dart';
 import '../widgets/page_skeleton.dart';
@@ -75,7 +78,7 @@ class ChangelogPage extends StatefulWidget {
   }
 
   static const int _isolateThresholdBytes = 64 * 1024;
-  static const Duration _openFastRaceTimeout = Duration(milliseconds: 24);
+  static const Duration _openFastRaceTimeout = Duration(milliseconds: 8);
   static bool _isOpening = false;
 
   static Future<List<ReleaseLog>> _loadAndParseReleases() async {
@@ -113,7 +116,9 @@ class ChangelogPage extends StatefulWidget {
         try {
           preloaded = await future.timeout(_openFastRaceTimeout);
         } on TimeoutException {
-          // 超过 24ms 仍未就绪：不阻塞点击，立即推入并复用同一在途 _inFlightLoad。
+          // 超过 8ms 仍未就绪：不阻塞点击，立即推入并复用同一在途 _inFlightLoad；
+          // 挂载空错误吸收器，防止页面 initState 接手前在途 Future 抛错成为未捕获异常。
+          unawaited(future.then<void>((_) {}, onError: (_) {}));
         } catch (e) {
           // 捕获竞速期异常并传递给页面直出错误与重试按钮，避免首帧重复失败请求。
           initialError = '无法加载更新日志: $e';
@@ -282,27 +287,35 @@ class _ChangelogPageState extends State<ChangelogPage> {
     final itemBaseStyle = theme.textTheme.bodyMedium?.copyWith(height: 1.45);
     final bulletDotColor = theme.colorScheme.primary.withValues(alpha: 0.7);
 
-    // 行级懒构建：将每个版本卡拆分为标题/亮点/分类/单条条目等轻量切片，
-    // 首帧仅构建与排版视口内可见的 6~8 行，彻底消除单个超长版本卡一次性建树卡顿。
-    return KeyedSubtree(
-      key: const ValueKey<String>('changelog-content'),
-      child: SelectionArea(
-        child: ListView.builder(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          itemCount: _rows.length,
-          itemBuilder: (context, index) => _buildRow(
-            context,
-            theme,
-            _rows[index],
-            cardColor: cardColor,
-            currentSide: currentSide,
-            normalSide: normalSide,
-            descBaseStyle: descBaseStyle,
-            itemBaseStyle: itemBaseStyle,
-            bulletDotColor: bulletDotColor,
-          ),
+    // 行级视口懒构建：
+    // 1. 入场滑行期 cacheExtent=0.0 仅构建与光栅化可视区内的 6~8 行，落稳后恢复 250dp；
+    // 2. 移动端不挂载 SelectionArea（避免 SelectableRegion 逐段注册开销），桌面端保留框选复制；
+    // 3. 切片背景与边框仅用硬件快速路径 RRect/Rect/Line 绘制（零 Path 细分）。
+    final isDesktop =
+        defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.linux ||
+        defaultTargetPlatform == TargetPlatform.macOS;
+    final Widget list = TransitionCacheExtentBuilder(
+      builder: (context, scrollCacheExtent) => ListView.builder(
+        scrollCacheExtent: scrollCacheExtent,
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        itemCount: _rows.length,
+        itemBuilder: (context, index) => _buildRow(
+          context,
+          theme,
+          _rows[index],
+          cardColor: cardColor,
+          currentSide: currentSide,
+          normalSide: normalSide,
+          descBaseStyle: descBaseStyle,
+          itemBaseStyle: itemBaseStyle,
+          bulletDotColor: bulletDotColor,
         ),
       ),
+    );
+    return KeyedSubtree(
+      key: const ValueKey<String>('changelog-content'),
+      child: isDesktop ? SelectionArea(child: list) : list,
     );
   }
 
@@ -387,16 +400,10 @@ class _ChangelogPageState extends State<ChangelogPage> {
           ),
         ),
         child: Text.rich(
-          row.segments != null
-              ? buildTextSpanFromSegments(
-                  row.segments!,
-                  baseStyle: descBaseStyle,
-                )
-              : buildFormattedTextSpan(
-                  context,
-                  row.description,
-                  baseStyle: descBaseStyle,
-                ),
+          buildTextSpanFromSegments(
+            row.resolvedSegments(),
+            baseStyle: descBaseStyle,
+          ),
         ),
       ),
       _ChangelogSectionRow() => Align(
@@ -418,16 +425,10 @@ class _ChangelogPageState extends State<ChangelogPage> {
           ),
           Expanded(
             child: Text.rich(
-              row.segments != null
-                  ? buildTextSpanFromSegments(
-                      row.segments!,
-                      baseStyle: itemBaseStyle,
-                    )
-                  : buildFormattedTextSpan(
-                      context,
-                      row.text,
-                      baseStyle: itemBaseStyle,
-                    ),
+              buildTextSpanFromSegments(
+                row.resolvedSegments(),
+                baseStyle: itemBaseStyle,
+              ),
             ),
           ),
         ],
@@ -435,15 +436,13 @@ class _ChangelogPageState extends State<ChangelogPage> {
       _ChangelogGapRow() => const SizedBox.shrink(),
     };
 
-    return DecoratedBox(
-      decoration: ShapeDecoration(
+    return CustomPaint(
+      painter: ChangelogSlicePainter(
         color: cardColor,
-        shape: _ChangelogSliceShape(
-          isFirst: row.isFirst,
-          isLast: row.isLast,
-          radius: 20,
-          side: side,
-        ),
+        side: side,
+        isFirst: row.isFirst,
+        isLast: row.isLast,
+        radius: AppRadius.card,
       ),
       child: Padding(padding: padding, child: content),
     );
@@ -481,7 +480,7 @@ final class _ChangelogHeaderRow extends _ChangelogRow {
 }
 
 final class _ChangelogDescriptionRow extends _ChangelogRow {
-  const _ChangelogDescriptionRow({
+  _ChangelogDescriptionRow({
     required super.version,
     required this.description,
     required this.segments,
@@ -489,7 +488,10 @@ final class _ChangelogDescriptionRow extends _ChangelogRow {
   }) : super(isFirst: false, topSpacing: 10);
 
   final String description;
-  final List<FormattedSegment>? segments;
+  List<FormattedSegment>? segments;
+
+  List<FormattedSegment> resolvedSegments() =>
+      segments ??= parseFormattedSegments(description);
 }
 
 final class _ChangelogSectionRow extends _ChangelogRow {
@@ -503,7 +505,7 @@ final class _ChangelogSectionRow extends _ChangelogRow {
 }
 
 final class _ChangelogBulletRow extends _ChangelogRow {
-  const _ChangelogBulletRow({
+  _ChangelogBulletRow({
     required super.version,
     required this.text,
     required this.segments,
@@ -513,7 +515,10 @@ final class _ChangelogBulletRow extends _ChangelogRow {
   }) : super(isFirst: false);
 
   final String text;
-  final List<FormattedSegment>? segments;
+  List<FormattedSegment>? segments;
+
+  List<FormattedSegment> resolvedSegments() =>
+      segments ??= parseFormattedSegments(text);
 }
 
 List<_ChangelogRow> _flattenReleases(List<ReleaseLog> releases) {
@@ -609,109 +614,110 @@ List<_ChangelogRow> _flattenReleases(List<ReleaseLog> releases) {
   return rows;
 }
 
-class _ChangelogSliceShape extends OutlinedBorder {
-  const _ChangelogSliceShape({
+/// 硬件快速路径卡片切片绘制器：仅使用 `drawRect` / `drawRRect` / `drawLine`，
+/// 零 `Path` 分配与 CPU 路径细分，避免 Impeller 首帧多切片光栅化抖动。
+@visibleForTesting
+class ChangelogSlicePainter extends CustomPainter {
+  const ChangelogSlicePainter({
+    required this.color,
+    required this.side,
     required this.isFirst,
     required this.isLast,
     required this.radius,
-    super.side,
   });
 
+  final Color color;
+  final BorderSide side;
   final bool isFirst;
   final bool isLast;
   final double radius;
 
   @override
-  OutlinedBorder copyWith({BorderSide? side}) => _ChangelogSliceShape(
-    isFirst: isFirst,
-    isLast: isLast,
-    radius: radius,
-    side: side ?? this.side,
-  );
-
-  @override
-  Path getOuterPath(Rect rect, {TextDirection? textDirection}) {
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final fillPaint = Paint()..color = color;
     final r = Radius.circular(radius);
+
     if (isFirst && isLast) {
-      return Path()..addRRect(RRect.fromRectAndRadius(rect, r));
-    }
-    if (isFirst) {
-      return Path()
-        ..addRRect(RRect.fromRectAndCorners(rect, topLeft: r, topRight: r));
-    }
-    if (isLast) {
-      return Path()..addRRect(
-        RRect.fromRectAndCorners(rect, bottomLeft: r, bottomRight: r),
+      canvas.drawRRect(RRect.fromRectAndRadius(rect, r), fillPaint);
+    } else if (isFirst) {
+      canvas.drawRRect(
+        RRect.fromRectAndCorners(rect, topLeft: r, topRight: r),
+        fillPaint,
       );
+    } else if (isLast) {
+      canvas.drawRRect(
+        RRect.fromRectAndCorners(rect, bottomLeft: r, bottomRight: r),
+        fillPaint,
+      );
+    } else {
+      canvas.drawRect(rect, fillPaint);
     }
-    return Path()..addRect(rect);
-  }
 
-  @override
-  Path getInnerPath(Rect rect, {TextDirection? textDirection}) =>
-      getOuterPath(rect, textDirection: textDirection);
-
-  @override
-  void paint(Canvas canvas, Rect rect, {TextDirection? textDirection}) {
     if (side.style == BorderStyle.none || side.width <= 0) return;
-    final paint = side.toPaint();
+    final strokePaint = side.toPaint();
     final half = side.width / 2;
-    final left = rect.left + half;
-    final top = rect.top + half;
-    final right = rect.right - half;
-    final bottom = rect.bottom - half;
-    final rVal = (radius - half) > 0 ? radius - half : 0.0;
-    final r = Radius.circular(rVal);
+    final left = half;
+    final right = size.width - half;
 
+    if (!isFirst && !isLast) {
+      canvas.drawLine(Offset(left, 0), Offset(left, size.height), strokePaint);
+      canvas.drawLine(
+        Offset(right, 0),
+        Offset(right, size.height),
+        strokePaint,
+      );
+      return;
+    }
+
+    final rVal = (radius - half) > 0 ? radius - half : 0.0;
+    final innerR = Radius.circular(rVal);
     if (isFirst && isLast) {
+      canvas.drawRRect(
+        RRect.fromLTRBR(left, half, right, size.height - half, innerR),
+        strokePaint,
+      );
+      return;
+    }
+
+    // 首行/末行用裁切 + 完整圆角矩形描边，直接命中 GPU RRect 快速路径。
+    canvas.save();
+    canvas.clipRect(rect);
+    if (isFirst) {
       canvas.drawRRect(
         RRect.fromLTRBAndCorners(
           left,
-          top,
+          half,
           right,
-          bottom,
-          topLeft: r,
-          topRight: r,
-          bottomLeft: r,
-          bottomRight: r,
+          size.height + radius,
+          topLeft: innerR,
+          topRight: innerR,
         ),
-        paint,
+        strokePaint,
       );
-      return;
+    } else {
+      canvas.drawRRect(
+        RRect.fromLTRBAndCorners(
+          left,
+          -radius,
+          right,
+          size.height - half,
+          bottomLeft: innerR,
+          bottomRight: innerR,
+        ),
+        strokePaint,
+      );
     }
-    if (isFirst) {
-      final path = Path()
-        ..moveTo(left, rect.bottom)
-        ..lineTo(left, top + rVal)
-        ..arcToPoint(Offset(left + rVal, top), radius: r, clockwise: true)
-        ..lineTo(right - rVal, top)
-        ..arcToPoint(Offset(right, top + rVal), radius: r, clockwise: true)
-        ..lineTo(right, rect.bottom);
-      canvas.drawPath(path, paint);
-      return;
-    }
-    if (isLast) {
-      final path = Path()
-        ..moveTo(left, rect.top)
-        ..lineTo(left, bottom - rVal)
-        ..arcToPoint(Offset(left + rVal, bottom), radius: r, clockwise: false)
-        ..lineTo(right - rVal, bottom)
-        ..arcToPoint(Offset(right, bottom - rVal), radius: r, clockwise: false)
-        ..lineTo(right, rect.top);
-      canvas.drawPath(path, paint);
-      return;
-    }
-    canvas.drawLine(Offset(left, rect.top), Offset(left, rect.bottom), paint);
-    canvas.drawLine(Offset(right, rect.top), Offset(right, rect.bottom), paint);
+    canvas.restore();
   }
 
   @override
-  ShapeBorder scale(double t) => _ChangelogSliceShape(
-    isFirst: isFirst,
-    isLast: isLast,
-    radius: radius * t,
-    side: side.scale(t),
-  );
+  bool shouldRepaint(ChangelogSlicePainter oldDelegate) =>
+      oldDelegate.color != color ||
+      oldDelegate.side != side ||
+      oldDelegate.isFirst != isFirst ||
+      oldDelegate.isLast != isLast ||
+      oldDelegate.radius != radius;
 }
 
 class ReleaseLog {
@@ -766,7 +772,10 @@ List<List<String>> _splitReleaseLineGroups(String markdown) {
   return groups;
 }
 
-ReleaseLog _parseReleaseGroup(List<String> lines) {
+ReleaseLog _parseReleaseGroup(
+  List<String> lines, {
+  required bool parseInlineSegments,
+}) {
   final headerMatch = _changelogVersionRegex.firstMatch(lines.first);
   final version = headerMatch?.group(1)?.trim() ?? '';
   final date = headerMatch?.group(2)?.trim() ?? '';
@@ -778,11 +787,12 @@ ReleaseLog _parseReleaseGroup(List<String> lines) {
   void commitCurrentSection() {
     if (currentSectionItems.isNotEmpty || currentSectionTitle != null) {
       final items = List<String>.unmodifiable(currentSectionItems);
-      final itemSegments = List<List<FormattedSegment>>.unmodifiable(
-        <List<FormattedSegment>>[
-          for (final item in items) parseFormattedSegments(item),
-        ],
-      );
+      // 仅对首个版本预解析行内分词，其余历史版本延迟到具体行进入视口时按需解析。
+      final itemSegments = parseInlineSegments
+          ? List<List<FormattedSegment>>.unmodifiable(<List<FormattedSegment>>[
+              for (final item in items) parseFormattedSegments(item),
+            ])
+          : null;
       currentSections.add(
         LogSection(
           title: currentSectionTitle ?? '',
@@ -829,9 +839,11 @@ ReleaseLog _parseReleaseGroup(List<String> lines) {
     version: version,
     date: date,
     description: description,
-    descriptionSegments: description.isEmpty
-        ? const <FormattedSegment>[]
-        : parseFormattedSegments(description),
+    descriptionSegments: !parseInlineSegments
+        ? null
+        : (description.isEmpty
+              ? const <FormattedSegment>[]
+              : parseFormattedSegments(description)),
     sections: List<LogSection>.unmodifiable(currentSections),
   );
 }
@@ -841,10 +853,11 @@ List<ReleaseLog> parseChangelogBytes(Uint8List bytes) {
   return parseChangelog(utf8.decode(bytes));
 }
 
-/// 解析 CHANGELOG.md 为结构化数据（并预拆行内加粗/代码分词）。
+/// 解析 CHANGELOG.md 为结构化数据（首个版本预拆行内分词，历史版本按需延迟分词）。
 List<ReleaseLog> parseChangelog(String markdown) {
+  final groups = _splitReleaseLineGroups(markdown);
   return <ReleaseLog>[
-    for (final group in _splitReleaseLineGroups(markdown))
-      _parseReleaseGroup(group),
+    for (var i = 0; i < groups.length; i++)
+      _parseReleaseGroup(groups[i], parseInlineSegments: i == 0),
   ];
 }

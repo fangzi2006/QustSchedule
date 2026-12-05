@@ -252,21 +252,22 @@ void main() {
         ),
       );
 
-      final sliceBox = tester.widget<DecoratedBox>(
+      final slicePaint = tester.widget<CustomPaint>(
         find
             .ancestor(
               of: find.text('v$currentVer'),
-              matching: find.byType(DecoratedBox),
+              matching: find.byWidgetPredicate(
+                (w) => w is CustomPaint && w.painter is ChangelogSlicePainter,
+              ),
             )
             .first,
       );
-      final decoration = sliceBox.decoration as ShapeDecoration;
-      expect(decoration.color, theme.colorScheme.surfaceContainerLowest);
-      final shape = decoration.shape as OutlinedBorder;
+      final painter = slicePaint.painter! as ChangelogSlicePainter;
+      expect(painter.color, theme.colorScheme.surfaceContainerLowest);
       final expectsCurrent = appVersion != '-';
-      expect(shape.side.width, expectsCurrent ? 1.5 : 1.0);
+      expect(painter.side.width, expectsCurrent ? 1.5 : 1.0);
       if (expectsCurrent) {
-        expect(shape.side.color, theme.colorScheme.primary);
+        expect(painter.side.color, theme.colorScheme.primary);
         expect(find.text('当前版本'), findsOneWidget);
       }
       expect(find.text('v$currentVer'), findsOneWidget);

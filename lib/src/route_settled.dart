@@ -13,6 +13,7 @@ library;
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
@@ -349,6 +350,35 @@ class _RouteSettledGateState extends State<RouteSettledGate>
               key: const ValueKey<String>('route-settled-placeholder'),
               child: widget.placeholder,
             ),
+    );
+  }
+}
+
+/// 路由入场期仅按可视视口渲染（`ScrollCacheExtent.pixels(0.0)`），动画落稳后恢复默认预缓存区（`null` / 250dp）。
+///
+/// 不隐藏任何首屏内容、不展示骨架屏，仅消除首帧在屏幕外预建与光栅化不可见条目的开销。
+class TransitionCacheExtentBuilder extends StatefulWidget {
+  const TransitionCacheExtentBuilder({super.key, required this.builder});
+
+  final Widget Function(
+    BuildContext context,
+    ScrollCacheExtent? scrollCacheExtent,
+  )
+  builder;
+
+  @override
+  State<TransitionCacheExtentBuilder> createState() =>
+      _TransitionCacheExtentBuilderState();
+}
+
+class _TransitionCacheExtentBuilderState
+    extends State<TransitionCacheExtentBuilder>
+    with RouteSettledStateMixin<TransitionCacheExtentBuilder> {
+  @override
+  Widget build(BuildContext context) {
+    return widget.builder(
+      context,
+      isRouteSettled ? null : const ScrollCacheExtent.pixels(0.0),
     );
   }
 }

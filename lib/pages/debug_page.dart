@@ -20,6 +20,7 @@ import '../src/reminder_gateway.dart';
 import '../src/reminder_planner.dart';
 import '../src/reminder_service.dart';
 import '../src/reschedule.dart';
+import '../src/route_settled.dart';
 import '../src/term_calendar.dart'
     show conflictLayout, entriesOfWeek, formatIsoDate;
 import '../src/term_selector_helper.dart';
@@ -61,6 +62,8 @@ class _DebugPageState extends State<DebugPage> {
   Map<String, Object?>? _storageReport;
   ReminderRuntimeStatus? _reminderStatus;
   bool _sampling = false;
+  RouteSettledHandle? _settledHandle;
+  bool _sampleScheduled = false;
 
   @override
   void initState() {
@@ -72,11 +75,26 @@ class _DebugPageState extends State<DebugPage> {
       widget.model.diagnostics,
       _refreshTick,
     ]);
-    unawaited(_sampleAsyncDiagnostics());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_sampleScheduled) {
+      _sampleScheduled = true;
+      // 磁盘与原生权限探测延后至路由落稳后执行，避免滑入中途触发整页 _refreshTick 重建。
+      _settledHandle = scheduleAfterRouteSettled(
+        context: context,
+        isMounted: () => mounted,
+        task: _sampleAsyncDiagnostics,
+      );
+    }
   }
 
   @override
   void dispose() {
+    _settledHandle?.cancel();
+    _settledHandle = null;
     _refreshTick.dispose();
     super.dispose();
   }

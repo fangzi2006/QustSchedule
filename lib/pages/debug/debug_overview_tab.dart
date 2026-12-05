@@ -210,259 +210,263 @@ class _OverviewTabState extends State<_OverviewTab> {
               : '全部正常 ${snap.okCount}/${snap.healthChecks.length}');
 
     return SelectionArea(
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: <Widget>[
-          _SectionCard(
-            title: '自动健康体检',
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: badgeColor.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
-                  ),
-                  child: Text(
-                    badgeText,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: badgeColor,
+      child: TransitionCacheExtentBuilder(
+        builder: (context, scrollCacheExtent) => ListView(
+          scrollCacheExtent: scrollCacheExtent,
+          padding: const EdgeInsets.all(16),
+          children: <Widget>[
+            _SectionCard(
+              title: '自动健康体检',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: badgeColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                    ),
+                    child: Text(
+                      badgeText,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: badgeColor,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                TactileIconButton(
-                  icon: const Icon(Icons.refresh_rounded),
-                  size: 30,
-                  iconSize: 18,
-                  surfaceStyle: TactileSurfaceStyle.tinted,
-                  tooltip: '重新体检',
-                  onPressed: () => unawaited(widget.onResample()),
-                ),
-              ],
-            ),
-            child: Column(
-              children: <Widget>[
-                for (final item in snap.healthChecks)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Padding(
-                          padding: const EdgeInsets.only(top: 1),
-                          child: Icon(
-                            switch (item.status) {
-                              HealthStatus.ok => Icons.check_circle_rounded,
-                              HealthStatus.warn => Icons.warning_amber_rounded,
-                              HealthStatus.fail => Icons.error_rounded,
-                            },
-                            size: 17,
-                            color: switch (item.status) {
-                              HealthStatus.ok => colors.success,
-                              HealthStatus.warn => colors.warning,
-                              HealthStatus.fail => scheme.error,
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                '${item.title} · ${item.summary}',
-                                style: const TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                              if (item.detail.isNotEmpty)
-                                Text(
-                                  item.detail,
-                                  style: Theme.of(context).textTheme.bodySmall
-                                      ?.copyWith(
-                                        fontSize: 11,
-                                        color: Theme.of(context).hintColor,
-                                      ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        if (_inlineFixFor(item) case final fixBtn?)
-                          SelectionContainer.disabled(child: fixBtn),
-                      ],
-                    ),
+                  const SizedBox(width: 6),
+                  TactileIconButton(
+                    icon: const Icon(Icons.refresh_rounded),
+                    size: 30,
+                    iconSize: 18,
+                    surfaceStyle: TactileSurfaceStyle.tinted,
+                    tooltip: '重新体检',
+                    onPressed: () => unawaited(widget.onResample()),
                   ),
-              ],
-            ),
-          ),
-          _SectionCard(
-            title: '环境与状态',
-            trailing: TactileIconButton(
-              icon: const Icon(Icons.copy_all),
-              size: 32,
-              iconSize: 18,
-              surfaceStyle: TactileSurfaceStyle.tinted,
-              tooltip: '复制全部',
-              onPressed: () => _copyText(
-                context,
-                envRows.map((row) => '${row.$1}: ${row.$2}').join('\n'),
-                '概览已复制',
+                ],
               ),
-            ),
-            child: _KeyValueRows(rows: envRows),
-          ),
-          _SectionCard(
-            title: '线路协议探测（不提交账密）',
-            trailing: TactileActionButton(
-              variant: TactileActionVariant.tonal,
-              onPressed: _probing ? null : _runProbe,
-              icon: _probing
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.radar_rounded, size: 16),
-              label: Text(_probing ? '探测中...' : '立即探测'),
-            ),
-            child: _probeError != null
-                ? Text(
-                    '探测失败: $_probeError',
-                    style: TextStyle(fontSize: 12, color: scheme.error),
-                  )
-                : _probeReport == null
-                ? Text(
-                    '检测目标地址可达性、是否新正方、是否走 CAS 统一认证、是否需要验证码与 RSA 加密。',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  )
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      _KeyValueRows(
-                        rows: <(String, String)>[
-                          (
-                            '可达',
-                            '${_probeReport!.reachable} (HTTP ${_probeReport!.httpStatus ?? '-'})',
+              child: Column(
+                children: <Widget>[
+                  for (final item in snap.healthChecks)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Padding(
+                            padding: const EdgeInsets.only(top: 1),
+                            child: Icon(
+                              switch (item.status) {
+                                HealthStatus.ok => Icons.check_circle_rounded,
+                                HealthStatus.warn =>
+                                  Icons.warning_amber_rounded,
+                                HealthStatus.fail => Icons.error_rounded,
+                              },
+                              size: 17,
+                              color: switch (item.status) {
+                                HealthStatus.ok => colors.success,
+                                HealthStatus.warn => colors.warning,
+                                HealthStatus.fail => scheme.error,
+                              },
+                            ),
                           ),
-                          ('像新正方', '${_probeReport!.looksLikeZhengfang}'),
-                          (
-                            '统一认证',
-                            _probeReport!.requiresCas
-                                ? '是 (${_probeReport!.casLoginUrl ?? ''})'
-                                : '否',
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  '${item.title} · ${item.summary}',
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                                if (item.detail.isNotEmpty)
+                                  Text(
+                                    item.detail,
+                                    style: Theme.of(context).textTheme.bodySmall
+                                        ?.copyWith(
+                                          fontSize: 11,
+                                          color: Theme.of(context).hintColor,
+                                        ),
+                                  ),
+                              ],
+                            ),
                           ),
-                          ('需要验证码', '${_probeReport!.captchaRequired}'),
-                          ('RSA 加密', '${_probeReport!.passwordEncryption}'),
+                          if (_inlineFixFor(item) case final fixBtn?)
+                            SelectionContainer.disabled(child: fixBtn),
                         ],
                       ),
-                      if (_probeReport!.notes.isNotEmpty)
-                        Text(
-                          _probeReport!.notes.join('\n'),
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontFamily: 'monospace',
-                          ),
-                        ),
-                    ],
-                  ),
-          ),
-          _SectionCard(
-            title: '快捷调试工具箱',
-            child: SelectionContainer.disabled(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: <Widget>[
-                      TactileActionButton(
-                        variant: TactileActionVariant.tonal,
-                        icon: const Icon(Icons.sync_rounded, size: 16),
-                        label: const Text('静默双线同步'),
-                        onPressed: () => _runDebugAction(
-                          context,
-                          model: model,
-                          category: DiagnosticCategory.schedule,
-                          event: 'debug_sync_silently',
-                          action: model.syncSilently,
-                          successMessage: '已触发静默双线同步',
-                          onResample: widget.onResample,
-                        ),
-                      ),
-                      TactileActionButton(
-                        variant: TactileActionVariant.tonal,
-                        icon: const Icon(
-                          Icons.verified_user_outlined,
-                          size: 16,
-                        ),
-                        label: Text(_checkingSession ? '校验中...' : '校验会话身份'),
-                        onPressed: _checkingSession ? null : _runCheckSession,
-                      ),
-                      if (session.breakerOpen)
-                        TactileActionButton(
-                          variant: TactileActionVariant.tonal,
-                          icon: const Icon(Icons.lock_open_rounded, size: 16),
-                          label: const Text('解除熔断'),
-                          onPressed: _resetBreaker,
-                        ),
-                      TactileActionButton(
-                        variant: TactileActionVariant.tonal,
-                        icon: const Icon(
-                          Icons.cleaning_services_rounded,
-                          size: 16,
-                        ),
-                        label: const Text('清除学业数据'),
-                        onPressed: () => _runDebugAction(
-                          context,
-                          model: model,
-                          category: DiagnosticCategory.academic,
-                          event: 'debug_clear_academic',
-                          action: model.clearAcademicDataForDebug,
-                          successMessage: '已清除学业缓存与内存数据，更新学业数据可查看通知',
-                        ),
-                      ),
-                      TactileActionButton(
-                        variant: TactileActionVariant.outlined,
-                        icon: const Icon(Icons.cookie_outlined, size: 16),
-                        label: const Text('清除 Cookie 测重登'),
-                        onPressed: () => _runDebugAction(
-                          context,
-                          model: model,
-                          category: DiagnosticCategory.auth,
-                          event: 'debug_clear_cookies',
-                          action: session.clearCookiesForDebug,
-                          successMessage: '已清除会话 Cookie',
-                          onResample: widget.onResample,
-                          confirm: (
-                            '清除会话 Cookie？',
-                            '仅清空内存与磁盘 Cookie（保留已存账密），之后刷新课表可实测自动重登链路。',
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (_sessionCheckResult != null) ...<Widget>[
-                    const SizedBox(height: 8),
-                    Text(
-                      '最近会话校验: ${_sessionCheckResult!.status.name}'
-                      ' (${_sessionCheckResult!.studentId} ${_sessionCheckResult!.studentName})',
-                      style: Theme.of(context).textTheme.bodySmall,
                     ),
-                  ],
                 ],
               ),
             ),
-          ),
-        ],
+            _SectionCard(
+              title: '环境与状态',
+              trailing: TactileIconButton(
+                icon: const Icon(Icons.copy_all),
+                size: 32,
+                iconSize: 18,
+                surfaceStyle: TactileSurfaceStyle.tinted,
+                tooltip: '复制全部',
+                onPressed: () => _copyText(
+                  context,
+                  envRows.map((row) => '${row.$1}: ${row.$2}').join('\n'),
+                  '概览已复制',
+                ),
+              ),
+              child: _KeyValueRows(rows: envRows),
+            ),
+            _SectionCard(
+              title: '线路协议探测（不提交账密）',
+              trailing: TactileActionButton(
+                variant: TactileActionVariant.tonal,
+                onPressed: _probing ? null : _runProbe,
+                icon: _probing
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.radar_rounded, size: 16),
+                label: Text(_probing ? '探测中...' : '立即探测'),
+              ),
+              child: _probeError != null
+                  ? Text(
+                      '探测失败: $_probeError',
+                      style: TextStyle(fontSize: 12, color: scheme.error),
+                    )
+                  : _probeReport == null
+                  ? Text(
+                      '检测目标地址可达性、是否新正方、是否走 CAS 统一认证、是否需要验证码与 RSA 加密。',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        _KeyValueRows(
+                          rows: <(String, String)>[
+                            (
+                              '可达',
+                              '${_probeReport!.reachable} (HTTP ${_probeReport!.httpStatus ?? '-'})',
+                            ),
+                            ('像新正方', '${_probeReport!.looksLikeZhengfang}'),
+                            (
+                              '统一认证',
+                              _probeReport!.requiresCas
+                                  ? '是 (${_probeReport!.casLoginUrl ?? ''})'
+                                  : '否',
+                            ),
+                            ('需要验证码', '${_probeReport!.captchaRequired}'),
+                            ('RSA 加密', '${_probeReport!.passwordEncryption}'),
+                          ],
+                        ),
+                        if (_probeReport!.notes.isNotEmpty)
+                          Text(
+                            _probeReport!.notes.join('\n'),
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontFamily: 'monospace',
+                            ),
+                          ),
+                      ],
+                    ),
+            ),
+            _SectionCard(
+              title: '快捷调试工具箱',
+              child: SelectionContainer.disabled(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: <Widget>[
+                        TactileActionButton(
+                          variant: TactileActionVariant.tonal,
+                          icon: const Icon(Icons.sync_rounded, size: 16),
+                          label: const Text('静默双线同步'),
+                          onPressed: () => _runDebugAction(
+                            context,
+                            model: model,
+                            category: DiagnosticCategory.schedule,
+                            event: 'debug_sync_silently',
+                            action: model.syncSilently,
+                            successMessage: '已触发静默双线同步',
+                            onResample: widget.onResample,
+                          ),
+                        ),
+                        TactileActionButton(
+                          variant: TactileActionVariant.tonal,
+                          icon: const Icon(
+                            Icons.verified_user_outlined,
+                            size: 16,
+                          ),
+                          label: Text(_checkingSession ? '校验中...' : '校验会话身份'),
+                          onPressed: _checkingSession ? null : _runCheckSession,
+                        ),
+                        if (session.breakerOpen)
+                          TactileActionButton(
+                            variant: TactileActionVariant.tonal,
+                            icon: const Icon(Icons.lock_open_rounded, size: 16),
+                            label: const Text('解除熔断'),
+                            onPressed: _resetBreaker,
+                          ),
+                        TactileActionButton(
+                          variant: TactileActionVariant.tonal,
+                          icon: const Icon(
+                            Icons.cleaning_services_rounded,
+                            size: 16,
+                          ),
+                          label: const Text('清除学业数据'),
+                          onPressed: () => _runDebugAction(
+                            context,
+                            model: model,
+                            category: DiagnosticCategory.academic,
+                            event: 'debug_clear_academic',
+                            action: model.clearAcademicDataForDebug,
+                            successMessage: '已清除学业缓存与内存数据，更新学业数据可查看通知',
+                          ),
+                        ),
+                        TactileActionButton(
+                          variant: TactileActionVariant.outlined,
+                          icon: const Icon(Icons.cookie_outlined, size: 16),
+                          label: const Text('清除 Cookie 测重登'),
+                          onPressed: () => _runDebugAction(
+                            context,
+                            model: model,
+                            category: DiagnosticCategory.auth,
+                            event: 'debug_clear_cookies',
+                            action: session.clearCookiesForDebug,
+                            successMessage: '已清除会话 Cookie',
+                            onResample: widget.onResample,
+                            confirm: (
+                              '清除会话 Cookie？',
+                              '仅清空内存与磁盘 Cookie（保留已存账密），之后刷新课表可实测自动重登链路。',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (_sessionCheckResult != null) ...<Widget>[
+                      const SizedBox(height: 8),
+                      Text(
+                        '最近会话校验: ${_sessionCheckResult!.status.name}'
+                        ' (${_sessionCheckResult!.studentId} ${_sessionCheckResult!.studentName})',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

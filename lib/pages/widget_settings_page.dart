@@ -13,6 +13,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../src/app_model.dart';
+import '../src/route_settled.dart';
 import '../src/timetable.dart';
 import '../src/widget_planner.dart';
 import '../src/widget_service.dart';
@@ -74,6 +75,8 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
 
   bool _pinning = false;
   int _pinnedEpoch = 0;
+  RouteSettledHandle? _settledHandle;
+  bool _pinnedInitScheduled = false;
   final ValueNotifier<Map<DesktopWidgetKind, int>> _pinnedCounts =
       ValueNotifier<Map<DesktopWidgetKind, int>>(
         const <DesktopWidgetKind, int>{},
@@ -86,11 +89,27 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
 
     widget.model.addListener(_onSourceDataChanged);
     widget.model.academicNotifier.addListener(_onSourceDataChanged);
-    unawaited(widget.widgetService.ensureLivePinnedUpdates());
     widget.widgetService.livePinnedCounts.addListener(_onLivePinnedCounts);
 
     _ensureSnapshotsInitializedSync();
-    unawaited(_refreshPinnedCounts());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_pinnedInitScheduled) {
+      _pinnedInitScheduled = true;
+      // 仅将异步原生 MethodChannel 查询延后到路由落稳后执行，避免滑入中途触发重建；
+      // 页面主体与预览舞台在 Frame 0 直接渲染，无骨架等待。
+      _settledHandle = scheduleAfterRouteSettled(
+        context: context,
+        isMounted: () => mounted,
+        task: () {
+          unawaited(widget.widgetService.ensureLivePinnedUpdates());
+          unawaited(_refreshPinnedCounts());
+        },
+      );
+    }
   }
 
   @override
@@ -133,6 +152,8 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
 
   @override
   void dispose() {
+    _settledHandle?.cancel();
+    _settledHandle = null;
     widget.model.removeListener(_onSourceDataChanged);
     widget.model.academicNotifier.removeListener(_onSourceDataChanged);
     widget.widgetService.livePinnedCounts.removeListener(_onLivePinnedCounts);
@@ -152,14 +173,22 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
     _useSampleData = !_hasRealSnapshotContent(_cachedRealSnapshot);
   }
 
-  void _ensureSnapshotsInitializedSync() {
-    if (_snapshotsInitialized) return;
-    _snapshotsInitialized = true;
+  void _ensureSampleSnapshot() {
+    if (_cachedSampleSnapshot != null) return;
     final clock = samplePreviewClock();
     _sampleClock = clock;
     _cachedSampleSnapshot = buildSampleWidgetSnapshot(reference: clock);
+  }
+
+  void _ensureSnapshotsInitializedSync() {
+    if (_snapshotsInitialized) return;
+    _snapshotsInitialized = true;
     _refreshRealSnapshotCache(force: true);
     _applyInitialSampleToggle();
+    // 首帧仅构建实际展示的那份快照；已登录有课表时示例快照延后至用户切换时按需生成。
+    if (_useSampleData) {
+      _ensureSampleSnapshot();
+    }
   }
 
   Object _computeSourceDataKey() {
@@ -362,6 +391,9 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
       listenable: widget.model.prefsNotifier,
       builder: (context, _) {
         final style = _effectiveStyle();
+        if (_useSampleData) {
+          _ensureSampleSnapshot();
+        }
         final previewSnapshot = _useSampleData
             ? _cachedSampleSnapshot
             : _cachedRealSnapshot;
@@ -407,69 +439,72 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
           maxExtent,
         );
 
-        return CustomScrollView(
-          slivers: <Widget>[
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-              sliver: SliverToBoxAdapter(
-                child: _KindSegmentedHeader(
-                  selected: _selectedKind,
-                  onSelect: _selectKind,
+        return TransitionCacheExtentBuilder(
+          builder: (context, scrollCacheExtent) => CustomScrollView(
+            scrollCacheExtent: scrollCacheExtent,
+            slivers: <Widget>[
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                sliver: SliverToBoxAdapter(
+                  child: _KindSegmentedHeader(
+                    selected: _selectedKind,
+                    onSelect: _selectKind,
+                  ),
                 ),
               ),
-            ),
-            SliverPersistentHeader(
-              pinned: true,
-              delegate: _PreviewStageHeaderDelegate(
-                maxExtent: maxExtent,
-                minExtent: minExtent,
-                kind: _selectedKind,
-                style: style,
-                snapshot: previewSnapshot,
-                previewNow: previewNow,
-                useSampleData: _useSampleData,
-                wallpaper: _wallpaper,
-                todayNarrow: _todayNarrow,
-                nextWide: _nextWide,
-                pinnedCounts: _pinnedCounts,
-                onToggleSampleData: (sample) =>
-                    setState(() => _useSampleData = sample),
-                onSelectWallpaper: (wp) => setState(() => _wallpaper = wp),
-                onToggleTodayNarrow: (narrow) =>
-                    setState(() => _todayNarrow = narrow),
-                onToggleNextWide: (wide) => setState(() => _nextWide = wide),
-                onRequestPin: _pinSelectedWidget,
-              ),
-            ),
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 36),
-              sliver: SliverList(
-                delegate: SliverChildBuilderDelegate(
-                  (context, index) => switch (index) {
-                    0 => _buildHintBanner(context, scheme),
-                    1 => _buildPresetSection(style),
-                    2 => _buildAppearanceSection(
-                      style,
-                      isTransparent: isTransparent,
-                    ),
-                    3 => _buildTypographySection(
-                      style,
-                      isToday: isToday,
-                      isNext: isNext,
-                    ),
-                    4 => _buildContentSection(
-                      style,
-                      isToday: isToday,
-                      isWeek: isWeek,
-                    ),
-                    5 => _buildResetSection(),
-                    _ => null,
-                  },
-                  childCount: 6,
+              SliverPersistentHeader(
+                pinned: true,
+                delegate: _PreviewStageHeaderDelegate(
+                  maxExtent: maxExtent,
+                  minExtent: minExtent,
+                  kind: _selectedKind,
+                  style: style,
+                  snapshot: previewSnapshot,
+                  previewNow: previewNow,
+                  useSampleData: _useSampleData,
+                  wallpaper: _wallpaper,
+                  todayNarrow: _todayNarrow,
+                  nextWide: _nextWide,
+                  pinnedCounts: _pinnedCounts,
+                  onToggleSampleData: (sample) =>
+                      setState(() => _useSampleData = sample),
+                  onSelectWallpaper: (wp) => setState(() => _wallpaper = wp),
+                  onToggleTodayNarrow: (narrow) =>
+                      setState(() => _todayNarrow = narrow),
+                  onToggleNextWide: (wide) => setState(() => _nextWide = wide),
+                  onRequestPin: _pinSelectedWidget,
                 ),
               ),
-            ),
-          ],
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 36),
+                sliver: SliverList(
+                  delegate: SliverChildBuilderDelegate(
+                    (context, index) => switch (index) {
+                      0 => _buildHintBanner(context, scheme),
+                      1 => _buildPresetSection(style),
+                      2 => _buildAppearanceSection(
+                        style,
+                        isTransparent: isTransparent,
+                      ),
+                      3 => _buildTypographySection(
+                        style,
+                        isToday: isToday,
+                        isNext: isNext,
+                      ),
+                      4 => _buildContentSection(
+                        style,
+                        isToday: isToday,
+                        isWeek: isWeek,
+                      ),
+                      5 => _buildResetSection(),
+                      _ => null,
+                    },
+                    childCount: 6,
+                  ),
+                ),
+              ),
+            ],
+          ),
         );
       },
     );

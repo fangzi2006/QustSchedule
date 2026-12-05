@@ -114,9 +114,9 @@
 - **基础主题**：`_seed = 0xFF3F5AA6`、`_canvas = 0xFFF6F7F9`、`surfaceContainerLowest = Colors.white`、`splashFactory = NoSplash.splashFactory`、`CardThemeData.clipBehavior = Clip.antiAlias`（纯展示长列表如 `ChangelogPage` 单卡显式 `Clip.none`）。
 - **`AppScrollBehavior`**：放行 `touch`/`mouse`/`trackpad`/`stylus`/`invertedStylus`。
 - **`_SlideTransitionsBuilder`**（零 `Opacity`/零 `SnapshotWidget`/无离屏 `saveLayer`）：
-  - 时长：正向 `260ms`、反向 `240ms`，曲线 `Curves.easeOutCubic`。
+  - 时长：正向 `260ms`、反向 `240ms`，曲线 `Cubic(0.25, 0.78, 0.35, 1.0)`（柔和起步 + 顺滑减速）。
   - 位移：新页 `Offset(1,0) -> zero`（`fullscreenDialog` 为 `(0,1) -> zero`）；旧页（含 `route.isFirst`）视差 `Offset(-0.24, 0)`（`_exitParallaxDistance = 0.24`）。
-  - `_ContinuousCurveAnimation`：正反向均 `easeOutCubic`；半途折返以 `_evaluate(raw)` 为 `_fromVisual` 重映射至 `1.0`/`0.0` 零跳变。
+  - `_ContinuousCurveAnimation`：正反向均采用上述曲线；半途折返以 `_evaluate(raw)` 为 `_fromVisual` 重映射至 `1.0`/`0.0` 零跳变。
   - `_EdgeShadowPainter`：左缘 `-16dp..0` 分 8 条竖带（`_shadowWidth = 16.0, _bandCount = 8`）二次递增，峰值 alpha `0.08`，末尾 `edgeFade = ((1 - p) * 6).clamp(0, 1)` 消隐。
   - `_RouteScrimPainter`：旧页前景单矩形暗遮罩，峰值 alpha `0.06 * p`。
   - 子树：`SlideTransition(_primaryOffset) -> SlideTransition(_secondaryOffset) -> CustomPaint(_EdgeShadowPainter) -> CustomPaint(fg: _RouteScrimPainter) -> RepaintBoundary -> (routeWrapper?.call(context, child) ?? child)`（转场期页面内容 0 重绘；`main.dart` 经 `routeWrapper` 注入路由级 `AppMenuScope` 使菜单随页滑入/退场自动收起，同时保持 `theme/` 零 `widgets/` 依赖）。
@@ -253,7 +253,7 @@
 - **`UpdateDialog`**：`barrierDismissible: false`；四阶段：`available`（清洗 CI 表 `_ReleaseNotesView`，Android 先检 `canInstallPackages()` 并在 `resumed` 调 `refreshInstallPermissionAndAutoInstall()`）→ `downloading`（后台下载仅收起、顶栏 `_UpdateStatusButton` 显进度；「取消下载」调 `cancelDownload()`）→ `readyToInstall`（Android「立即安装」/ Windows「立即重启更新」）→ `error`（经 `controller.openExternalUrl(fallbackDownloadUrl)` 浏览器下载 / 重试）。
 - **`UpdateProxyPage`**：经 `model.testUpdateProxy()` 并发测速，顶栏「测速全部节点」测速期间转圈禁用防连点并复用在途单节点测速任务，全部完成后恢复；预设节点源自 `update_models.dart`（延迟着色 + API 诊断 Chip）。
 - **`ReminderPage`**：提前量滑块 `_leadDraft` 松手提交 + `_queuedLeadMinutes` 串行合并、流体云开关、立即重排/预览/5s/60s 测试提醒。
-- **`WidgetSettingsPage`**：经 `widgetService.ensureLivePinnedUpdates()` 与 `widgetService.livePinnedCounts` 订阅置顶数（禁直接引 `MethodChannelDesktopWidgetGateway`）；入场后台 Isolate `computeWidgetSettingsSnapshots` 并行算真实+黄金快照、吸顶 `SliverPersistentHeader` 预览舞台、`_ZOrderedRow` 精选预设条、恢复默认支持撤销。
+- **`WidgetSettingsPage`**：经 `widgetService.ensureLivePinnedUpdates()` 与 `widgetService.livePinnedCounts` 订阅置顶数（禁直接引 `MethodChannelDesktopWidgetGateway`）；首帧仅同步算当前展示的那份快照（`<1ms`）并直出吸顶 `SliverPersistentHeader` 预览舞台，异步置顶数查询延后至路由落稳、`CustomScrollView` 入场期 `cacheExtent = 0.0`（落稳恢复 `250dp`）；`_ZOrderedRow` 精选预设条、恢复默认支持撤销。
 
 ---
 

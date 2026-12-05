@@ -408,7 +408,9 @@ class _SlideTransitionsBuilder extends PageTransitionsBuilder {
   /// 旧页被推走时的视差位移（占页宽的比例）。
   static const double _exitParallaxDistance = 0.24;
 
-  static const Curve _curve = Curves.easeOutCubic;
+  /// 柔和起步 + 顺滑减速曲线：相比 easeOutCubic（起点斜率 3.0 易放大首帧光栅化跳变），
+  /// 起步过渡更自然，中后段保持利落跟手。
+  static const Curve _curve = Cubic(0.25, 0.78, 0.35, 1.0);
 
   @override
   Duration get transitionDuration => const Duration(milliseconds: 260);

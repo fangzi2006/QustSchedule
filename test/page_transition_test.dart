@@ -512,12 +512,12 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 90));
       expect(find.byType(CardListTransitionPlaceholder), findsNothing);
-      expect(find.byType(SelectionArea), findsOneWidget);
+      expect(find.byType(ListView), findsOneWidget);
       expect(find.text('v12.0.0'), findsOneWidget);
 
       await tester.pumpAndSettle();
       expect(find.byType(CardListTransitionPlaceholder), findsNothing);
-      expect(find.byType(SelectionArea), findsOneWidget);
+      expect(find.byType(ListView), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsNothing);
       expect(find.text('v12.0.0'), findsOneWidget);
 
@@ -539,7 +539,7 @@ void main() {
       await tester.tap(find.byType(BackButton));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 80));
-      expect(find.byType(SelectionArea), findsOneWidget);
+      expect(find.byType(ListView), findsOneWidget);
       expect(find.byType(CardListTransitionPlaceholder), findsNothing);
       await tester.pump(const Duration(milliseconds: 145));
       expect(
@@ -610,7 +610,7 @@ void main() {
 
         expect(find.byType(CardListTransitionPlaceholder), findsNothing);
         expect(find.byType(CircularProgressIndicator), findsNothing);
-        expect(find.byType(SelectionArea), findsOneWidget);
+        expect(find.byType(ListView), findsOneWidget);
         final latestVersion = parseChangelog(
           await rootBundle.loadString('CHANGELOG.md'),
         ).first.version;
@@ -626,7 +626,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(DocumentTransitionPlaceholder), findsNothing);
         expect(find.byType(CircularProgressIndicator), findsNothing);
-        expect(find.byType(SelectionArea), findsOneWidget);
+        expect(find.byType(ListView), findsOneWidget);
         expect(
           find.textContaining('GNU GENERAL PUBLIC LICENSE'),
           findsOneWidget,
@@ -1460,23 +1460,23 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
         expect(find.byType(CardListTransitionPlaceholder), findsNothing);
-        expect(find.byType(SelectionArea), findsOneWidget);
+        expect(find.byType(ListView), findsOneWidget);
         expect(find.text('v1.1.0'), findsOneWidget);
 
         await tester.pumpAndSettle();
-        expect(find.byType(SelectionArea), findsOneWidget);
+        expect(find.byType(ListView), findsOneWidget);
         expect(find.text('v1.1.0'), findsOneWidget);
         expect(find.text('v1.3.0'), findsOneWidget);
 
         Navigator.of(tester.element(find.byType(ChangelogPage))).pop();
         await tester.pumpAndSettle();
 
-        // 2. WidgetSettingsPage：首帧直出预览舞台与异步计数，零写死 260ms 等待
+        // 2. WidgetSettingsPage：首帧直出预览舞台，原生置顶计数查询延后至落稳后避免滑入中途重建
         expect(widgetGateway.pinnedQueryCount, 0);
         await tester.tap(find.text('open-widget-settings'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
-        expect(widgetGateway.pinnedQueryCount, 1);
+        expect(widgetGateway.pinnedQueryCount, 0);
         expect(find.byType(PreviewSettingsTransitionPlaceholder), findsNothing);
         expect(find.byType(DesktopWidgetPreview), findsOneWidget);
 

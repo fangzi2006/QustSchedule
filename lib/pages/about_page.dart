@@ -4,6 +4,8 @@ library;
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -220,11 +222,21 @@ class _AboutPageState extends State<AboutPage> {
                         ),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(18),
-                          child: Image.asset(
-                            'assets/logo.png',
-                            width: 72,
-                            height: 72,
-                            fit: BoxFit.contain,
+                          child: Builder(
+                            builder: (context) {
+                              final cachePx =
+                                  (72 * MediaQuery.devicePixelRatioOf(context))
+                                      .round();
+                              final safePx = cachePx > 0 ? cachePx : 72;
+                              return Image.asset(
+                                'assets/logo.png',
+                                width: 72,
+                                height: 72,
+                                cacheWidth: safePx,
+                                cacheHeight: safePx,
+                                fit: BoxFit.contain,
+                              );
+                            },
                           ),
                         ),
                       ),
@@ -376,10 +388,8 @@ class LicenseTextPage extends StatefulWidget {
   /// 是否在 [open] 竞速期即读取失败（直出错误与重试按钮，避免重复失败请求）。
   final bool initialFailed;
 
-  static final RegExp _blankLineSplitRegex = RegExp(r'\n[ \t]*\n');
-  static final RegExp _lineBreakCollapseRegex = RegExp(r'\s*\n\s*');
   static const int _isolateThresholdBytes = 64 * 1024;
-  static const Duration _openFastRaceTimeout = Duration(milliseconds: 24);
+  static const Duration _openFastRaceTimeout = Duration(milliseconds: 8);
   static bool _isOpening = false;
 
   static List<String>? _cachedParagraphs;
@@ -400,10 +410,12 @@ class LicenseTextPage extends StatefulWidget {
     var initialFailed = false;
     try {
       if (preloaded == null) {
+        final future = loadParagraphs();
         try {
-          preloaded = await loadParagraphs().timeout(_openFastRaceTimeout);
+          preloaded = await future.timeout(_openFastRaceTimeout);
         } on TimeoutException {
-          // 超过 24ms 仍未就绪：立即推入并复用同一在途加载。
+          // 超过 8ms 仍未就绪：立即推入并复用同一在途加载，避免在途 Future 成为未捕获异常。
+          unawaited(future.then<void>((_) {}, onError: (_) {}));
         } catch (_) {
           // 捕获竞速期异常并传递给页面直出错误与重试按钮，避免重复失败请求。
           initialFailed = true;
@@ -423,16 +435,25 @@ class LicenseTextPage extends StatefulWidget {
     );
   }
 
-  /// 将 LICENSE 文本规范化并按段落拆分，仅在加载时执行一次。
+  /// 将 LICENSE 文本规范化并按段落拆分（单遍线性扫描，零全量正则开销）。
   @visibleForTesting
   static List<String> reflowParagraphs(String raw) {
-    final normalized = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
     final result = <String>[];
-    for (final chunk in normalized.split(_blankLineSplitRegex)) {
-      final cleaned = chunk.replaceAll(_lineBreakCollapseRegex, ' ').trim();
-      if (cleaned.isNotEmpty) {
-        result.add(cleaned);
+    final buffer = StringBuffer();
+    for (final line in LineSplitter.split(raw)) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) {
+        if (buffer.isNotEmpty) {
+          result.add(buffer.toString());
+          buffer.clear();
+        }
+      } else {
+        if (buffer.isNotEmpty) buffer.write(' ');
+        buffer.write(trimmed);
       }
+    }
+    if (buffer.isNotEmpty) {
+      result.add(buffer.toString());
     }
     return result;
   }
@@ -591,24 +612,30 @@ class _LicenseTextPageState extends State<LicenseTextPage> {
       height: 1.6,
       color: theme.colorScheme.onSurface,
     );
-    return KeyedSubtree(
-      key: const ValueKey<String>('license-content'),
-      child: SelectionArea(
-        child: ListView.builder(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-          itemCount: paragraphs.length,
-          itemBuilder: (context, index) => Padding(
-            padding: EdgeInsets.only(
-              bottom: index == paragraphs.length - 1 ? 0 : 12,
-            ),
-            child: Text(
-              paragraphs[index],
-              textAlign: TextAlign.left,
-              style: textStyle,
-            ),
+    final isDesktop =
+        defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.linux ||
+        defaultTargetPlatform == TargetPlatform.macOS;
+    final Widget list = TransitionCacheExtentBuilder(
+      builder: (context, scrollCacheExtent) => ListView.builder(
+        scrollCacheExtent: scrollCacheExtent,
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+        itemCount: paragraphs.length,
+        itemBuilder: (context, index) => Padding(
+          padding: EdgeInsets.only(
+            bottom: index == paragraphs.length - 1 ? 0 : 12,
+          ),
+          child: Text(
+            paragraphs[index],
+            textAlign: TextAlign.left,
+            style: textStyle,
           ),
         ),
       ),
+    );
+    return KeyedSubtree(
+      key: const ValueKey<String>('license-content'),
+      child: isDesktop ? SelectionArea(child: list) : list,
     );
   }
 }

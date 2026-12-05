@@ -1353,7 +1353,9 @@ void main() {
 
       expect(find.byType(LicenseTextPage), findsOneWidget);
       expect(find.byType(SelectableText), findsNothing);
-      expect(find.byType(SelectionArea), findsOneWidget);
+      // 移动端不挂载 SelectionArea（避免 SelectableRegion 首帧逐段注册开销），桌面端保留。
+      expect(find.byType(SelectionArea), findsNothing);
+      expect(find.byType(ListView), findsOneWidget);
     });
 
     testWidgets('showAppModalBottomSheet 与 ScrollableBottomSheetFrame 统一弹窗结构', (
