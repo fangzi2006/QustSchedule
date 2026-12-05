@@ -336,9 +336,19 @@ class _RouteSettledGateState extends State<RouteSettledGate>
     with RouteSettledStateMixin<RouteSettledGate> {
   @override
   Widget build(BuildContext context) {
-    if (!isRouteSettled) {
-      return widget.placeholder;
-    }
-    return widget.builder(context);
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 160),
+      switchInCurve: Curves.easeOut,
+      switchOutCurve: Curves.easeIn,
+      child: isRouteSettled
+          ? KeyedSubtree(
+              key: const ValueKey<String>('route-settled-content'),
+              child: widget.builder(context),
+            )
+          : KeyedSubtree(
+              key: const ValueKey<String>('route-settled-placeholder'),
+              child: widget.placeholder,
+            ),
+    );
   }
 }

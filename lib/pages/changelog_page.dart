@@ -68,20 +68,15 @@ class ChangelogPage extends StatefulWidget {
     return future;
   }
 
-  static const int _isolateThresholdBytes = 64 * 1024;
-
   static Future<List<ReleaseLog>> _loadAndParseReleases() async {
     final data = await rootBundle.load('CHANGELOG.md');
     final bytes = Uint8List.fromList(
       data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
     );
-    // 小于 64KB 的更新日志直接同步解析（约 1ms），避免 Android 冷启动 Isolate 20~40ms
-    // 派生延迟导致数据落入转场动画正中央引发掉帧；超大文件仍卸载到后台 Isolate。
-    final parsed = bytes.length >= _isolateThresholdBytes
-        ? await runInBackground<List<ReleaseLog>>(
-            () => parseChangelogBytes(bytes),
-          )
-        : parseChangelogBytes(bytes);
+    // 全量卸载至后台 Isolate 解析，保证 260ms 路由滑入期 UI 线程 0ms 解析开销。
+    final parsed = await runInBackground<List<ReleaseLog>>(
+      () => parseChangelogBytes(bytes),
+    );
     final unmodifiable = List<ReleaseLog>.unmodifiable(parsed);
     _cachedReleases = unmodifiable;
     return unmodifiable;
@@ -103,10 +98,12 @@ class ChangelogPage extends StatefulWidget {
   State<ChangelogPage> createState() => _ChangelogPageState();
 }
 
-class _ChangelogPageState extends State<ChangelogPage> {
+class _ChangelogPageState extends State<ChangelogPage>
+    with RouteSettledStateMixin<ChangelogPage> {
   List<ReleaseLog>? _releases;
   List<_ChangelogRow> _rows = const <_ChangelogRow>[];
   String? _errorMessage;
+  bool _hadInitialData = false;
   int _loadGeneration = 0;
 
   @override
@@ -117,7 +114,10 @@ class _ChangelogPageState extends State<ChangelogPage> {
         (!widget.forceRefresh ? ChangelogPage._cachedReleases : null);
     if (preloaded != null) {
       _setReleases(preloaded);
+      _hadInitialData = true;
     } else {
+      // 冷打开：与 260ms 滑入动画错峰并行在后台 Isolate 解析，
+      // 动效期间绝不中途 setState 抢占主线程与光栅线程，落稳瞬间丝滑淡入。
       _loadChangelog(forceRefresh: widget.forceRefresh);
     }
   }
@@ -134,64 +134,88 @@ class _ChangelogPageState extends State<ChangelogPage> {
         forceRefresh: forceRefresh,
       );
       if (!mounted || generation != _loadGeneration) return;
-      setState(() {
-        _setReleases(parsed);
-        _errorMessage = null;
-      });
+      _setReleases(parsed);
+      _errorMessage = null;
+      if (isRouteSettled) {
+        setState(() {});
+      }
     } catch (e) {
       if (!mounted || generation != _loadGeneration) return;
-      setState(() {
-        _errorMessage = '无法加载更新日志: $e';
-      });
+      _errorMessage = '无法加载更新日志: $e';
+      if (isRouteSettled) {
+        setState(() {});
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final Widget body = _buildBody(theme);
 
     return Scaffold(
       appBar: TactileAppBar(
         leading: const TactileBackButton(),
         title: const Text('更新日志'),
       ),
-      body: SafeArea(child: _buildBody(theme)),
+      body: SafeArea(
+        child: _hadInitialData
+            ? body
+            : AnimatedSwitcher(
+                duration: const Duration(milliseconds: 160),
+                switchInCurve: Curves.easeOut,
+                switchOutCurve: Curves.easeIn,
+                child: body,
+              ),
+      ),
     );
   }
 
   Widget _buildBody(ThemeData theme) {
+    // 动效优先：冷打开滑入动画期间仅展示零排版轻量骨架，绝不中途抢帧；
+    // 落稳后通过 AnimatedSwitcher 160ms 丝滑淡入行级懒切片正文。
+    if (!_hadInitialData && !isRouteSettled) {
+      return const KeyedSubtree(
+        key: ValueKey<String>('changelog-skeleton'),
+        child: CardListTransitionPlaceholder(cardCount: 2),
+      );
+    }
+
     if (_errorMessage != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.error_outline_rounded,
-                size: 48,
-                color: theme.colorScheme.error,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                _errorMessage!,
-                style: TextStyle(color: theme.colorScheme.error),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 16),
-              TactileActionButton(
-                variant: TactileActionVariant.tonal,
-                onPressed: () {
-                  setState(() {
-                    _errorMessage = null;
-                    _releases = null;
-                    _rows = const <_ChangelogRow>[];
-                  });
-                  _loadChangelog(forceRefresh: true);
-                },
-                label: const Text('重试'),
-              ),
-            ],
+      return KeyedSubtree(
+        key: const ValueKey<String>('changelog-error'),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.error_outline_rounded,
+                  size: 48,
+                  color: theme.colorScheme.error,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  _errorMessage!,
+                  style: TextStyle(color: theme.colorScheme.error),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 16),
+                TactileActionButton(
+                  variant: TactileActionVariant.tonal,
+                  onPressed: () {
+                    setState(() {
+                      _errorMessage = null;
+                      _releases = null;
+                      _rows = const <_ChangelogRow>[];
+                    });
+                    _loadChangelog(forceRefresh: true);
+                  },
+                  label: const Text('重试'),
+                ),
+              ],
+            ),
           ),
         ),
       );
@@ -199,11 +223,17 @@ class _ChangelogPageState extends State<ChangelogPage> {
 
     final releases = _releases;
     if (releases == null) {
-      return const CardListTransitionPlaceholder(cardCount: 2);
+      return const KeyedSubtree(
+        key: ValueKey<String>('changelog-skeleton'),
+        child: CardListTransitionPlaceholder(cardCount: 2),
+      );
     }
 
     if (releases.isEmpty) {
-      return const Center(child: Text('暂无更新日志记录'));
+      return const KeyedSubtree(
+        key: ValueKey<String>('changelog-empty'),
+        child: Center(child: Text('暂无更新日志记录')),
+      );
     }
 
     final cardColor =
@@ -225,20 +255,23 @@ class _ChangelogPageState extends State<ChangelogPage> {
 
     // 行级懒构建：将每个版本卡拆分为标题/亮点/分类/单条条目等轻量切片，
     // 首帧仅构建与排版视口内可见的 6~8 行，彻底消除单个超长版本卡一次性建树卡顿。
-    return SelectionArea(
-      child: ListView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-        itemCount: _rows.length,
-        itemBuilder: (context, index) => _buildRow(
-          context,
-          theme,
-          _rows[index],
-          cardColor: cardColor,
-          currentSide: currentSide,
-          normalSide: normalSide,
-          descBaseStyle: descBaseStyle,
-          itemBaseStyle: itemBaseStyle,
-          bulletDotColor: bulletDotColor,
+    return KeyedSubtree(
+      key: const ValueKey<String>('changelog-content'),
+      child: SelectionArea(
+        child: ListView.builder(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          itemCount: _rows.length,
+          itemBuilder: (context, index) => _buildRow(
+            context,
+            theme,
+            _rows[index],
+            cardColor: cardColor,
+            currentSide: currentSide,
+            normalSide: normalSide,
+            descBaseStyle: descBaseStyle,
+            itemBaseStyle: itemBaseStyle,
+            bulletDotColor: bulletDotColor,
+          ),
         ),
       ),
     );

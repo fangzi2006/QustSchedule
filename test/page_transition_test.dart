@@ -703,14 +703,17 @@ void main() {
         ),
       );
 
-      // 1. ChangelogPage 加载失败立即展示错误并支持点击重试恢复
+      // 1. ChangelogPage 冷打开加载失败 -> 滑入期保持骨架不中途抢帧，落稳后淡入错误并支持点击重试恢复
       await tester.tap(find.text('open-changelog-err'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byType(CardListTransitionPlaceholder), findsOneWidget);
+      expect(find.text('重试'), findsNothing);
+
+      await tester.pumpAndSettle();
       expect(find.text('重试'), findsOneWidget);
       expect(find.textContaining('无法加载更新日志'), findsOneWidget);
 
-      await tester.pumpAndSettle();
       await tester.tap(find.text('重试'));
       await tester.pumpAndSettle();
       expect(find.text('重试'), findsNothing);
@@ -720,14 +723,16 @@ void main() {
       await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
 
-      // 2. LicenseTextPage 加载失败立即展示错误与重试按钮，点击重试正常恢复
+      // 2. LicenseTextPage 冷打开加载失败 -> 滑入期保持骨架不中途抢帧，落稳后淡入错误与重试按钮
       await tester.tap(find.text('open-license-err'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text('协议文件读取失败'), findsOneWidget);
-      expect(find.text('重试'), findsOneWidget);
+      expect(find.byType(DocumentTransitionPlaceholder), findsOneWidget);
+      expect(find.text('重试'), findsNothing);
 
       await tester.pumpAndSettle();
+      expect(find.text('协议文件读取失败'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
 
       await tester.tap(find.text('重试'));
       await tester.pumpAndSettle();
@@ -1495,12 +1500,12 @@ void main() {
         Navigator.of(tester.element(find.byType(WidgetSettingsPage))).pop();
         await tester.pumpAndSettle();
 
-        // 3. DebugPage：内存快照已就绪，首帧直出 TabBarView/SelectionArea，无灰骨架闪烁
+        // 3. DebugPage：滑入期间保持骨架保护转场帧率，落稳后 160ms 淡入 TabBarView/SelectionArea
         await tester.tap(find.text('open-debug'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
-        expect(find.byType(CardListTransitionPlaceholder), findsNothing);
-        expect(find.byType(TabBarView), findsOneWidget);
+        expect(find.byType(CardListTransitionPlaceholder), findsOneWidget);
+        expect(find.byType(TabBarView), findsNothing);
 
         await tester.pumpAndSettle();
         expect(find.byType(TabBarView), findsOneWidget);

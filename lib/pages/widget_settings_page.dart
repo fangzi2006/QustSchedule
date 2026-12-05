@@ -439,9 +439,20 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
         leading: const TactileBackButton(),
         title: const Text('桌面小组件'),
       ),
-      body: bodyReady
-          ? _buildSettledBody(context)
-          : const PreviewSettingsTransitionPlaceholder(),
+      body: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 160),
+        switchInCurve: Curves.easeOut,
+        switchOutCurve: Curves.easeIn,
+        child: bodyReady
+            ? KeyedSubtree(
+                key: const ValueKey<String>('widget-settings-content'),
+                child: _buildSettledBody(context),
+              )
+            : const KeyedSubtree(
+                key: ValueKey<String>('widget-settings-skeleton'),
+                child: PreviewSettingsTransitionPlaceholder(),
+              ),
+      ),
     );
   }
 

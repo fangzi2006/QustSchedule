@@ -417,16 +417,14 @@ class LicenseTextPage extends StatefulWidget {
     return future;
   }
 
-  static const int _isolateThresholdBytes = 64 * 1024;
-
   static Future<List<String>> _loadAndReflow() async {
     final data = await rootBundle.load('LICENSE');
     final bytes = Uint8List.fromList(
       data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
     );
-    final paragraphs = bytes.length >= _isolateThresholdBytes
-        ? await runInBackground<List<String>>(() => reflowLicenseBytes(bytes))
-        : reflowLicenseBytes(bytes);
+    final paragraphs = await runInBackground<List<String>>(
+      () => reflowLicenseBytes(bytes),
+    );
     final unmodifiable = List<String>.unmodifiable(paragraphs);
     _cachedParagraphs = unmodifiable;
     return unmodifiable;
@@ -436,9 +434,11 @@ class LicenseTextPage extends StatefulWidget {
   State<LicenseTextPage> createState() => _LicenseTextPageState();
 }
 
-class _LicenseTextPageState extends State<LicenseTextPage> {
+class _LicenseTextPageState extends State<LicenseTextPage>
+    with RouteSettledStateMixin<LicenseTextPage> {
   List<String>? _paragraphs;
   bool _failed = false;
+  bool _hadInitialData = false;
   int _loadGeneration = 0;
 
   @override
@@ -447,7 +447,9 @@ class _LicenseTextPageState extends State<LicenseTextPage> {
     final cached = LicenseTextPage._cachedParagraphs;
     if (cached != null) {
       _paragraphs = cached;
+      _hadInitialData = true;
     } else {
+      // 冷打开：与 260ms 滑入动画错峰在后台 Isolate 解码重排，落稳后丝滑淡入。
       _load();
     }
   }
@@ -459,89 +461,116 @@ class _LicenseTextPageState extends State<LicenseTextPage> {
         forceRefresh: forceRefresh,
       );
       if (!mounted || generation != _loadGeneration) return;
-      setState(() {
-        _paragraphs = paragraphs;
-        _failed = false;
-      });
+      _paragraphs = paragraphs;
+      _failed = false;
+      if (isRouteSettled) {
+        setState(() {});
+      }
     } catch (_) {
       if (!mounted || generation != _loadGeneration) return;
-      setState(() {
-        _failed = true;
-      });
+      _failed = true;
+      if (isRouteSettled) {
+        setState(() {});
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final body = _buildBody(theme);
     return Scaffold(
       appBar: TactileAppBar(
         leading: const TactileBackButton(),
         title: const Text('开源协议'),
       ),
-      body: SafeArea(child: _buildBody(theme)),
+      body: SafeArea(
+        child: _hadInitialData
+            ? body
+            : AnimatedSwitcher(
+                duration: const Duration(milliseconds: 160),
+                switchInCurve: Curves.easeOut,
+                switchOutCurve: Curves.easeIn,
+                child: body,
+              ),
+      ),
     );
   }
 
   Widget _buildBody(ThemeData theme) {
+    if (!_hadInitialData && !isRouteSettled) {
+      return const KeyedSubtree(
+        key: ValueKey<String>('license-skeleton'),
+        child: DocumentTransitionPlaceholder(),
+      );
+    }
     if (_failed) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Icon(
-                Icons.error_outline_rounded,
-                size: 48,
-                color: theme.colorScheme.error,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '协议文件读取失败',
-                style: theme.textTheme.bodyMedium?.copyWith(
+      return KeyedSubtree(
+        key: const ValueKey<String>('license-error'),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  Icons.error_outline_rounded,
+                  size: 48,
                   color: theme.colorScheme.error,
                 ),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 16),
-              TactileActionButton(
-                variant: TactileActionVariant.tonal,
-                onPressed: () {
-                  setState(() {
-                    _failed = false;
-                    _paragraphs = null;
-                  });
-                  _load(forceRefresh: true);
-                },
-                label: const Text('重试'),
-              ),
-            ],
+                const SizedBox(height: 12),
+                Text(
+                  '协议文件读取失败',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.error,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 16),
+                TactileActionButton(
+                  variant: TactileActionVariant.tonal,
+                  onPressed: () {
+                    setState(() {
+                      _failed = false;
+                      _paragraphs = null;
+                    });
+                    _load(forceRefresh: true);
+                  },
+                  label: const Text('重试'),
+                ),
+              ],
+            ),
           ),
         ),
       );
     }
     final paragraphs = _paragraphs;
     if (paragraphs == null) {
-      return const DocumentTransitionPlaceholder();
+      return const KeyedSubtree(
+        key: ValueKey<String>('license-skeleton'),
+        child: DocumentTransitionPlaceholder(),
+      );
     }
     final textStyle = theme.textTheme.bodySmall?.copyWith(
       fontSize: 13,
       height: 1.6,
       color: theme.colorScheme.onSurface,
     );
-    return SelectionArea(
-      child: ListView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-        itemCount: paragraphs.length,
-        itemBuilder: (context, index) => Padding(
-          padding: EdgeInsets.only(
-            bottom: index == paragraphs.length - 1 ? 0 : 12,
-          ),
-          child: Text(
-            paragraphs[index],
-            textAlign: TextAlign.left,
-            style: textStyle,
+    return KeyedSubtree(
+      key: const ValueKey<String>('license-content'),
+      child: SelectionArea(
+        child: ListView.builder(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+          itemCount: paragraphs.length,
+          itemBuilder: (context, index) => Padding(
+            padding: EdgeInsets.only(
+              bottom: index == paragraphs.length - 1 ? 0 : 12,
+            ),
+            child: Text(
+              paragraphs[index],
+              textAlign: TextAlign.left,
+              style: textStyle,
+            ),
           ),
         ),
       ),
