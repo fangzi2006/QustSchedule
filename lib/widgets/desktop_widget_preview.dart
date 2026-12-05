@@ -697,6 +697,7 @@ class _TodayPreviewCard extends StatelessWidget {
     final baseV = narrow ? (compact ? 5.5 : 7.5) : (compact ? 7.0 : 10.0);
     final padH = math.max(baseH, sideClearance);
     final padTop = math.max(baseV, clearance);
+    final listBottomPad = math.max(0.0, padTop - (hasVisibleCard ? 1.0 : 0.0));
     final weekAlignedHeaderStart =
         math.max(compact ? 6.0 : 9.0, clearance) + (hasVisibleCard ? 2.5 : 0.0);
     final headerCornerInset = math.max(0.0, weekAlignedHeaderStart - padH);
@@ -773,7 +774,7 @@ class _TodayPreviewCard extends StatelessWidget {
           Expanded(
             child: resolved.items.isNotEmpty
                 ? ListView.separated(
-                    padding: EdgeInsets.zero,
+                    padding: EdgeInsets.only(bottom: listBottomPad),
                     physics: const NeverScrollableScrollPhysics(),
                     itemCount: resolved.items.length,
                     separatorBuilder: (_, _) =>

@@ -18,6 +18,26 @@ internal object TodayItemViewBinder {
 
     fun isNarrowWidth(widthDp: Int): Boolean = widthDp < 200
 
+    fun baseVerticalPaddingDp(compact: Boolean, isNarrow: Boolean): Float = when {
+        isNarrow && compact -> 5.5f
+        isNarrow -> 7.5f
+        compact -> 7.0f
+        else -> 10.0f
+    }
+
+    /**
+     * 列表最后一项追加的底部滚动留白（dp）：
+     * 外层容器底边距保持 1dp/0dp 以避免滑动中途出现底部白边，仅在最后一项外层补齐与顶部
+     * `max(baseV, clearance)` 对称的余量，使滑至最底时末节课程完整离开底边与圆角。
+     */
+    fun lastItemExtraBottomDp(style: WidgetStyleData, isNarrow: Boolean): Float {
+        val hasVisibleCard = style.backgroundOpacity > 0.01f
+        val clearance = WidgetBackgroundRenderer.cornerClearanceDp(style)
+        val baseV = baseVerticalPaddingDp(style.density == "compact", isNarrow)
+        val containerBottomDp = if (hasVisibleCard) 1f else 0f
+        return (maxOf(baseV, clearance) - containerBottomDp).coerceAtLeast(0f)
+    }
+
     fun buildItemView(
         context: Context,
         item: TimelineItemData,
@@ -25,6 +45,7 @@ internal object TodayItemViewBinder {
         theme: ResolvedWidgetTheme,
         nowMs: Long,
         isNarrow: Boolean,
+        isLast: Boolean = false,
     ): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_today_item)
         val finished = item.endMs <= nowMs
@@ -36,8 +57,12 @@ internal object TodayItemViewBinder {
         val density = context.resources.displayMetrics.density
         fun dpPx(v: Float): Int = (v * density).roundToInt()
 
-        val outerVPadPx = dpPx(if (compact) 0.75f else 1.25f)
-        views.setViewPadding(R.id.widget_today_item_outer, 0, outerVPadPx, 0, outerVPadPx)
+        val outerVPadDp = if (compact) 0.75f else 1.25f
+        val outerTopPadPx = dpPx(outerVPadDp)
+        val outerBottomPadPx = dpPx(
+            outerVPadDp + if (isLast) lastItemExtraBottomDp(style, isNarrow) else 0f,
+        )
+        views.setViewPadding(R.id.widget_today_item_outer, 0, outerTopPadPx, 0, outerBottomPadPx)
 
         // 进行中课程/考试使用柔和低饱和整行底色高亮；普通行保持透明极简时间轴。
         if (ongoing) {

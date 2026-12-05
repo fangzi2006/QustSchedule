@@ -217,4 +217,37 @@ class WidgetContentResolverTest {
         assertEquals(NextStatusKind.TOMORROW, tomorrow.statusKind)
         assertEquals("线性代数", tomorrow.title)
     }
+
+    @Test
+    fun todayLastItemExtraBottomDp_matchesTopMarginAndCornerClearance() {
+        val base = WidgetStyleData.defaultFor(KIND_TODAY)
+        // 宽卡舒适 r=20 (clearance=6.0 < baseV=10.0), 扣除容器 1dp → 9.0dp
+        assertEquals(9.0f, TodayItemViewBinder.lastItemExtraBottomDp(base, isNarrow = false), 1e-4f)
+        // 宽卡紧凑 r=20 (baseV=7.0), 扣除 1dp → 6.0dp
+        assertEquals(
+            6.0f,
+            TodayItemViewBinder.lastItemExtraBottomDp(base.copy(density = "compact"), isNarrow = false),
+            1e-4f,
+        )
+        // 窄卡紧凑大圆角 r=28 (clearance=8.4 > baseV=5.5), 扣除 1dp → 7.4dp
+        assertEquals(
+            7.4f,
+            TodayItemViewBinder.lastItemExtraBottomDp(
+                base.copy(density = "compact", cornerRadius = 28f),
+                isNarrow = true,
+            ),
+            1e-4f,
+        )
+        // 0% 透明无外框 (containerBottomDp=0, clearance=0) → 直接对称 baseV=10.0dp / 窄卡 7.5dp
+        assertEquals(
+            10.0f,
+            TodayItemViewBinder.lastItemExtraBottomDp(base.copy(backgroundOpacity = 0f), isNarrow = false),
+            1e-4f,
+        )
+        assertEquals(
+            7.5f,
+            TodayItemViewBinder.lastItemExtraBottomDp(base.copy(backgroundOpacity = 0f), isNarrow = true),
+            1e-4f,
+        )
+    }
 }

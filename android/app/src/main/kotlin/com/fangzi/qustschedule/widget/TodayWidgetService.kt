@@ -77,6 +77,7 @@ private class TodayRemoteViewsFactory(
             theme = theme,
             nowMs = nowMs,
             isNarrow = isNarrow,
+            isLast = position == items.lastIndex,
         )
     }
 

@@ -146,12 +146,7 @@ class TodayWidgetProvider : AppWidgetProvider() {
                 compact -> 5.0f
                 else -> 6.0f
             }
-            val baseV = when {
-                isNarrow && compact -> 5.5f
-                isNarrow -> 7.5f
-                compact -> 7.0f
-                else -> 10.0f
-            }
+            val baseV = TodayItemViewBinder.baseVerticalPaddingDp(compact, isNarrow)
             val padHDp = maxOf(baseH, sideClearance)
             val padH = dpPx(padHDp)
             val padTop = dpPx(maxOf(baseV, clearance))
@@ -301,7 +296,15 @@ class TodayWidgetProvider : AppWidgetProvider() {
                 for (i in items.indices) {
                     builder.addItem(
                         i.toLong(),
-                        TodayItemViewBinder.buildItemView(context, items[i], style, theme, nowMs, isNarrow),
+                        TodayItemViewBinder.buildItemView(
+                            context,
+                            items[i],
+                            style,
+                            theme,
+                            nowMs,
+                            isNarrow,
+                            isLast = i == items.lastIndex,
+                        ),
                     )
                 }
                 views.setRemoteAdapter(R.id.widget_today_list, builder.build())
