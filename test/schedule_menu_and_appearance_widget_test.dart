@@ -861,31 +861,32 @@ void main() {
       expect(model.prefs.autoFitCellHeight, isTrue);
       expect(scheduleScrollView().physics, isA<NeverScrollableScrollPhysics>());
 
-      // 按住拖动格子高度滑块：进入透视态（面板背景变透明）且自动退出「自动铺满」。
+      // 按住拖动格子高度滑块：进入透视态（背景层整体平滑淡出至 0）且自动退出「自动铺满」。
       final sliderFinder = find.byType(Slider).first;
       final sliderCenter = tester.getCenter(sliderFinder);
       final drag = await tester.startGesture(sliderCenter);
       await drag.moveBy(const Offset(50, 0));
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 110));
 
       expect(model.prefs.autoFitCellHeight, isFalse);
-      final surfaceDuringDrag = tester.widget<AnimatedContainer>(
+      final surfaceMidDrag = tester.widget<FadeTransition>(
         find.byKey(const ValueKey<String>('appearance-sheet-surface')),
       );
-      expect(
-        (surfaceDuringDrag.decoration! as BoxDecoration).color,
-        Colors.transparent,
+      expect(surfaceMidDrag.opacity.value, inExclusiveRange(0.0, 1.0));
+
+      await tester.pump(const Duration(milliseconds: 180));
+      final surfaceDuringDrag = tester.widget<FadeTransition>(
+        find.byKey(const ValueKey<String>('appearance-sheet-surface')),
       );
+      expect(surfaceDuringDrag.opacity.value, closeTo(0.0, 0.01));
 
       await drag.up();
       await tester.pumpAndSettle();
-      final surfaceAfterDrag = tester.widget<AnimatedContainer>(
+      final surfaceAfterDrag = tester.widget<FadeTransition>(
         find.byKey(const ValueKey<String>('appearance-sheet-surface')),
       );
-      expect(
-        (surfaceAfterDrag.decoration! as BoxDecoration).color,
-        isNot(Colors.transparent),
-      );
+      expect(surfaceAfterDrag.opacity.value, closeTo(1.0, 0.01));
 
       // 极端矮屏开启「自动铺满」：触底 minCellHeight 保底并自然降级为可滚动。
       await tester.tap(find.text('自动铺满'));

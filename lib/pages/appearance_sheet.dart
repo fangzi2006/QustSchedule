@@ -4,8 +4,10 @@
 ///  - 「尺寸」：课表格子高度（支持「自动铺满」一屏或手动滑块）与课程文字大小；
 ///  - 「显示」：显示教师、显示上课地点、显示课表备注。
 ///
-/// 拖动滑块时进入「透视态」：面板底色、拖拽条、顶部栏与另一条滑块平滑淡出至透明，
-/// 仅保留当前正在拖动的滑块及数值底衬，方便直接观察底层课表底端与悬浮 Dock 的对齐位置。
+/// 拖动滑块时进入「透视态」：由单一 [AnimationController] 驱动独立背景层、拖拽条、
+/// 顶部栏与非当前滑块同步平滑淡出，避免 `Colors.transparent`（透明黑）逐通道插值与
+/// 阴影穿透造成的黑影闪烁；仅保留当前正在拖动的滑块及同色系 Alpha 渐显的轻底衬，
+/// 方便直接观察底层课表底端与悬浮 Dock 的对齐位置。
 library;
 
 import 'dart:async' show unawaited;
@@ -52,13 +54,31 @@ class _AppearanceSheet extends StatefulWidget {
   State<_AppearanceSheet> createState() => _AppearanceSheetState();
 }
 
-class _AppearanceSheetState extends State<_AppearanceSheet> {
+class _AppearanceSheetState extends State<_AppearanceSheet>
+    with SingleTickerProviderStateMixin {
   static const int _heightDivisions = 35; // 50..120，每格 2px
   static const int _scaleDivisions = 12; // 0.8..1.4，每格 0.05
-  static const Duration _ghostDuration = Duration(milliseconds: 180);
+
+  late final AnimationController _ghostController = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+    reverseDuration: const Duration(milliseconds: 240),
+  );
+  late final Animation<double> _ghostProgress = CurvedAnimation(
+    parent: _ghostController,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInOutCubic,
+  );
+  late final Animation<double> _chromeOpacity = Tween<double>(
+    begin: 1.0,
+    end: 0.0,
+  ).animate(_ghostProgress);
 
   _AppearanceTab _tab = _AppearanceTab.size;
   _DragTarget? _draggingTarget;
+
+  /// 记录最近一次拖动的滑块，在松手淡回期间保持同一条滑块的标题底衬平滑收敛，不瞬间跳变。
+  _DragTarget? _lastDraggedTarget;
 
   /// 上一次是不是停在默认值上：只在"刚刚进入默认值"那一刻震一下。
   bool _heightAtDefault = true;
@@ -68,6 +88,7 @@ class _AppearanceSheetState extends State<_AppearanceSheet> {
 
   @override
   void dispose() {
+    _ghostController.dispose();
     // 关面板（包括点外面关掉）立即落盘，不等防抖定时器。
     unawaited(model.flushAppearance());
     super.dispose();
@@ -108,12 +129,17 @@ class _AppearanceSheetState extends State<_AppearanceSheet> {
 
   void _startDrag(_DragTarget target) {
     if (_draggingTarget == target) return;
-    setState(() => _draggingTarget = target);
+    setState(() {
+      _draggingTarget = target;
+      _lastDraggedTarget = target;
+    });
+    unawaited(_ghostController.forward());
   }
 
   void _endDrag(_DragTarget target) {
     if (_draggingTarget != target) return;
     setState(() => _draggingTarget = null);
+    unawaited(_ghostController.reverse());
   }
 
   @override
@@ -134,92 +160,103 @@ class _AppearanceSheetState extends State<_AppearanceSheet> {
             theme.bottomSheetTheme.backgroundColor ??
             scheme.surfaceContainerLow;
 
-        return AnimatedContainer(
-          key: const ValueKey<String>('appearance-sheet-surface'),
-          duration: _ghostDuration,
-          curve: Curves.easeOutCubic,
-          decoration: BoxDecoration(
-            color: isDragging ? Colors.transparent : surfaceColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            boxShadow: isDragging
-                ? const <BoxShadow>[]
-                : <BoxShadow>[
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.10),
-                      blurRadius: 20,
-                      offset: const Offset(0, -4),
+        return Stack(
+          children: <Widget>[
+            // 独立背景层整体做透明度淡出：卡片底色在离屏层中始终 100% 遮住内部阴影，
+            // 不会因底色变透明而露出实心阴影黑块，也不会出现透明黑 RGB 脏插值。
+            Positioned.fill(
+              child: IgnorePointer(
+                child: FadeTransition(
+                  key: const ValueKey<String>('appearance-sheet-surface'),
+                  opacity: _chromeOpacity,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: surfaceColor,
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(24),
+                      ),
+                      boxShadow: <BoxShadow>[
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.10),
+                          blurRadius: 20,
+                          offset: const Offset(0, -4),
+                        ),
+                      ],
                     ),
-                  ],
-          ),
-          child: SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  // 自定义拖拽条：拖动滑块进入透视态时一并淡出。
-                  IgnorePointer(
-                    ignoring: isDragging,
-                    child: AnimatedOpacity(
-                      opacity: isDragging ? 0.0 : 1.0,
-                      duration: _ghostDuration,
-                      curve: Curves.easeOutCubic,
-                      child: Center(
-                        child: Container(
-                          width: 34,
-                          height: 4,
-                          margin: const EdgeInsets.only(bottom: 10),
-                          decoration: BoxDecoration(
-                            color: scheme.onSurfaceVariant.withValues(
-                              alpha: 0.32,
+                  ),
+                ),
+              ),
+            ),
+            SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    // 自定义拖拽条：与背景层共用同一条淡出曲线。
+                    IgnorePointer(
+                      ignoring: isDragging,
+                      child: FadeTransition(
+                        opacity: _chromeOpacity,
+                        child: Center(
+                          child: Container(
+                            width: 34,
+                            height: 4,
+                            margin: const EdgeInsets.only(bottom: 10),
+                            decoration: BoxDecoration(
+                              color: scheme.onSurfaceVariant.withValues(
+                                alpha: 0.32,
+                              ),
+                              borderRadius: BorderRadius.circular(2),
                             ),
-                            borderRadius: BorderRadius.circular(2),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  // 顶部栏：左侧双页签切换 + 右侧恢复默认。
-                  IgnorePointer(
-                    ignoring: isDragging,
-                    child: AnimatedOpacity(
-                      opacity: isDragging ? 0.0 : 1.0,
-                      duration: _ghostDuration,
-                      curve: Curves.easeOutCubic,
-                      child: Row(
-                        children: <Widget>[
-                          _AppearanceTabBar(
-                            selected: _tab,
-                            onChanged: (next) {
-                              if (_tab == next) return;
-                              setState(() => _tab = next);
-                            },
-                          ),
-                          const Spacer(),
-                          TactileActionButton(
-                            variant: TactileActionVariant.text,
-                            onPressed: _resetCurrentTab,
-                            label: const Text('恢复默认'),
-                          ),
-                        ],
+                    // 顶部栏：左侧双页签切换 + 右侧恢复默认。
+                    IgnorePointer(
+                      ignoring: isDragging,
+                      child: FadeTransition(
+                        opacity: _chromeOpacity,
+                        child: Row(
+                          children: <Widget>[
+                            _AppearanceTabBar(
+                              selected: _tab,
+                              onChanged: (next) {
+                                if (_tab == next) return;
+                                setState(() {
+                                  _tab = next;
+                                  _draggingTarget = null;
+                                });
+                                unawaited(_ghostController.reverse());
+                              },
+                            ),
+                            const Spacer(),
+                            TactileActionButton(
+                              variant: TactileActionVariant.text,
+                              onPressed: _resetCurrentTab,
+                              label: const Text('恢复默认'),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  AnimatedSize(
-                    duration: const Duration(milliseconds: 180),
-                    curve: Curves.easeOutCubic,
-                    alignment: Alignment.topCenter,
-                    child: _tab == _AppearanceTab.size
-                        ? _buildSizeTab(context, isDragging)
-                        : _buildDisplayTab(context),
-                  ),
-                ],
+                    const SizedBox(height: 12),
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      alignment: Alignment.topCenter,
+                      child: _tab == _AppearanceTab.size
+                          ? _buildSizeTab(context, isDragging)
+                          : _buildDisplayTab(context),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
+          ],
         );
       },
     );
@@ -231,20 +268,20 @@ class _AppearanceSheetState extends State<_AppearanceSheet> {
     final shownHeight = autoFit ? liveHeight : model.cellHeight;
     final sliderHeight = clampCellHeight(shownHeight);
 
-    final hideHeightRow =
-        isDragging && _draggingTarget != _DragTarget.cellHeight;
-    final hideScaleRow = isDragging && _draggingTarget != _DragTarget.textScale;
+    final activeTarget = _draggingTarget ?? _lastDraggedTarget;
+    final hideHeightRow = activeTarget == _DragTarget.textScale;
+    final hideScaleRow = activeTarget == _DragTarget.cellHeight;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         IgnorePointer(
-          ignoring: hideHeightRow,
-          child: AnimatedOpacity(
-            opacity: hideHeightRow ? 0.0 : 1.0,
-            duration: _ghostDuration,
-            curve: Curves.easeOutCubic,
+          ignoring: isDragging && hideHeightRow,
+          child: FadeTransition(
+            opacity: hideHeightRow
+                ? _chromeOpacity
+                : const AlwaysStoppedAnimation<double>(1.0),
             child: _SliderRow(
               label: '课表格子高度',
               valueText: '${shownHeight.round()}',
@@ -254,7 +291,9 @@ class _AppearanceSheetState extends State<_AppearanceSheet> {
               defaultValue: defaultCellHeight,
               value: sliderHeight,
               muted: autoFit,
-              ghostActive: _draggingTarget == _DragTarget.cellHeight,
+              ghostProgress: activeTarget == _DragTarget.cellHeight
+                  ? _ghostProgress
+                  : const AlwaysStoppedAnimation<double>(0.0),
               headerExtra: _AutoFitChip(
                 selected: autoFit,
                 onTap: () => model.prefs.setAutoFitCellHeight(!autoFit),
@@ -278,13 +317,13 @@ class _AppearanceSheetState extends State<_AppearanceSheet> {
             ),
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 10),
         IgnorePointer(
-          ignoring: hideScaleRow,
-          child: AnimatedOpacity(
-            opacity: hideScaleRow ? 0.0 : 1.0,
-            duration: _ghostDuration,
-            curve: Curves.easeOutCubic,
+          ignoring: isDragging && hideScaleRow,
+          child: FadeTransition(
+            opacity: hideScaleRow
+                ? _chromeOpacity
+                : const AlwaysStoppedAnimation<double>(1.0),
             child: _SliderRow(
               label: '课程文字大小',
               valueText: '${(model.courseTextScale * 100).round()}%',
@@ -293,7 +332,9 @@ class _AppearanceSheetState extends State<_AppearanceSheet> {
               divisions: _scaleDivisions,
               defaultValue: defaultCourseTextScale,
               value: model.courseTextScale,
-              ghostActive: _draggingTarget == _DragTarget.textScale,
+              ghostProgress: activeTarget == _DragTarget.textScale
+                  ? _ghostProgress
+                  : const AlwaysStoppedAnimation<double>(0.0),
               onChangeStart: (_) => _startDrag(_DragTarget.textScale),
               onChanged: (value) {
                 final atDefault =
@@ -405,7 +446,9 @@ class _TabSegment extends StatelessWidget {
           curve: Curves.easeOutCubic,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
           decoration: BoxDecoration(
-            color: selected ? scheme.surface : Colors.transparent,
+            color: selected
+                ? scheme.surface
+                : scheme.surface.withValues(alpha: 0.0),
             borderRadius: BorderRadius.circular(15),
             boxShadow: selected
                 ? <BoxShadow>[
@@ -464,9 +507,7 @@ class _AutoFitChip extends StatelessWidget {
             color: bg,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color: selected
-                  ? scheme.primary.withValues(alpha: 0.35)
-                  : Colors.transparent,
+              color: scheme.primary.withValues(alpha: selected ? 0.35 : 0.0),
             ),
           ),
           child: Row(
@@ -538,11 +579,11 @@ class _SliderRow extends StatelessWidget {
     required this.divisions,
     required this.defaultValue,
     required this.onChanged,
+    required this.ghostProgress,
     this.onChangeStart,
     this.onChangeEnd,
     this.headerExtra,
     this.muted = false,
-    this.ghostActive = false,
   });
 
   final String label;
@@ -553,11 +594,11 @@ class _SliderRow extends StatelessWidget {
   final int divisions;
   final double defaultValue;
   final ValueChanged<double> onChanged;
+  final Animation<double> ghostProgress;
   final ValueChanged<double>? onChangeStart;
   final ValueChanged<double>? onChangeEnd;
   final Widget? headerExtra;
   final bool muted;
-  final bool ghostActive;
 
   @override
   Widget build(BuildContext context) {
@@ -577,42 +618,47 @@ class _SliderRow extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOutCubic,
-          padding: ghostActive
-              ? const EdgeInsets.symmetric(horizontal: 10, vertical: 4)
-              : EdgeInsets.zero,
-          decoration: BoxDecoration(
-            color: ghostActive
-                ? scheme.surfaceContainerLow.withValues(alpha: 0.90)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
-            border: ghostActive
-                ? Border.all(
-                    color: scheme.outlineVariant.withValues(alpha: 0.5),
-                  )
-                : null,
-          ),
-          child: Row(
-            children: <Widget>[
-              Text(label, style: theme.textTheme.bodyMedium),
-              const Spacer(),
-              if (headerExtra != null && !ghostActive) ...<Widget>[
-                headerExtra!,
-                const SizedBox(width: 10),
-              ],
-              Text(
-                valueText,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  fontFeatures: const <FontFeature>[
-                    FontFeature.tabularFigures(),
-                  ],
+        AnimatedBuilder(
+          animation: ghostProgress,
+          builder: (context, _) {
+            final t = ghostProgress.value;
+            // 固定内边距保持拖动前后滑块 0 像素位移；同色系 Alpha 渐显杜绝灰黑过渡帧。
+            return Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLow.withValues(alpha: 0.92 * t),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: scheme.outlineVariant.withValues(alpha: 0.45 * t),
                 ),
               ),
-            ],
-          ),
+              child: Row(
+                children: <Widget>[
+                  Text(label, style: theme.textTheme.bodyMedium),
+                  const Spacer(),
+                  if (headerExtra != null) ...<Widget>[
+                    IgnorePointer(
+                      ignoring: t > 0.05,
+                      child: Opacity(
+                        opacity: (1.0 - t).clamp(0.0, 1.0),
+                        child: headerExtra,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                  ],
+                  Text(
+                    valueText,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontFeatures: const <FontFeature>[
+                        FontFeature.tabularFigures(),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
         ),
         const SizedBox(height: 6),
         SizedBox(
