@@ -434,8 +434,7 @@ class LicenseTextPage extends StatefulWidget {
   State<LicenseTextPage> createState() => _LicenseTextPageState();
 }
 
-class _LicenseTextPageState extends State<LicenseTextPage>
-    with RouteSettledStateMixin<LicenseTextPage> {
+class _LicenseTextPageState extends State<LicenseTextPage> {
   List<String>? _paragraphs;
   bool _failed = false;
   int _loadGeneration = 0;
@@ -447,7 +446,7 @@ class _LicenseTextPageState extends State<LicenseTextPage>
     if (cached != null) {
       _paragraphs = cached;
     } else {
-      // 立即与入场转场动画并行发起后台加载与 Isolate 分段重排。
+      // 立即发起后台加载与 Isolate 分段重排，数据就绪后立刻展示正文。
       _load();
     }
   }
@@ -459,17 +458,15 @@ class _LicenseTextPageState extends State<LicenseTextPage>
         forceRefresh: forceRefresh,
       );
       if (!mounted || generation != _loadGeneration) return;
-      _paragraphs = paragraphs;
-      _failed = false;
-      if (isRouteSettled) {
-        setState(() {});
-      }
+      setState(() {
+        _paragraphs = paragraphs;
+        _failed = false;
+      });
     } catch (_) {
       if (!mounted || generation != _loadGeneration) return;
-      _failed = true;
-      if (isRouteSettled) {
-        setState(() {});
-      }
+      setState(() {
+        _failed = true;
+      });
     }
   }
 
@@ -486,9 +483,6 @@ class _LicenseTextPageState extends State<LicenseTextPage>
   }
 
   Widget _buildBody(ThemeData theme) {
-    if (!isRouteSettled) {
-      return const DocumentTransitionPlaceholder();
-    }
     if (_failed) {
       return Center(
         child: Padding(
@@ -528,7 +522,7 @@ class _LicenseTextPageState extends State<LicenseTextPage>
     }
     final paragraphs = _paragraphs;
     if (paragraphs == null) {
-      return const Center(child: CircularProgressIndicator());
+      return const DocumentTransitionPlaceholder();
     }
     final textStyle = theme.textTheme.bodySmall?.copyWith(
       fontSize: 13,

@@ -496,26 +496,24 @@ void main() {
         ),
       );
 
-      // 1. 冷打开真实 CHANGELOG.md：滑入期仅展示超轻量骨架且不挂载 SelectionArea，中途点击返回立即响应
+      // 1. 冷打开真实 CHANGELOG.md：未就绪时展示骨架，后台就绪后立即展示真内容且中途返回立即响应
       await tester.tap(find.text('打开真实日志'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 60));
       expect(find.text('更新日志'), findsOneWidget);
-      expect(find.byType(CardListTransitionPlaceholder), findsOneWidget);
-      expect(find.byType(SelectionArea), findsNothing);
       expect(find.byType(CircularProgressIndicator), findsNothing);
 
       await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
       expect(find.text('打开模拟日志'), findsOneWidget);
 
-      // 2. 预加载数据推入：260ms 滑入期同样绝不把重文本/SelectionArea 压入 Frame 0，落稳瞬间直出
+      // 2. 预加载数据推入：数据已就绪时首帧直出真内容，不强制展示 260ms 骨架屏
       await tester.tap(find.text('打开模拟日志'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 90));
-      expect(find.byType(CardListTransitionPlaceholder), findsOneWidget);
-      expect(find.byType(SelectionArea), findsNothing);
-      expect(find.text('v12.0.0'), findsNothing);
+      expect(find.byType(CardListTransitionPlaceholder), findsNothing);
+      expect(find.byType(SelectionArea), findsOneWidget);
+      expect(find.text('v12.0.0'), findsOneWidget);
 
       await tester.pumpAndSettle();
       expect(find.byType(CardListTransitionPlaceholder), findsNothing);
@@ -603,8 +601,6 @@ void main() {
         await tester.tap(find.text('冷打开日志'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
-        expect(find.byType(CardListTransitionPlaceholder), findsOneWidget);
-        expect(find.byType(SelectionArea), findsNothing);
 
         final ctrl = changelogRoute.exposedController!;
         ctrl.reverse();
@@ -623,13 +619,10 @@ void main() {
         await tester.tap(find.byType(BackButton));
         await tester.pumpAndSettle();
 
-        // 2. LicenseTextPage 冷打开：滑入期展示文档骨架，后台并行解码重排，落稳瞬间直出
+        // 2. LicenseTextPage 冷打开：后台并行解码重排，就绪即展示正文（不强等 260ms）
         await tester.tap(find.text('冷打开协议'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 80));
-        expect(find.byType(DocumentTransitionPlaceholder), findsOneWidget);
-        expect(find.byType(SelectionArea), findsNothing);
-
         await tester.pumpAndSettle();
         expect(find.byType(DocumentTransitionPlaceholder), findsNothing);
         expect(find.byType(CircularProgressIndicator), findsNothing);
@@ -710,17 +703,14 @@ void main() {
         ),
       );
 
-      // 1. ChangelogPage 滑入中加载失败 -> 滑入期仍保持骨架，落稳后显示错误并支持点击重试恢复
+      // 1. ChangelogPage 加载失败立即展示错误并支持点击重试恢复
       await tester.tap(find.text('open-changelog-err'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expect(find.byType(CardListTransitionPlaceholder), findsOneWidget);
-      expect(find.text('重试'), findsNothing);
-
-      await tester.pumpAndSettle();
       expect(find.text('重试'), findsOneWidget);
       expect(find.textContaining('无法加载更新日志'), findsOneWidget);
 
+      await tester.pumpAndSettle();
       await tester.tap(find.text('重试'));
       await tester.pumpAndSettle();
       expect(find.text('重试'), findsNothing);
@@ -730,16 +720,14 @@ void main() {
       await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
 
-      // 2. LicenseTextPage 滑入中加载失败 -> 落稳后展示错误与重试按钮，点击重试正常恢复
+      // 2. LicenseTextPage 加载失败立即展示错误与重试按钮，点击重试正常恢复
       await tester.tap(find.text('open-license-err'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expect(find.byType(DocumentTransitionPlaceholder), findsOneWidget);
-      expect(find.text('重试'), findsNothing);
-
-      await tester.pumpAndSettle();
       expect(find.text('协议文件读取失败'), findsOneWidget);
       expect(find.text('重试'), findsOneWidget);
+
+      await tester.pumpAndSettle();
 
       await tester.tap(find.text('重试'));
       await tester.pumpAndSettle();
@@ -1255,12 +1243,11 @@ void main() {
       await tester.tap(find.text('open-reminder'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      // 后台线程状态查询立即与 260ms 滑入动画并行启动，但动画期间不提前提交 UI 状态变更。
+      // 后台线程状态查询立即启动，返回后立刻提交真实权限状态（不强等 260ms）。
       expect(gateway.statusCount, 1);
-      expect(find.text('查询中...'), findsWidgets);
+      expect(find.text('查询中...'), findsNothing);
 
       await tester.pumpAndSettle();
-      // 落稳瞬间直接消费并行查询结果，不发起二次查询，UI 立刻展示真实权限状态。
       expect(gateway.statusCount, 1);
       expect(find.text('查询中...'), findsNothing);
     });
@@ -1472,13 +1459,13 @@ void main() {
           ),
         );
 
-        // 1. ChangelogPage：滑入期间仅骨架占位，绝不提前挂载 SelectionArea 或大段文本
+        // 1. ChangelogPage：数据已就绪时直接显示正文，不强等 260ms 灰骨架
         await tester.tap(find.text('open-changelog'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
-        expect(find.byType(CardListTransitionPlaceholder), findsOneWidget);
-        expect(find.byType(SelectionArea), findsNothing);
-        expect(find.text('v1.1.0'), findsNothing);
+        expect(find.byType(CardListTransitionPlaceholder), findsNothing);
+        expect(find.byType(SelectionArea), findsOneWidget);
+        expect(find.text('v1.1.0'), findsOneWidget);
 
         await tester.pumpAndSettle();
         expect(find.byType(SelectionArea), findsOneWidget);
@@ -1488,17 +1475,14 @@ void main() {
         Navigator.of(tester.element(find.byType(ChangelogPage))).pop();
         await tester.pumpAndSettle();
 
-        // 2. WidgetSettingsPage：滑入期间并行查询已添加数量且不构建重预览舞台，落稳瞬间直出
+        // 2. WidgetSettingsPage：后台计算就绪后立即展示预览舞台与真实计数，不强等 260ms
         expect(widgetGateway.pinnedQueryCount, 0);
         await tester.tap(find.text('open-widget-settings'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
         expect(widgetGateway.pinnedQueryCount, 1);
-        expect(
-          find.byType(PreviewSettingsTransitionPlaceholder),
-          findsOneWidget,
-        );
-        expect(find.byType(DesktopWidgetPreview), findsNothing);
+        expect(find.byType(PreviewSettingsTransitionPlaceholder), findsNothing);
+        expect(find.byType(DesktopWidgetPreview), findsOneWidget);
 
         await tester.pumpAndSettle();
         expect(widgetGateway.pinnedQueryCount, 1);
@@ -1508,12 +1492,12 @@ void main() {
         Navigator.of(tester.element(find.byType(WidgetSettingsPage))).pop();
         await tester.pumpAndSettle();
 
-        // 3. DebugPage：滑入期间不构建 TabBarView/SelectionArea，落稳后直出
+        // 3. DebugPage：内存快照已就绪，首帧直出 TabBarView/SelectionArea，无灰骨架闪烁
         await tester.tap(find.text('open-debug'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
-        expect(find.byType(CardListTransitionPlaceholder), findsOneWidget);
-        expect(find.byType(TabBarView), findsNothing);
+        expect(find.byType(CardListTransitionPlaceholder), findsNothing);
+        expect(find.byType(TabBarView), findsOneWidget);
 
         await tester.pumpAndSettle();
         expect(find.byType(TabBarView), findsOneWidget);

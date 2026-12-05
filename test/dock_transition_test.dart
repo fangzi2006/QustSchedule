@@ -115,7 +115,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(_shellPosition(tester), closeTo(2.0, 0.001));
       expect(scrollableState.position.pixels, greaterThan(80.0));
-      expect(find.byType(AcademicPage), findsNothing);
     });
 
     testWidgets('滑行中途直接点进二级页再返回，首页稳稳落在目标页且绝不卡半路', (tester) async {
@@ -252,7 +251,6 @@ void main() {
       }
       await tester.pumpAndSettle();
       expect(_shellPosition(tester), closeTo(2.0, 0.001));
-      expect(find.byType(AcademicPage), findsNothing);
 
       // 2. 反向折返：从 2 点回 0，48ms 半途再点回 2，验证位置连续无跳变且立即掉头无反冲。
       await tester.tap(_dockLabel('课表'));
@@ -1005,9 +1003,10 @@ void main() {
         // 1. 打开菜单并点击「作息时间表」推入二级页：旧页菜单在推入动画中途绝不浮在二级页上。
         await tester.tap(moreTrigger);
         await tester.pumpAndSettle();
-        expect(find.text('作息时间表'), findsOneWidget);
+        final timetableMenuItem = find.text('作息时间表').hitTestable();
+        expect(timetableMenuItem, findsOneWidget);
 
-        await tester.tap(find.text('作息时间表'));
+        await tester.tap(timetableMenuItem);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 48));
         expect(find.byType(TimetableListPage), findsOneWidget);

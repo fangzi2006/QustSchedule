@@ -14,7 +14,6 @@ import '../src/app_model.dart';
 import '../src/reminder_gateway.dart';
 import '../src/reminder_planner.dart';
 import '../src/reminder_service.dart';
-import '../src/route_settled.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/reminder_permission_tile.dart';
 import '../widgets/section_title.dart';
@@ -31,7 +30,7 @@ class ReminderPage extends StatefulWidget {
 }
 
 class _ReminderPageState extends State<ReminderPage>
-    with WidgetsBindingObserver, RouteSettledStateMixin<ReminderPage> {
+    with WidgetsBindingObserver {
   late final ValueNotifier<ReminderRuntimeStatus?> _statusNotifier =
       ValueNotifier<ReminderRuntimeStatus?>(widget.service.lastStatus);
 
@@ -39,22 +38,13 @@ class _ReminderPageState extends State<ReminderPage>
   bool _running = false;
   int? _queuedLeadMinutes;
   int _statusEpoch = 0;
-  ReminderRuntimeStatus? _pendingStatus;
-  int _pendingStatusEpoch = 0;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // 原生状态查询在 Android ReminderWorker 后台线程执行，立即与 260ms 入场动画并行启动，
-    // 仅将 UI 通知提交对齐到路由落稳后，避免转场中途触发卡片重绘。
-    unawaited(_refreshStatus(deferUntilSettled: true));
-  }
-
-  @override
-  void onRouteSettled() {
-    // 仅提交局部 ValueNotifier，无需触发整页 setState 重建。
-    _flushPendingStatus();
+    // 原生状态查询在 Android ReminderWorker 后台线程执行，返回后立即提交到局部 ValueNotifier。
+    unawaited(_refreshStatus());
   }
 
   @override
@@ -69,26 +59,11 @@ class _ReminderPageState extends State<ReminderPage>
     if (state == AppLifecycleState.resumed) unawaited(_refreshStatus());
   }
 
-  void _flushPendingStatus() {
-    final pending = _pendingStatus;
-    if (pending == null) return;
-    _pendingStatus = null;
-    if (_pendingStatusEpoch == _statusEpoch) {
-      _statusNotifier.value = pending;
-    }
-  }
-
-  Future<void> _refreshStatus({bool deferUntilSettled = false}) async {
+  Future<void> _refreshStatus() async {
     final epoch = ++_statusEpoch;
     try {
       final status = await widget.service.refreshStatus();
       if (!mounted || epoch != _statusEpoch) return;
-      if (deferUntilSettled && !isRouteSettled) {
-        _pendingStatus = status;
-        _pendingStatusEpoch = epoch;
-        return;
-      }
-      _pendingStatus = null;
       _statusNotifier.value = status;
     } catch (_) {
       // 查询异常时保持上次状态，避免未捕获异步异常。

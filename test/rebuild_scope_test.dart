@@ -288,7 +288,9 @@ void main() {
     );
     await tester.pump();
     final hoverCapture = await captureFrames(() async {
-      await hoverGesture.moveTo(tester.getCenter(find.text('教务地址')));
+      await hoverGesture.moveTo(
+        tester.getCenter(find.text('教务地址').hitTestable()),
+      );
       for (var i = 0; i < 4; i++) {
         await tester.pump(const Duration(milliseconds: 16));
       }

@@ -103,7 +103,7 @@ void main() {
       // 1. 点击菜单项进入「作息时间表」
       await tester.tap(find.byIcon(Icons.more_horiz_rounded));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('作息时间表'));
+      await tester.tap(find.text('作息时间表').hitTestable());
       await tester.pumpAndSettle();
       expect(find.byType(TimetableListPage), findsOneWidget);
       await tester.pageBack();
@@ -548,7 +548,7 @@ void main() {
       // 3. 二级页面与非不透明浮层路由展开菜单时点击底层 Dock 坐标位置仍拦截
       await tester.tap(find.byIcon(Icons.more_horiz_rounded));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('作息时间表'));
+      await tester.tap(find.text('作息时间表').hitTestable());
       await tester.pumpAndSettle();
       expect(find.byType(TimetableListPage), findsOneWidget);
 

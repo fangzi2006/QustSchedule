@@ -22,7 +22,6 @@ import '../src/app_version.dart';
 import '../src/preferences_repository.dart';
 import '../src/reminder_gateway.dart';
 import '../src/reminder_service.dart';
-import '../src/route_settled.dart';
 import '../src/term_calendar.dart' show formatIsoDate;
 import '../src/timetable.dart' show formatMonthDayDate;
 import '../src/widget_service.dart';
@@ -467,16 +466,12 @@ class _ReminderAndWidgetCard extends StatefulWidget {
 }
 
 class _ReminderAndWidgetCardState extends State<_ReminderAndWidgetCard>
-    with
-        WidgetsBindingObserver,
-        RouteSettledStateMixin<_ReminderAndWidgetCard> {
+    with WidgetsBindingObserver {
   late final ValueNotifier<ReminderRuntimeStatus?> _statusNotifier =
       ValueNotifier<ReminderRuntimeStatus?>(widget.reminders?.lastStatus);
 
   bool _running = false;
   int _statusEpoch = 0;
-  ReminderRuntimeStatus? _pendingStatus;
-  int _pendingStatusEpoch = 0;
   bool _pendingResumeRefresh = false;
 
   bool get _isTabActive =>
@@ -489,7 +484,7 @@ class _ReminderAndWidgetCardState extends State<_ReminderAndWidgetCard>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (widget.reminders != null) {
-      unawaited(_refreshStatus(deferUntilSettled: true));
+      unawaited(_refreshStatus());
     }
   }
 
@@ -503,16 +498,10 @@ class _ReminderAndWidgetCardState extends State<_ReminderAndWidgetCard>
   }
 
   @override
-  void onRouteSettled() {
-    _flushPendingStatus();
-  }
-
-  @override
   void didUpdateWidget(covariant _ReminderAndWidgetCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.reminders != oldWidget.reminders) {
       _statusEpoch++;
-      _pendingStatus = null;
       _pendingResumeRefresh = false;
       _statusNotifier.value = widget.reminders?.lastStatus;
       if (widget.reminders != null) {
@@ -542,28 +531,13 @@ class _ReminderAndWidgetCardState extends State<_ReminderAndWidgetCard>
     }
   }
 
-  void _flushPendingStatus() {
-    final pending = _pendingStatus;
-    if (pending == null) return;
-    _pendingStatus = null;
-    if (_pendingStatusEpoch == _statusEpoch) {
-      _statusNotifier.value = pending;
-    }
-  }
-
-  Future<void> _refreshStatus({bool deferUntilSettled = false}) async {
+  Future<void> _refreshStatus() async {
     final service = widget.reminders;
     if (service == null) return;
     final epoch = ++_statusEpoch;
     try {
       final status = await service.refreshStatus();
       if (!mounted || epoch != _statusEpoch) return;
-      if (deferUntilSettled && !isRouteSettled) {
-        _pendingStatus = status;
-        _pendingStatusEpoch = epoch;
-        return;
-      }
-      _pendingStatus = null;
       _statusNotifier.value = status;
     } catch (_) {
       // 查询异常时保持上次状态，避免未捕获异步异常。

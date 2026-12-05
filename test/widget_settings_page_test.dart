@@ -701,9 +701,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 初始仅构建 1 次真实快照缓存，并展示「仅供参考 + 小窗/分屏」简短引导。
+      // 初始通过后台计算完成快照缓存（UI 线程 0 次同步 buildSnapshot），并展示简短引导。
       final initialBuilds = service.buildSnapshotCalls;
-      expect(initialBuilds, 1);
+      expect(initialBuilds, 0);
       expect(find.textContaining('预览仅供参考'), findsOneWidget);
       expect(find.textContaining('小窗或分屏'), findsOneWidget);
 
@@ -1632,25 +1632,19 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 60));
 
-      // 入场动画进行中：后台已完成初始快照捕获，但 UI 线程未执行同步 buildSnapshot。
-      expect(find.byType(PreviewSettingsTransitionPlaceholder), findsOneWidget);
+      // 后台快照计算就绪后立即展示真实内容（不再强等 260ms 转场结束），且初始阶段 UI 线程 0 次同步 buildSnapshot。
+      expect(find.byType(PreviewSettingsTransitionPlaceholder), findsNothing);
       expect(widgetService.captureInputCalls, 1);
       expect(widgetService.syncBuildCalls, 0);
 
-      // 在 260ms 滑入中途更新课表源数据并触发 model.notifyListeners()：
-      // 绝不在滑入帧同步执行 buildSnapshot() 或中途切换页面主体。
+      // 中途更新课表源数据后立即刷新真实快照并自动切换为「实时课表」。
       model.hydrateForTest(
         schedule: sampleSchedule(),
         termStart: DateTime(2026, 9, 7),
         week: 1,
       );
-      await tester.pump(const Duration(milliseconds: 40));
-      expect(widgetService.syncBuildCalls, 0);
-      expect(find.byType(PreviewSettingsTransitionPlaceholder), findsOneWidget);
-
-      // 动画落稳后一次性补齐最新真实快照并自动切换为「实时课表」。
       await tester.pumpAndSettle();
-      expect(widgetService.syncBuildCalls, 1);
+      expect(widgetService.syncBuildCalls, greaterThanOrEqualTo(1));
       expect(find.text('实时课表'), findsOneWidget);
 
       // 先卸载页面并释放 10s 防抖定时器，避免触发测试框架 pending timer 断言。

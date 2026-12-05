@@ -97,8 +97,7 @@ class ChangelogPage extends StatefulWidget {
   State<ChangelogPage> createState() => _ChangelogPageState();
 }
 
-class _ChangelogPageState extends State<ChangelogPage>
-    with RouteSettledStateMixin<ChangelogPage> {
+class _ChangelogPageState extends State<ChangelogPage> {
   List<ReleaseLog>? _releases;
   String? _errorMessage;
   int _loadGeneration = 0;
@@ -112,7 +111,7 @@ class _ChangelogPageState extends State<ChangelogPage>
     if (preloaded != null) {
       _releases = preloaded;
     } else {
-      // 立即并行启动后台 I/O 与 Isolate 解析，与 260ms 路由滑入动画完全并行。
+      // 立即并行启动后台 I/O 与 Isolate 解析，数据就绪后立刻展示真内容。
       _loadChangelog(forceRefresh: widget.forceRefresh);
     }
   }
@@ -124,18 +123,15 @@ class _ChangelogPageState extends State<ChangelogPage>
         forceRefresh: forceRefresh,
       );
       if (!mounted || generation != _loadGeneration) return;
-      _releases = parsed;
-      _errorMessage = null;
-      // 入场动画尚未落稳时不触发中途 setState，待 onRouteSettled 一次性挂载。
-      if (isRouteSettled) {
-        setState(() {});
-      }
+      setState(() {
+        _releases = parsed;
+        _errorMessage = null;
+      });
     } catch (e) {
       if (!mounted || generation != _loadGeneration) return;
-      _errorMessage = '无法加载更新日志: $e';
-      if (isRouteSettled) {
-        setState(() {});
-      }
+      setState(() {
+        _errorMessage = '无法加载更新日志: $e';
+      });
     }
   }
 
@@ -153,10 +149,6 @@ class _ChangelogPageState extends State<ChangelogPage>
   }
 
   Widget _buildBody(ThemeData theme) {
-    if (!isRouteSettled) {
-      return const CardListTransitionPlaceholder(cardCount: 2);
-    }
-
     if (_errorMessage != null) {
       return Center(
         child: Padding(
@@ -195,7 +187,7 @@ class _ChangelogPageState extends State<ChangelogPage>
 
     final releases = _releases;
     if (releases == null) {
-      return const Center(child: CircularProgressIndicator());
+      return const CardListTransitionPlaceholder(cardCount: 2);
     }
 
     if (releases.isEmpty) {

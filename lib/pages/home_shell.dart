@@ -14,6 +14,8 @@
 ///  - 非当前页 `IgnorePointer` 断掉点击、`TickerMode` 停掉动画。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../src/app_model.dart';
@@ -74,6 +76,10 @@ class _HomeShellState extends State<HomeShell> {
 
   late int _lastUpdateReadyEvent;
   late int _lastUpdateErrorEvent;
+  Timer? _prebuildAcademicTimer;
+  Timer? _prebuildSettingsTimer;
+  final ValueNotifier<bool> _academicBuiltNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _settingsBuiltNotifier = ValueNotifier<bool>(false);
 
   @override
   void initState() {
@@ -82,6 +88,17 @@ class _HomeShellState extends State<HomeShell> {
     _lastUpdateReadyEvent = flow.backgroundReadyEvent;
     _lastUpdateErrorEvent = flow.backgroundErrorEvent;
     flow.addListener(_onUpdateFlowChanged);
+    // 冷启动首帧仅建课表页；首帧落稳后经独立 ValueNotifier 分批空闲预建学业页与设置页，
+    // 零 HomeShell 重建，首次点击底栏即可零构建延迟无感切入（学业页离屏 isActive: false 不提前发网）。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _prebuildAcademicTimer = Timer(const Duration(milliseconds: 220), () {
+        if (mounted) _ensureAcademicPage();
+      });
+      _prebuildSettingsTimer = Timer(const Duration(milliseconds: 360), () {
+        if (mounted) _ensureSettingsPage();
+      });
+    });
   }
 
   @override
@@ -98,6 +115,10 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   void dispose() {
+    _prebuildAcademicTimer?.cancel();
+    _prebuildSettingsTimer?.cancel();
+    _academicBuiltNotifier.dispose();
+    _settingsBuiltNotifier.dispose();
     widget.model.updateFlow.removeListener(_onUpdateFlowChanged);
     _dockOccupiedHeight.dispose();
     super.dispose();
@@ -153,26 +174,29 @@ class _HomeShellState extends State<HomeShell> {
   /// 缓存实例后切页只动翻页器的位置，页面内容一个字节都不重建。
   late final Widget _schedulePage = SchedulePage(model: widget.model);
 
-  /// 学业页与设置页：**第一次切过去时才建**，建好就一直留着。
-  ///
-  /// 懒建是为了冷启动首帧。但建好之后**不能再扔**——切回来时它们得还在，展开状态与滚动位置才不丢。
-  Widget? _academicPage;
+  /// 学业页与设置页：首帧不建以保障冷启动速度，首帧后经局部 ValueNotifier 空闲分批预建并常驻，
+  /// 不触发 HomeShell 整树重建；若用户更早点击底栏则按需立即建页。
   Widget? _settingsPage;
 
   void _ensureAcademicPage() {
-    if (_academicPage != null) return;
-    setState(() => _academicPage = AcademicPage(model: widget.model));
+    _prebuildAcademicTimer?.cancel();
+    _prebuildAcademicTimer = null;
+    if (!_academicBuiltNotifier.value) {
+      _academicBuiltNotifier.value = true;
+    }
   }
 
   void _ensureSettingsPage() {
-    if (_settingsPage != null) return;
-    setState(
-      () => _settingsPage = SettingsPage(
+    _prebuildSettingsTimer?.cancel();
+    _prebuildSettingsTimer = null;
+    if (_settingsPage == null) {
+      _settingsPage = SettingsPage(
         model: widget.model,
         reminders: widget.reminders,
         desktopWidgets: widget.desktopWidgets,
-      ),
-    );
+      );
+      _settingsBuiltNotifier.value = true;
+    }
   }
 
   void _ensurePageForIndex(int index) {
@@ -188,8 +212,6 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     final topInset = MediaQuery.paddingOf(context).top + kToolbarHeight;
-    final Widget? academicPage = _academicPage;
-    final Widget? settingsPage = _settingsPage;
 
     return Scaffold(
       // 主壳三个 Tab 均无页内输入框，输入法只在弹窗或二级页弹出；
@@ -205,10 +227,23 @@ class _HomeShellState extends State<HomeShell> {
                 index: _index,
                 pages: <Widget>[
                   _schedulePage,
-                  // 还没建时给个空位：横向轨道上留出它的位置，
-                  // 滑过去之前会先把它建好。
-                  academicPage ?? const SizedBox.shrink(),
-                  settingsPage ?? const SizedBox.shrink(),
+                  // 还没建时给个空位：空闲预建或首次切入时局部挂载并常驻，
+                  // 离屏态传 isActive: false 避免未切入学业页就提前发网。
+                  ValueListenableBuilder<bool>(
+                    valueListenable: _academicBuiltNotifier,
+                    builder: (_, built, _) => built
+                        ? AcademicPage(
+                            model: widget.model,
+                            isActive: _index == 1,
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                  ValueListenableBuilder<bool>(
+                    valueListenable: _settingsBuiltNotifier,
+                    builder: (_, built, _) => built
+                        ? (_settingsPage ?? const SizedBox.shrink())
+                        : const SizedBox.shrink(),
+                  ),
                 ],
               ),
             ),
