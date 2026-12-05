@@ -1632,19 +1632,23 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 60));
 
-      // 后台快照计算就绪后立即展示真实内容（不再强等 260ms 转场结束），且初始阶段 UI 线程 0 次同步 buildSnapshot。
-      expect(find.byType(PreviewSettingsTransitionPlaceholder), findsNothing);
+      // 入场动画进行中：后台已完成初始快照捕获，但滑入期保持骨架不中途 setState 抢帧。
+      expect(find.byType(PreviewSettingsTransitionPlaceholder), findsOneWidget);
       expect(widgetService.captureInputCalls, 1);
       expect(widgetService.syncBuildCalls, 0);
 
-      // 中途更新课表源数据后立即刷新真实快照并自动切换为「实时课表」。
+      // 中途更新课表源数据后延后到落稳时一次性刷新并自动切换为「实时课表」。
       model.hydrateForTest(
         schedule: sampleSchedule(),
         termStart: DateTime(2026, 9, 7),
         week: 1,
       );
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(widgetService.syncBuildCalls, 0);
+      expect(find.byType(PreviewSettingsTransitionPlaceholder), findsOneWidget);
+
       await tester.pumpAndSettle();
-      expect(widgetService.syncBuildCalls, greaterThanOrEqualTo(1));
+      expect(widgetService.syncBuildCalls, 1);
       expect(find.text('实时课表'), findsOneWidget);
 
       // 先卸载页面并释放 10s 防抖定时器，避免触发测试框架 pending timer 断言。

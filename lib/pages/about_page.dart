@@ -417,14 +417,16 @@ class LicenseTextPage extends StatefulWidget {
     return future;
   }
 
+  static const int _isolateThresholdBytes = 64 * 1024;
+
   static Future<List<String>> _loadAndReflow() async {
     final data = await rootBundle.load('LICENSE');
     final bytes = Uint8List.fromList(
       data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
     );
-    final paragraphs = await runInBackground<List<String>>(
-      () => reflowLicenseBytes(bytes),
-    );
+    final paragraphs = bytes.length >= _isolateThresholdBytes
+        ? await runInBackground<List<String>>(() => reflowLicenseBytes(bytes))
+        : reflowLicenseBytes(bytes);
     final unmodifiable = List<String>.unmodifiable(paragraphs);
     _cachedParagraphs = unmodifiable;
     return unmodifiable;
@@ -446,7 +448,6 @@ class _LicenseTextPageState extends State<LicenseTextPage> {
     if (cached != null) {
       _paragraphs = cached;
     } else {
-      // 立即发起后台加载与 Isolate 分段重排，数据就绪后立刻展示正文。
       _load();
     }
   }

@@ -68,14 +68,20 @@ class ChangelogPage extends StatefulWidget {
     return future;
   }
 
+  static const int _isolateThresholdBytes = 64 * 1024;
+
   static Future<List<ReleaseLog>> _loadAndParseReleases() async {
     final data = await rootBundle.load('CHANGELOG.md');
     final bytes = Uint8List.fromList(
       data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
     );
-    final parsed = await runInBackground<List<ReleaseLog>>(
-      () => parseChangelogBytes(bytes),
-    );
+    // 小于 64KB 的更新日志直接同步解析（约 1ms），避免 Android 冷启动 Isolate 20~40ms
+    // 派生延迟导致数据落入转场动画正中央引发掉帧；超大文件仍卸载到后台 Isolate。
+    final parsed = bytes.length >= _isolateThresholdBytes
+        ? await runInBackground<List<ReleaseLog>>(
+            () => parseChangelogBytes(bytes),
+          )
+        : parseChangelogBytes(bytes);
     final unmodifiable = List<ReleaseLog>.unmodifiable(parsed);
     _cachedReleases = unmodifiable;
     return unmodifiable;
@@ -99,6 +105,7 @@ class ChangelogPage extends StatefulWidget {
 
 class _ChangelogPageState extends State<ChangelogPage> {
   List<ReleaseLog>? _releases;
+  List<_ChangelogRow> _rows = const <_ChangelogRow>[];
   String? _errorMessage;
   int _loadGeneration = 0;
 
@@ -109,11 +116,15 @@ class _ChangelogPageState extends State<ChangelogPage> {
         widget.initialReleases ??
         (!widget.forceRefresh ? ChangelogPage._cachedReleases : null);
     if (preloaded != null) {
-      _releases = preloaded;
+      _setReleases(preloaded);
     } else {
-      // 立即并行启动后台 I/O 与 Isolate 解析，数据就绪后立刻展示真内容。
       _loadChangelog(forceRefresh: widget.forceRefresh);
     }
+  }
+
+  void _setReleases(List<ReleaseLog> releases) {
+    _releases = releases;
+    _rows = _flattenReleases(releases);
   }
 
   Future<void> _loadChangelog({required bool forceRefresh}) async {
@@ -124,7 +135,7 @@ class _ChangelogPageState extends State<ChangelogPage> {
       );
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
-        _releases = parsed;
+        _setReleases(parsed);
         _errorMessage = null;
       });
     } catch (e) {
@@ -174,6 +185,7 @@ class _ChangelogPageState extends State<ChangelogPage> {
                   setState(() {
                     _errorMessage = null;
                     _releases = null;
+                    _rows = const <_ChangelogRow>[];
                   });
                   _loadChangelog(forceRefresh: true);
                 },
@@ -194,189 +206,450 @@ class _ChangelogPageState extends State<ChangelogPage> {
       return const Center(child: Text('暂无更新日志记录'));
     }
 
-    return SelectionArea(
-      child: ListView.separated(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-        itemCount: releases.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 12),
-        itemBuilder: (context, index) =>
-            _ReleaseLogCard(release: releases[index]),
-      ),
+    final cardColor =
+        theme.cardTheme.color ?? theme.colorScheme.surfaceContainerLowest;
+    final currentSide = BorderSide(
+      color: theme.colorScheme.primary,
+      width: 1.5,
     );
-  }
-}
-
-class _ReleaseLogCard extends StatelessWidget {
-  const _ReleaseLogCard({required this.release});
-
-  final ReleaseLog release;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isCurrentVersion = appVersion != '-' && release.version == appVersion;
+    final normalSide = BorderSide(
+      color: theme.colorScheme.outlineVariant.withValues(alpha: 0.4),
+      width: 1.0,
+    );
     final descBaseStyle = theme.textTheme.bodyMedium?.copyWith(
       color: theme.colorScheme.onSurfaceVariant,
       height: 1.5,
     );
     final itemBaseStyle = theme.textTheme.bodyMedium?.copyWith(height: 1.45);
+    final bulletDotColor = theme.colorScheme.primary.withValues(alpha: 0.7);
 
-    return Card(
-      // 卡片内部全为带 16px 内边距的纯展示内容、无点击水波纹，关闭抗锯齿圆角裁剪减少光栅开销。
-      clipBehavior: Clip.none,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: isCurrentVersion
-            ? BorderSide(color: theme.colorScheme.primary, width: 1.5)
-            : BorderSide(
-                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.4),
-                width: 1.0,
-              ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // 版本标题栏
-            Row(
-              children: [
-                Text(
-                  'v${release.version}',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
-                    color: isCurrentVersion
-                        ? theme.colorScheme.primary
-                        : theme.colorScheme.onSurface,
-                  ),
-                ),
-                if (isCurrentVersion) ...[
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2.5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.primary,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      '当前版本',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        color: theme.colorScheme.onPrimary,
-                      ),
-                    ),
-                  ),
-                ],
-                const Spacer(),
-                if (release.date.isNotEmpty)
-                  Text(
-                    release.date,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.hintColor,
-                    ),
-                  ),
-              ],
-            ),
-            // 核心亮点速览 Callout 引用框
-            if (release.description.isNotEmpty) ...[
-              Container(
-                width: double.infinity,
-                margin: const EdgeInsets.only(top: 10),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: isCurrentVersion
-                      ? theme.colorScheme.primary.withValues(alpha: 0.05)
-                      : theme.colorScheme.surfaceContainerHighest.withValues(
-                          alpha: 0.35,
-                        ),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: isCurrentVersion
-                        ? theme.colorScheme.primary.withValues(alpha: 0.2)
-                        : theme.colorScheme.outlineVariant.withValues(
-                            alpha: 0.3,
-                          ),
-                  ),
-                ),
-                child: Text.rich(
-                  release.descriptionSegments != null
-                      ? buildTextSpanFromSegments(
-                          release.descriptionSegments!,
-                          baseStyle: descBaseStyle,
-                        )
-                      : buildFormattedTextSpan(
-                          context,
-                          release.description,
-                          baseStyle: descBaseStyle,
-                        ),
-                ),
-              ),
-            ],
-            // 各小节分类 (新增 / 优化 / 修复 等)
-            for (final section in release.sections) ...[
-              const SizedBox(height: 14),
-              if (section.title.isNotEmpty) ...[
-                ChangelogCategoryBadge(
-                  title: section.title,
-                  backgroundAlpha: 0.1,
-                ),
-                const SizedBox(height: 8),
-              ],
-              for (var i = 0; i < section.items.length; i++) ...[
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(
-                          top: 7,
-                          right: 8,
-                          left: 2,
-                        ),
-                        child: Container(
-                          width: 5,
-                          height: 5,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: theme.colorScheme.primary.withValues(
-                              alpha: 0.7,
-                            ),
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        child: Text.rich(
-                          section.itemSegments != null &&
-                                  i < section.itemSegments!.length
-                              ? buildTextSpanFromSegments(
-                                  section.itemSegments![i],
-                                  baseStyle: itemBaseStyle,
-                                )
-                              : buildFormattedTextSpan(
-                                  context,
-                                  section.items[i],
-                                  baseStyle: itemBaseStyle,
-                                ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ],
-          ],
+    // 行级懒构建：将每个版本卡拆分为标题/亮点/分类/单条条目等轻量切片，
+    // 首帧仅构建与排版视口内可见的 6~8 行，彻底消除单个超长版本卡一次性建树卡顿。
+    return SelectionArea(
+      child: ListView.builder(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        itemCount: _rows.length,
+        itemBuilder: (context, index) => _buildRow(
+          context,
+          theme,
+          _rows[index],
+          cardColor: cardColor,
+          currentSide: currentSide,
+          normalSide: normalSide,
+          descBaseStyle: descBaseStyle,
+          itemBaseStyle: itemBaseStyle,
+          bulletDotColor: bulletDotColor,
         ),
       ),
     );
   }
+
+  Widget _buildRow(
+    BuildContext context,
+    ThemeData theme,
+    _ChangelogRow row, {
+    required Color cardColor,
+    required BorderSide currentSide,
+    required BorderSide normalSide,
+    required TextStyle? descBaseStyle,
+    required TextStyle? itemBaseStyle,
+    required Color bulletDotColor,
+  }) {
+    if (row is _ChangelogGapRow) {
+      return const SizedBox(height: 12);
+    }
+
+    final isCurrent = appVersion != '-' && row.version == appVersion;
+    final side = isCurrent ? currentSide : normalSide;
+    final EdgeInsets padding = EdgeInsets.fromLTRB(
+      16,
+      row.isFirst ? 16 : row.topSpacing,
+      16,
+      row.isLast ? 16 : row.bottomSpacing,
+    );
+
+    final Widget content = switch (row) {
+      _ChangelogHeaderRow() => Row(
+        children: <Widget>[
+          Text(
+            'v${row.version}',
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.bold,
+              color: isCurrent
+                  ? theme.colorScheme.primary
+                  : theme.colorScheme.onSurface,
+            ),
+          ),
+          if (isCurrent) ...<Widget>[
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.primary,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                '当前版本',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  color: theme.colorScheme.onPrimary,
+                ),
+              ),
+            ),
+          ],
+          const Spacer(),
+          if (row.date.isNotEmpty)
+            Text(
+              row.date,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.hintColor,
+              ),
+            ),
+        ],
+      ),
+      _ChangelogDescriptionRow() => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: isCurrent
+              ? theme.colorScheme.primary.withValues(alpha: 0.05)
+              : theme.colorScheme.surfaceContainerHighest.withValues(
+                  alpha: 0.35,
+                ),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: isCurrent
+                ? theme.colorScheme.primary.withValues(alpha: 0.2)
+                : theme.colorScheme.outlineVariant.withValues(alpha: 0.3),
+          ),
+        ),
+        child: Text.rich(
+          row.segments != null
+              ? buildTextSpanFromSegments(
+                  row.segments!,
+                  baseStyle: descBaseStyle,
+                )
+              : buildFormattedTextSpan(
+                  context,
+                  row.description,
+                  baseStyle: descBaseStyle,
+                ),
+        ),
+      ),
+      _ChangelogSectionRow() => Align(
+        alignment: Alignment.centerLeft,
+        child: ChangelogCategoryBadge(title: row.title, backgroundAlpha: 0.1),
+      ),
+      _ChangelogBulletRow() => Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.only(top: 7, right: 8, left: 2),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: bulletDotColor,
+              ),
+              child: const SizedBox(width: 5, height: 5),
+            ),
+          ),
+          Expanded(
+            child: Text.rich(
+              row.segments != null
+                  ? buildTextSpanFromSegments(
+                      row.segments!,
+                      baseStyle: itemBaseStyle,
+                    )
+                  : buildFormattedTextSpan(
+                      context,
+                      row.text,
+                      baseStyle: itemBaseStyle,
+                    ),
+            ),
+          ),
+        ],
+      ),
+      _ChangelogGapRow() => const SizedBox.shrink(),
+    };
+
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: cardColor,
+        shape: _ChangelogSliceShape(
+          isFirst: row.isFirst,
+          isLast: row.isLast,
+          radius: 20,
+          side: side,
+        ),
+      ),
+      child: Padding(padding: padding, child: content),
+    );
+  }
+}
+
+sealed class _ChangelogRow {
+  const _ChangelogRow({
+    required this.version,
+    required this.isFirst,
+    required this.isLast,
+    this.topSpacing = 0,
+    this.bottomSpacing = 0,
+  });
+
+  final String version;
+  final bool isFirst;
+  final bool isLast;
+  final double topSpacing;
+  final double bottomSpacing;
+}
+
+final class _ChangelogGapRow extends _ChangelogRow {
+  const _ChangelogGapRow() : super(version: '', isFirst: false, isLast: false);
+}
+
+final class _ChangelogHeaderRow extends _ChangelogRow {
+  const _ChangelogHeaderRow({
+    required super.version,
+    required this.date,
+    required super.isLast,
+  }) : super(isFirst: true);
+
+  final String date;
+}
+
+final class _ChangelogDescriptionRow extends _ChangelogRow {
+  const _ChangelogDescriptionRow({
+    required super.version,
+    required this.description,
+    required this.segments,
+    required super.isLast,
+  }) : super(isFirst: false, topSpacing: 10);
+
+  final String description;
+  final List<FormattedSegment>? segments;
+}
+
+final class _ChangelogSectionRow extends _ChangelogRow {
+  const _ChangelogSectionRow({
+    required super.version,
+    required this.title,
+    required super.isLast,
+  }) : super(isFirst: false, topSpacing: 14, bottomSpacing: 8);
+
+  final String title;
+}
+
+final class _ChangelogBulletRow extends _ChangelogRow {
+  const _ChangelogBulletRow({
+    required super.version,
+    required this.text,
+    required this.segments,
+    required super.isLast,
+    super.topSpacing = 0,
+    super.bottomSpacing = 6,
+  }) : super(isFirst: false);
+
+  final String text;
+  final List<FormattedSegment>? segments;
+}
+
+List<_ChangelogRow> _flattenReleases(List<ReleaseLog> releases) {
+  final rows = <_ChangelogRow>[];
+  for (var r = 0; r < releases.length; r++) {
+    if (r > 0) rows.add(const _ChangelogGapRow());
+    final release = releases[r];
+    final cardRows = <_ChangelogRow>[];
+
+    final hasDesc = release.description.isNotEmpty;
+    final hasSections = release.sections.any(
+      (s) => s.title.isNotEmpty || s.items.isNotEmpty,
+    );
+    cardRows.add(
+      _ChangelogHeaderRow(
+        version: release.version,
+        date: release.date,
+        isLast: !hasDesc && !hasSections,
+      ),
+    );
+    if (hasDesc) {
+      cardRows.add(
+        _ChangelogDescriptionRow(
+          version: release.version,
+          description: release.description,
+          segments: release.descriptionSegments,
+          isLast: !hasSections,
+        ),
+      );
+    }
+    for (final section in release.sections) {
+      final hasTitle = section.title.isNotEmpty;
+      if (hasTitle) {
+        cardRows.add(
+          _ChangelogSectionRow(
+            version: release.version,
+            title: section.title,
+            isLast: false,
+          ),
+        );
+      }
+      for (var i = 0; i < section.items.length; i++) {
+        final segs =
+            section.itemSegments != null && i < section.itemSegments!.length
+            ? section.itemSegments![i]
+            : null;
+        cardRows.add(
+          _ChangelogBulletRow(
+            version: release.version,
+            text: section.items[i],
+            segments: segs,
+            isLast: false,
+            topSpacing: !hasTitle && i == 0 ? 14 : 0,
+            bottomSpacing: 6,
+          ),
+        );
+      }
+    }
+
+    // 修正末行 isLast 标记（供底部圆角与底边框绘制）。
+    if (cardRows.length > 1) {
+      final last = cardRows.removeLast();
+      cardRows.add(switch (last) {
+        _ChangelogHeaderRow() => _ChangelogHeaderRow(
+          version: last.version,
+          date: last.date,
+          isLast: true,
+        ),
+        _ChangelogDescriptionRow() => _ChangelogDescriptionRow(
+          version: last.version,
+          description: last.description,
+          segments: last.segments,
+          isLast: true,
+        ),
+        _ChangelogSectionRow() => _ChangelogSectionRow(
+          version: last.version,
+          title: last.title,
+          isLast: true,
+        ),
+        _ChangelogBulletRow() => _ChangelogBulletRow(
+          version: last.version,
+          text: last.text,
+          segments: last.segments,
+          isLast: true,
+          topSpacing: last.topSpacing,
+          bottomSpacing: 0,
+        ),
+        _ChangelogGapRow() => last,
+      });
+    }
+    rows.addAll(cardRows);
+  }
+  return rows;
+}
+
+class _ChangelogSliceShape extends OutlinedBorder {
+  const _ChangelogSliceShape({
+    required this.isFirst,
+    required this.isLast,
+    required this.radius,
+    super.side,
+  });
+
+  final bool isFirst;
+  final bool isLast;
+  final double radius;
+
+  @override
+  OutlinedBorder copyWith({BorderSide? side}) => _ChangelogSliceShape(
+    isFirst: isFirst,
+    isLast: isLast,
+    radius: radius,
+    side: side ?? this.side,
+  );
+
+  @override
+  Path getOuterPath(Rect rect, {TextDirection? textDirection}) {
+    final r = Radius.circular(radius);
+    if (isFirst && isLast) {
+      return Path()..addRRect(RRect.fromRectAndRadius(rect, r));
+    }
+    if (isFirst) {
+      return Path()
+        ..addRRect(RRect.fromRectAndCorners(rect, topLeft: r, topRight: r));
+    }
+    if (isLast) {
+      return Path()..addRRect(
+        RRect.fromRectAndCorners(rect, bottomLeft: r, bottomRight: r),
+      );
+    }
+    return Path()..addRect(rect);
+  }
+
+  @override
+  Path getInnerPath(Rect rect, {TextDirection? textDirection}) =>
+      getOuterPath(rect, textDirection: textDirection);
+
+  @override
+  void paint(Canvas canvas, Rect rect, {TextDirection? textDirection}) {
+    if (side.style == BorderStyle.none || side.width <= 0) return;
+    final paint = side.toPaint();
+    final half = side.width / 2;
+    final left = rect.left + half;
+    final top = rect.top + half;
+    final right = rect.right - half;
+    final bottom = rect.bottom - half;
+    final rVal = (radius - half) > 0 ? radius - half : 0.0;
+    final r = Radius.circular(rVal);
+
+    if (isFirst && isLast) {
+      canvas.drawRRect(
+        RRect.fromLTRBAndCorners(
+          left,
+          top,
+          right,
+          bottom,
+          topLeft: r,
+          topRight: r,
+          bottomLeft: r,
+          bottomRight: r,
+        ),
+        paint,
+      );
+      return;
+    }
+    if (isFirst) {
+      final path = Path()
+        ..moveTo(left, rect.bottom)
+        ..lineTo(left, top + rVal)
+        ..arcToPoint(Offset(left + rVal, top), radius: r, clockwise: true)
+        ..lineTo(right - rVal, top)
+        ..arcToPoint(Offset(right, top + rVal), radius: r, clockwise: true)
+        ..lineTo(right, rect.bottom);
+      canvas.drawPath(path, paint);
+      return;
+    }
+    if (isLast) {
+      final path = Path()
+        ..moveTo(left, rect.top)
+        ..lineTo(left, bottom - rVal)
+        ..arcToPoint(Offset(left + rVal, bottom), radius: r, clockwise: false)
+        ..lineTo(right - rVal, bottom)
+        ..arcToPoint(Offset(right, bottom - rVal), radius: r, clockwise: false)
+        ..lineTo(right, rect.top);
+      canvas.drawPath(path, paint);
+      return;
+    }
+    canvas.drawLine(Offset(left, rect.top), Offset(left, rect.bottom), paint);
+    canvas.drawLine(Offset(right, rect.top), Offset(right, rect.bottom), paint);
+  }
+
+  @override
+  ShapeBorder scale(double t) => _ChangelogSliceShape(
+    isFirst: isFirst,
+    isLast: isLast,
+    radius: radius * t,
+    side: side.scale(t),
+  );
 }
 
 class ReleaseLog {

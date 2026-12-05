@@ -1475,14 +1475,17 @@ void main() {
         Navigator.of(tester.element(find.byType(ChangelogPage))).pop();
         await tester.pumpAndSettle();
 
-        // 2. WidgetSettingsPage：后台计算就绪后立即展示预览舞台与真实计数，不强等 260ms
+        // 2. WidgetSettingsPage：滑入期间并行查询已添加数量且不中途抢帧重绘，落稳瞬间直出
         expect(widgetGateway.pinnedQueryCount, 0);
         await tester.tap(find.text('open-widget-settings'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
         expect(widgetGateway.pinnedQueryCount, 1);
-        expect(find.byType(PreviewSettingsTransitionPlaceholder), findsNothing);
-        expect(find.byType(DesktopWidgetPreview), findsOneWidget);
+        expect(
+          find.byType(PreviewSettingsTransitionPlaceholder),
+          findsOneWidget,
+        );
+        expect(find.byType(DesktopWidgetPreview), findsNothing);
 
         await tester.pumpAndSettle();
         expect(widgetGateway.pinnedQueryCount, 1);

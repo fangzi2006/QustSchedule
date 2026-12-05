@@ -252,26 +252,23 @@ void main() {
         ),
       );
 
-      final card = tester.widget<Card>(find.byType(Card).first);
-      expect(card.elevation, isNull);
-      expect(card.color, isNull);
-      final shape = card.shape as RoundedRectangleBorder;
+      final sliceBox = tester.widget<DecoratedBox>(
+        find
+            .ancestor(
+              of: find.text('v$currentVer'),
+              matching: find.byType(DecoratedBox),
+            )
+            .first,
+      );
+      final decoration = sliceBox.decoration as ShapeDecoration;
+      expect(decoration.color, theme.colorScheme.surfaceContainerLowest);
+      final shape = decoration.shape as OutlinedBorder;
       final expectsCurrent = appVersion != '-';
       expect(shape.side.width, expectsCurrent ? 1.5 : 1.0);
       if (expectsCurrent) {
         expect(shape.side.color, theme.colorScheme.primary);
         expect(find.text('当前版本'), findsOneWidget);
       }
-      final material = tester.widget<Material>(
-        find
-            .descendant(
-              of: find.byType(Card).first,
-              matching: find.byType(Material),
-            )
-            .first,
-      );
-      expect(material.elevation, 0);
-      expect(material.color, theme.colorScheme.surfaceContainerLowest);
       expect(find.text('v$currentVer'), findsOneWidget);
       expect(find.textContaining('核心亮点速览'), findsOneWidget);
     });
@@ -306,7 +303,7 @@ void main() {
       expect(find.text('v$latestVersion'), findsOneWidget);
     });
 
-    testWidgets('原生 ListView.separated 按视口懒构建大量版本卡片、无伪加载底栏且关闭无意义卡片裁剪', (
+    testWidgets('行级 ListView.builder 按视口懒构建大量版本切片、无伪加载底栏且零冗余卡片裁剪', (
       tester,
     ) async {
       final manyReleases = <ReleaseLog>[
@@ -325,13 +322,11 @@ void main() {
         MaterialApp(home: ChangelogPage(initialReleases: manyReleases)),
       );
 
-      // 已落稳路由首帧即渲染视口内卡片，无人工分页底栏转圈，远端离屏卡片不会提前建树
+      // 首帧即按视口行级懒构建，无人工分页底栏转圈，远端离屏版本不会提前建树
       expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byType(Card), findsNothing);
       expect(find.text('v20.0.0'), findsOneWidget);
       expect(find.text('v1.0.0'), findsNothing);
-
-      final firstCard = tester.widget<Card>(find.byType(Card).first);
-      expect(firstCard.clipBehavior, Clip.none);
 
       // 向下滚动时按需懒构建后续全部版本
       await tester.scrollUntilVisible(
