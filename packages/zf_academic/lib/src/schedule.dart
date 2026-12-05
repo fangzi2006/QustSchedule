@@ -13,10 +13,22 @@ import 'util.dart' show field, firstOf, number, rowKey;
 const List<String> _yearNames = ['xnm', 'xnd', 'ddlXN', 'xn'];
 const List<String> _semesterNames = ['xqm', 'xqd', 'ddlXQ', 'xq'];
 
+final RegExp _semesterDigitRe = RegExp(r'^[123]$');
+final RegExp _leadingFourDigitsRe = RegExp(r'^\d{4}');
+final RegExp _commaSplitRe = RegExp(r'[,，、]');
+final RegExp _trimNonDigitsRe = RegExp(r'^[^\d]+|[^\d]+$');
+final RegExp _periodRangeRe = RegExp(r'^\s*(\d+)(?:\s*-\s*(\d+))?\s*$');
+final RegExp _weekDashRe = RegExp(r'[—－~～]|至|到');
+final RegExp _weekAllRe = RegExp(r'\((?:周|全)\)');
+final RegExp _weekBracketsRe = RegExp(r'[\[\]]');
+final RegExp _weekTokenRe = RegExp(
+  r'(\d+(?:\s*-\s*\d+)?(?:\s*[,，、]\s*\d+(?:\s*-\s*\d+)?)*)\s*(?:\(([单双])(?:周)?\))?\s*周?(?:\(([单双])(?:周)?\))?',
+);
+
 /// 学期下拉框里的编码值 → 第几学期。`xqm` 用编码表，其它字段只接受裸的 1/2/3。
 int? _semesterPart(String name, String value) {
   if (name.split('\$').last == 'xqm') return zfCodeToSemester[value];
-  return RegExp(r'^[123]$').hasMatch(value) ? int.parse(value) : null;
+  return _semesterDigitRe.hasMatch(value) ? int.parse(value) : null;
 }
 
 List<Term> _uniqueById(List<Term> items) {
@@ -29,8 +41,9 @@ List<Term> _uniqueById(List<Term> items) {
 
 /// 收集页面里所有可选学期。先看能否直接从某个 option 文本解析，再回退到"学年 × 学期"组合。
 List<Term> termsFromHtml(String html) {
+  final tags = allTags(html);
   final combined = <Term>[];
-  for (final node in allTags(html)) {
+  for (final node in tags) {
     if (node.tag != 'option' || node.attrs.containsKey('disabled')) continue;
     final parsed = parseTerm(node.attrs['value'] ?? '') ??
         parseTerm(stripTags(innerOf(html, node)));
@@ -40,7 +53,7 @@ List<Term> termsFromHtml(String html) {
 
   final years = <int>[];
   final parts = <int>[];
-  for (final element in allTags(html)) {
+  for (final element in tags) {
     if (element.tag != 'select') continue;
     final name = (element.attrs['name'] ?? '').split('\$').last;
     if (!_yearNames.contains(name) && !_semesterNames.contains(name)) continue;
@@ -50,7 +63,7 @@ List<Term> termsFromHtml(String html) {
         continue;
       }
       final value = option.attrs['value'] ?? '';
-      if (_yearNames.contains(name) && RegExp(r'^\d{4}').hasMatch(value)) {
+      if (_yearNames.contains(name) && _leadingFourDigitsRe.hasMatch(value)) {
         years.add(int.parse(value.substring(0, 4)));
       }
       if (_semesterNames.contains(name)) {
@@ -118,9 +131,9 @@ Term? selectedTermFromHtml(String html) {
 /// 再做区间解析——TS 版的正则遇到 `节` 后缀会直接跳过该行。
 List<(int, int)> periods(String value) {
   final numbers = <int>{};
-  for (final piece in value.replaceAll('—', '-').split(RegExp(r'[,，、]'))) {
-    final cleaned = piece.replaceAll(RegExp(r'^[^\d]+|[^\d]+$'), '');
-    final match = RegExp(r'^\s*(\d+)(?:\s*-\s*(\d+))?\s*$').firstMatch(cleaned);
+  for (final piece in value.replaceAll('—', '-').split(_commaSplitRe)) {
+    final cleaned = piece.replaceAll(_trimNonDigitsRe, '');
+    final match = _periodRangeRe.firstMatch(cleaned);
     if (match == null) continue;
     final start = int.parse(match.group(1)!);
     final end = int.parse(match.group(2) ?? match.group(1)!);
@@ -148,23 +161,28 @@ List<int> tryParseWeeks(String value) {
   final normalized = value
       .replaceAll('（', '(')
       .replaceAll('）', ')')
-      .replaceAll(RegExp(r'[—－~～]|至|到'), '-')
+      .replaceAll(_weekDashRe, '-')
       .replaceAll('第', '')
-      .replaceAll(RegExp(r'\((?:周|全)\)'), '周')
+      .replaceAll(_weekAllRe, '周')
       .replaceAll('(周)', '周')
-      .replaceAll(RegExp(r'[\[\]]'), '');
+      .replaceAll(_weekBracketsRe, '');
   final result = <int>{};
-  final pattern = RegExp(
-    r'(\d+(?:\s*-\s*\d+)?(?:\s*[,，、]\s*\d+(?:\s*-\s*\d+)?)*)\s*(?:\(([单双])(?:周)?\))?\s*周?(?:\(([单双])(?:周)?\))?',
-  );
-  for (final match in pattern.allMatches(normalized)) {
-    for (final range in (match.group(1) ?? '').split(RegExp(r'[,，、]'))) {
-      final parts =
-          range.split('-').map((s) => int.tryParse(s.trim())).toList();
-      if (parts.isEmpty || parts.any((p) => p == null)) continue;
-      final start = parts[0]!;
-      final end = parts.length > 1 ? parts[1]! : start;
-      final mode = match.group(2) ?? match.group(3);
+  for (final match in _weekTokenRe.allMatches(normalized)) {
+    final mode = match.group(2) ?? match.group(3);
+    for (final range in (match.group(1) ?? '').split(_commaSplitRe)) {
+      final dash = range.indexOf('-');
+      final int? start;
+      final int? end;
+      if (dash < 0) {
+        start = int.tryParse(range.trim());
+        end = start;
+      } else {
+        final rest = range.substring(dash + 1);
+        if (rest.contains('-')) continue;
+        start = int.tryParse(range.substring(0, dash).trim());
+        end = int.tryParse(rest.trim());
+      }
+      if (start == null || end == null) continue;
       if (start < 1 || end < start || end > 60 || (end - start) > 53) continue;
       for (var week = start; week <= end; week++) {
         if (mode == null || week % 2 == (mode == '单' ? 1 : 0)) {

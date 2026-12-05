@@ -4,6 +4,8 @@
 /// 格子里只放得下房间号；如果通知里贴原串，就会出现"同一节课两处地点不一样"。
 library;
 
+final RegExp _whitespacePattern = RegExp(r'\s');
+
 /// 从完整地点里取出房间号（课表格子与通知都用它）。
 ///
 /// 规则（与历史实现保持一致，改之前先看测试）：
@@ -12,19 +14,20 @@ library;
 ///  3. 单段里带「xx校区」前缀时截掉前缀：`崂山校区3教201` → `3教201`；
 ///  4. 截完为空则退回原串（去空白），全空则返回空串。
 String roomOnly(String location) {
-  var text = location.trim();
-  if (text.isEmpty) return text;
+  final trimmed = location.trim();
+  if (trimmed.isEmpty) return trimmed;
+  var text = trimmed;
 
-  final lastSpace = text.lastIndexOf(RegExp(r'\s'));
+  final lastSpace = text.lastIndexOf(_whitespacePattern);
   if (lastSpace >= 0 && lastSpace < text.length - 1) {
     text = text.substring(lastSpace + 1).trim();
   }
 
-  final campus = RegExp(r'^.*?校区').firstMatch(text);
-  if (campus != null) {
-    final rest = text.substring(campus.end).trim();
+  final campusEnd = text.indexOf('校区');
+  if (campusEnd >= 0) {
+    final rest = text.substring(campusEnd + 2).trim();
     if (rest.isNotEmpty) text = rest;
   }
 
-  return text.isEmpty ? location.trim() : text;
+  return text.isEmpty ? trimmed : text;
 }

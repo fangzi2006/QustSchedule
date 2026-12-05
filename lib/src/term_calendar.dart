@@ -47,22 +47,26 @@ DateTime estimateTermStart(Term term, {DateTime? now}) {
 
 /// 某天是第几周（1-based）。早于开学日时返回 1（而不是 0 或负数）。
 int weekOf(DateTime termStart, DateTime date) {
-  final start = mondayOf(termStart);
-  final startUtc = DateTime.utc(start.year, start.month, start.day);
+  final startUtc = DateTime.utc(termStart.year, termStart.month, termStart.day);
+  final startMondayUtc = startUtc.weekday == DateTime.monday
+      ? startUtc
+      : DateTime.utc(
+          termStart.year,
+          termStart.month,
+          termStart.day - (startUtc.weekday - DateTime.monday),
+        );
   final dateUtc = DateTime.utc(date.year, date.month, date.day);
-  final diff = dateUtc.difference(startUtc).inDays;
+  final diff = dateUtc.difference(startMondayUtc).inDays;
   if (diff < 0) return 1;
   return diff ~/ 7 + 1;
 }
 
 /// 第 [week] 周、星期 [day]（1=周一 … 7=周日）对应的日期。
 DateTime dateOf(DateTime termStart, int week, int day) {
-  final start = mondayOf(termStart);
-  return DateTime(
-    start.year,
-    start.month,
-    start.day + (week - 1) * 7 + (day - 1),
-  );
+  final startUtc = DateTime.utc(termStart.year, termStart.month, termStart.day);
+  final offsetDays =
+      -(startUtc.weekday - DateTime.monday) + (week - 1) * 7 + (day - 1);
+  return DateTime(termStart.year, termStart.month, termStart.day + offsetDays);
 }
 
 /// 用户校准："今天是第 [week] 周" → 反推第 1 周周一。
@@ -119,16 +123,35 @@ Map<String, ({int index, int total})> conflictLayout(
     (byDay[entry.day] ??= <ScheduleEntry>[]).add(entry);
   }
   for (final dayEntries in byDay.values) {
-    for (final entry in dayEntries) {
-      final overlapping =
-          dayEntries
-              .where(
-                (other) =>
-                    !(other.endPeriod < entry.startPeriod ||
-                        other.startPeriod > entry.endPeriod),
-              )
-              .toList()
-            ..sort((a, b) => a.id.compareTo(b.id));
+    final count = dayEntries.length;
+    if (count == 1) {
+      result[dayEntries[0].id] = (index: 0, total: 1);
+      continue;
+    }
+    for (var i = 0; i < count; i++) {
+      final entry = dayEntries[i];
+      final entryStart = entry.startPeriod;
+      final entryEnd = entry.endPeriod;
+      // 快速路径：绝大多数课程在当天无节次重叠，零分配直接落结果。
+      var overlapCount = 0;
+      for (var j = 0; j < count; j++) {
+        final other = dayEntries[j];
+        if (other.endPeriod >= entryStart && other.startPeriod <= entryEnd) {
+          overlapCount++;
+        }
+      }
+      if (overlapCount <= 1) {
+        result[entry.id] = (index: 0, total: 1);
+        continue;
+      }
+      final overlapping = <ScheduleEntry>[];
+      for (var j = 0; j < count; j++) {
+        final other = dayEntries[j];
+        if (other.endPeriod >= entryStart && other.startPeriod <= entryEnd) {
+          overlapping.add(other);
+        }
+      }
+      overlapping.sort((a, b) => a.id.compareTo(b.id));
       final index = overlapping.indexWhere((other) => other.id == entry.id);
       result[entry.id] = (
         index: index < 0 ? 0 : index,

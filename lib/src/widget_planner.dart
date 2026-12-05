@@ -235,6 +235,20 @@ class WidgetSnapshot {
     required this.upcomingExams,
     required this.weeks,
     required this.styles,
+  }) : _canonicalJson = null;
+
+  const WidgetSnapshot._withCanonical(
+    this._canonicalJson, {
+    required this.signedIn,
+    required this.termId,
+    required this.termStartIso,
+    required this.maxWeek,
+    required this.generatedAtMs,
+    required this.fingerprint,
+    required this.days,
+    required this.upcomingExams,
+    required this.weeks,
+    required this.styles,
   });
 
   final bool signedIn;
@@ -247,6 +261,7 @@ class WidgetSnapshot {
   final List<WidgetUpcomingExam> upcomingExams;
   final List<WidgetWeekPlan> weeks;
   final DesktopWidgetConfigSet styles;
+  final String? _canonicalJson;
 
   /// 指纹之外的纯内容+样式结构，同时用于生成稳定摘要与序列化。
   Map<String, Object?> _canonicalBody() => <String, Object?>{
@@ -267,7 +282,15 @@ class WidgetSnapshot {
     'fingerprint': fingerprint,
   };
 
-  String toPayloadJson() => jsonEncode(toJson());
+  String toPayloadJson() {
+    final cached = _canonicalJson;
+    if (cached != null && cached.length >= 2 && cached.endsWith('}')) {
+      return '${cached.substring(0, cached.length - 1)},'
+          '"generatedAtMs":$generatedAtMs,'
+          '"fingerprint":${jsonEncode(fingerprint)}}';
+    }
+    return jsonEncode(toJson());
+  }
 }
 
 /// 构建未登录或无课表时的空态快照（保留用户自定义的样式配置）。
@@ -275,7 +298,7 @@ WidgetSnapshot buildSignedOutWidgetSnapshot(
   DesktopWidgetConfigSet styles, {
   required DateTime now,
 }) {
-  final fingerprint = _computeSnapshotFingerprint(
+  final canonical = _encodeCanonicalSnapshot(
     signedIn: false,
     termId: '',
     termStartIso: '',
@@ -285,7 +308,9 @@ WidgetSnapshot buildSignedOutWidgetSnapshot(
     weeks: const <WidgetWeekPlan>[],
     styles: styles,
   );
-  return WidgetSnapshot(
+  final fingerprint = fnv1a32Hex(canonical);
+  return WidgetSnapshot._withCanonical(
+    canonical,
     signedIn: false,
     termId: '',
     termStartIso: '',
@@ -319,11 +344,18 @@ WidgetSnapshot buildWidgetSnapshot({
   final safeMaxWeek = maxWeek < 1 ? 1 : maxWeek;
   final daysCount = horizonDays < 1 ? 1 : horizonDays;
   final mondayStart = mondayOf(termStart);
-  final termStartIso = formatIsoDate(mondayStart);
-  final today = dayOnly(now);
+  final mondayStartUtc = DateTime.utc(
+    mondayStart.year,
+    mondayStart.month,
+    mondayStart.day,
+  );
+  final termStartIso = formatIsoDate(mondayStartUtc);
+  final todayUtc = DateTime.utc(now.year, now.month, now.day);
 
+  final hasReschedules = reschedules.isNotEmpty;
   final weekViews = <int, RescheduleWeekView>{};
-  final rawWeekEntries = <int, List<ScheduleEntry>>{};
+  final weekEntriesByDay = <int, Map<int, List<ScheduleEntry>>>{};
+  final rawWeekKeys = <int, Set<String>>{};
   final sectionCache = <String, List<SectionTime>>{};
   final dayPlans = <WidgetDayPlan>[];
 
@@ -336,8 +368,18 @@ WidgetSnapshot buildWidgetSnapshot({
         maxWeek: safeMaxWeek,
       );
 
-  List<ScheduleEntry> rawForWeek(int week) =>
-      rawWeekEntries[week] ??= entriesOfWeek(entries, week);
+  Map<int, List<ScheduleEntry>> entriesByDayForWeek(int week) =>
+      weekEntriesByDay[week] ??= () {
+        final grouped = <int, List<ScheduleEntry>>{};
+        for (final entry in viewForWeek(week).entries) {
+          (grouped[entry.day] ??= <ScheduleEntry>[]).add(entry);
+        }
+        return grouped;
+      }();
+
+  Set<String> rawKeysForWeek(int week) => rawWeekKeys[week] ??= <String>{
+    for (final entry in entriesOfWeek(entries, week)) _entryMatchKey(entry),
+  };
 
   List<SectionTime> sectionsForDate(DateTime date) {
     final table = activeTimetableAt(timetables, date);
@@ -350,93 +392,134 @@ WidgetSnapshot buildWidgetSnapshot({
     );
   }
 
+  // 按日期预分组考试，避免 14 天循环重复扫描全量考试列表。
+  final examsByDayKey = <int, List<ExamItem>>{};
+  for (final exam in exams) {
+    final start = exam.startTime;
+    if (start == null) continue;
+    final key = start.year * 10000 + start.month * 100 + start.day;
+    (examsByDayKey[key] ??= <ExamItem>[]).add(exam);
+  }
+
   for (var offset = 0; offset < daysCount; offset++) {
-    final date = DateTime(today.year, today.month, today.day + offset);
-    final inTerm = !date.isBefore(mondayStart);
-    final week = inTerm ? weekOf(termStart, date) : 0;
+    final dateUtc = DateTime.utc(
+      todayUtc.year,
+      todayUtc.month,
+      todayUtc.day + offset,
+    );
+    final dateIso = formatIsoDate(dateUtc);
+    final inTerm = !dateUtc.isBefore(mondayStartUtc);
+    final week = inTerm ? weekOf(mondayStartUtc, dateUtc) : 0;
     final items = <WidgetTimelineItem>[];
 
     if (inTerm && week >= 1 && week <= safeMaxWeek) {
-      final view = viewForWeek(week);
-      final rawEntries = rawForWeek(week);
-      final sections = sectionsForDate(date);
-      for (final entry in view.entries) {
-        if (entry.day != date.weekday) continue;
-        if (!occursInWeek(entry, week)) continue;
-        final startMinutes = sectionStartMinutes(sections, entry.startPeriod);
-        if (startMinutes == null) continue;
-        final rawEndMinutes = sectionEndMinutes(sections, entry.endPeriod);
-        final endMinutes = rawEndMinutes == null || rawEndMinutes < startMinutes
-            ? startMinutes
-            : rawEndMinutes;
-        final startAt = dateAtMinutes(date, startMinutes);
-        final endAt = dateAtMinutes(date, endMinutes);
-        final isMoved = !_hasOriginalMatch(rawEntries, entry);
-        final normalizedName = entry.name.trim();
+      final dayEntries = entriesByDayForWeek(week)[dateUtc.weekday];
+      if (dayEntries != null && dayEntries.isNotEmpty) {
+        final rawKeys = hasReschedules ? rawKeysForWeek(week) : null;
+        final sections = sectionsForDate(dateUtc);
+        final dayStartLocal = DateTime(
+          dateUtc.year,
+          dateUtc.month,
+          dateUtc.day,
+        );
+        final nextDayStartLocal = DateTime(
+          dateUtc.year,
+          dateUtc.month,
+          dateUtc.day + 1,
+        );
+        final dayStartMs = dayStartLocal.millisecondsSinceEpoch;
+        final isStandardDay =
+            nextDayStartLocal.millisecondsSinceEpoch - dayStartMs == 86400000;
+        for (final entry in dayEntries) {
+          if (!occursInWeek(entry, week)) continue;
+          final startMinutes = sectionStartMinutes(sections, entry.startPeriod);
+          if (startMinutes == null) continue;
+          final rawEndMinutes = sectionEndMinutes(sections, entry.endPeriod);
+          final endMinutes =
+              rawEndMinutes == null || rawEndMinutes < startMinutes
+              ? startMinutes
+              : rawEndMinutes;
+          final startMs = isStandardDay
+              ? dayStartMs + startMinutes * 60000
+              : dateAtMinutes(
+                  dayStartLocal,
+                  startMinutes,
+                ).millisecondsSinceEpoch;
+          final endMs = isStandardDay
+              ? dayStartMs + endMinutes * 60000
+              : dateAtMinutes(dayStartLocal, endMinutes).millisecondsSinceEpoch;
+          final isMoved =
+              rawKeys != null && !rawKeys.contains(_entryMatchKey(entry));
+          final normalizedName = entry.name.trim();
+          items.add(
+            WidgetTimelineItem(
+              kind: 'course',
+              id: _stableCourseIdFromIso(entry.id, dateIso, entry.startPeriod),
+              title: normalizedName,
+              location: roomOnly(entry.location ?? ''),
+              teacher: (entry.teacher ?? '').trim(),
+              seatNumber: '',
+              examForm: '',
+              startPeriod: entry.startPeriod,
+              endPeriod: entry.endPeriod < entry.startPeriod
+                  ? entry.startPeriod
+                  : entry.endPeriod,
+              startLabel: formatClock(startMinutes),
+              endLabel: formatClock(endMinutes),
+              startMs: startMs,
+              endMs: endMs,
+              colorIndex: courseColorIndex(normalizedName),
+              rescheduled: isMoved,
+            ),
+          );
+        }
+      }
+    }
+
+    // 混排当天的考试条目。
+    final dayExams =
+        examsByDayKey[dateUtc.year * 10000 + dateUtc.month * 100 + dateUtc.day];
+    if (dayExams != null) {
+      for (final exam in dayExams) {
+        final start = exam.startTime!;
+        final end = _resolveExamEnd(start, exam.endTime);
+        final courseName = exam.courseName.trim();
         items.add(
           WidgetTimelineItem(
-            kind: 'course',
-            id: _stableCourseId(entry.id, date, entry.startPeriod),
-            title: normalizedName,
-            location: roomOnly(entry.location ?? ''),
-            teacher: (entry.teacher ?? '').trim(),
-            seatNumber: '',
-            examForm: '',
-            startPeriod: entry.startPeriod,
-            endPeriod: entry.endPeriod < entry.startPeriod
-                ? entry.startPeriod
-                : entry.endPeriod,
-            startLabel: formatClock(startMinutes),
-            endLabel: formatClock(endMinutes),
-            startMs: startAt.millisecondsSinceEpoch,
-            endMs: endAt.millisecondsSinceEpoch,
-            colorIndex: courseColorIndex(normalizedName),
-            rescheduled: isMoved,
+            kind: 'exam',
+            id: _stableExamId(exam),
+            title: courseName,
+            location: _examLocationOf(exam),
+            teacher: '',
+            seatNumber: exam.seatNumber.trim(),
+            examForm: exam.examForm.trim(),
+            startPeriod: 0,
+            endPeriod: 0,
+            startLabel: _formatHm(start),
+            endLabel: _formatHm(end),
+            startMs: start.millisecondsSinceEpoch,
+            endMs: end.millisecondsSinceEpoch,
+            colorIndex: courseColorIndex(courseName),
           ),
         );
       }
     }
 
-    // 混排当天的考试条目。
-    for (final exam in exams) {
-      final start = exam.startTime;
-      if (start == null) continue;
-      if (!_isSameDay(start, date)) continue;
-      final end = _resolveExamEnd(start, exam.endTime);
-      final courseName = exam.courseName.trim();
-      items.add(
-        WidgetTimelineItem(
-          kind: 'exam',
-          id: _stableExamId(exam),
-          title: courseName,
-          location: _examLocationOf(exam),
-          teacher: '',
-          seatNumber: exam.seatNumber.trim(),
-          examForm: exam.examForm.trim(),
-          startPeriod: 0,
-          endPeriod: 0,
-          startLabel: _formatHm(start),
-          endLabel: _formatHm(end),
-          startMs: start.millisecondsSinceEpoch,
-          endMs: end.millisecondsSinceEpoch,
-          colorIndex: courseColorIndex(courseName),
-        ),
-      );
+    if (items.length > 1) {
+      items.sort((a, b) {
+        final byStart = a.startMs.compareTo(b.startMs);
+        if (byStart != 0) return byStart;
+        final byPeriod = a.startPeriod.compareTo(b.startPeriod);
+        if (byPeriod != 0) return byPeriod;
+        return a.id.compareTo(b.id);
+      });
     }
-
-    items.sort((a, b) {
-      final byStart = a.startMs.compareTo(b.startMs);
-      if (byStart != 0) return byStart;
-      final byPeriod = a.startPeriod.compareTo(b.startPeriod);
-      if (byPeriod != 0) return byPeriod;
-      return a.id.compareTo(b.id);
-    });
 
     dayPlans.add(
       WidgetDayPlan(
-        dateIso: formatIsoDate(date),
+        dateIso: dateIso,
         week: week,
-        weekday: date.weekday,
+        weekday: dateUtc.weekday,
         items: List<WidgetTimelineItem>.unmodifiable(items),
       ),
     );
@@ -450,16 +533,12 @@ WidgetSnapshot buildWidgetSnapshot({
     if (start == null) continue;
     final end = _resolveExamEnd(start, exam.endTime);
     if (end.millisecondsSinceEpoch <= nowMs) continue;
-    final examDay = dayOnly(start);
-    final diffDays = DateTime.utc(
-      examDay.year,
-      examDay.month,
-      examDay.day,
-    ).difference(DateTime.utc(today.year, today.month, today.day)).inDays;
+    final examDayUtc = DateTime.utc(start.year, start.month, start.day);
+    final diffDays = examDayUtc.difference(todayUtc).inDays;
     if (diffDays > examMaxDays) continue;
 
-    final inTerm = !examDay.isBefore(mondayStart);
-    final week = inTerm ? weekOf(termStart, examDay) : 0;
+    final inTerm = !examDayUtc.isBefore(mondayStartUtc);
+    final week = inTerm ? weekOf(mondayStartUtc, examDayUtc) : 0;
     final courseName = exam.courseName.trim();
     upcomingExams.add(
       WidgetUpcomingExam(
@@ -467,10 +546,10 @@ WidgetSnapshot buildWidgetSnapshot({
         courseName: courseName,
         startMs: start.millisecondsSinceEpoch,
         endMs: end.millisecondsSinceEpoch,
-        dateIso: formatIsoDate(examDay),
+        dateIso: formatIsoDate(examDayUtc),
         timeLabel: '${_formatHm(start)}-${_formatHm(end)}',
         week: week > safeMaxWeek ? 0 : week,
-        weekday: examDay.weekday,
+        weekday: examDayUtc.weekday,
         location: _examLocationOf(exam),
         seatNumber: exam.seatNumber.trim(),
         examForm: exam.examForm.trim(),
@@ -485,17 +564,17 @@ WidgetSnapshot buildWidgetSnapshot({
 
   // 预计算未来 horizonDays 覆盖到的全部学期内周次（周一生成含今下 2 周；周二~周日跨入第 3 周时
   // 一并预计算，确保周课表与今日/下一节共享完整 14 天离线窗口，不在第 8 天提前过期）。
-  final currentWeek = today.isBefore(mondayStart)
+  final currentWeek = todayUtc.isBefore(mondayStartUtc)
       ? 1
-      : weekOf(termStart, today).clamp(1, safeMaxWeek);
-  final horizonEnd = DateTime(
-    today.year,
-    today.month,
-    today.day + daysCount - 1,
+      : weekOf(mondayStartUtc, todayUtc).clamp(1, safeMaxWeek);
+  final horizonEndUtc = DateTime.utc(
+    todayUtc.year,
+    todayUtc.month,
+    todayUtc.day + daysCount - 1,
   );
-  final horizonEndWeek = horizonEnd.isBefore(mondayStart)
+  final horizonEndWeek = horizonEndUtc.isBefore(mondayStartUtc)
       ? 1
-      : weekOf(termStart, horizonEnd).clamp(1, safeMaxWeek);
+      : weekOf(mondayStartUtc, horizonEndUtc).clamp(1, safeMaxWeek);
   final targetEndWeek = math.min(
     safeMaxWeek,
     math.max(currentWeek + 1, horizonEndWeek),
@@ -505,10 +584,14 @@ WidgetSnapshot buildWidgetSnapshot({
   ];
   final weeks = <WidgetWeekPlan>[];
   for (final w in weekTargets) {
-    final monday = dateOf(termStart, w, 1);
+    final mondayUtc = DateTime.utc(
+      mondayStartUtc.year,
+      mondayStartUtc.month,
+      mondayStartUtc.day + (w - 1) * 7,
+    );
     final view = viewForWeek(w);
-    final rawEntries = rawForWeek(w);
-    final sections = sectionsForDate(monday);
+    final rawKeys = hasReschedules ? rawKeysForWeek(w) : null;
+    final sections = sectionsForDate(mondayUtc);
     final conflicts = conflictLayout(view.entries);
 
     var maxEntryPeriod = sections.length;
@@ -534,7 +617,8 @@ WidgetSnapshot buildWidgetSnapshot({
           conflictIndex: layout.index,
           conflictTotal: layout.total,
           colorIndex: courseColorIndex(entry.name),
-          rescheduled: !_hasOriginalMatch(rawEntries, entry),
+          rescheduled:
+              rawKeys != null && !rawKeys.contains(_entryMatchKey(entry)),
         ),
       );
     }
@@ -546,38 +630,38 @@ WidgetSnapshot buildWidgetSnapshot({
       return a.id.compareTo(b.id);
     });
 
+    final dayLabels = <String>[];
+    for (var d = 0; d < 7; d++) {
+      final dt = DateTime.utc(
+        mondayUtc.year,
+        mondayUtc.month,
+        mondayUtc.day + d,
+      );
+      dayLabels.add('${dt.month}/${dt.day}');
+    }
+    final sectionStarts = <String>[];
+    final sectionEnds = <String>[];
+    for (var p = 1; p <= maxSection; p++) {
+      final s = sectionStartMinutes(sections, p);
+      final e = sectionEndMinutes(sections, p);
+      sectionStarts.add(s == null ? '' : formatClock(s));
+      sectionEnds.add(e == null ? '' : formatClock(e));
+    }
+
     weeks.add(
       WidgetWeekPlan(
         week: w,
-        startDateIso: formatIsoDate(monday),
-        dayLabels: <String>[
-          for (var d = 1; d <= 7; d++)
-            () {
-              final dt = dateOf(termStart, w, d);
-              return '${dt.month}/${dt.day}';
-            }(),
-        ],
+        startDateIso: formatIsoDate(mondayUtc),
+        dayLabels: dayLabels,
         maxSection: maxSection,
-        sectionStarts: <String>[
-          for (var p = 1; p <= maxSection; p++)
-            () {
-              final m = sectionStartMinutes(sections, p);
-              return m == null ? '' : formatClock(m);
-            }(),
-        ],
-        sectionEnds: <String>[
-          for (var p = 1; p <= maxSection; p++)
-            () {
-              final m = sectionEndMinutes(sections, p);
-              return m == null ? '' : formatClock(m);
-            }(),
-        ],
+        sectionStarts: sectionStarts,
+        sectionEnds: sectionEnds,
         blocks: List<WidgetWeekBlock>.unmodifiable(blocks),
       ),
     );
   }
 
-  final fingerprint = _computeSnapshotFingerprint(
+  final canonical = _encodeCanonicalSnapshot(
     signedIn: true,
     termId: termId,
     termStartIso: termStartIso,
@@ -587,8 +671,10 @@ WidgetSnapshot buildWidgetSnapshot({
     weeks: weeks,
     styles: styles,
   );
+  final fingerprint = fnv1a32Hex(canonical);
 
-  return WidgetSnapshot(
+  return WidgetSnapshot._withCanonical(
+    canonical,
     signedIn: true,
     termId: termId,
     termStartIso: termStartIso,
@@ -602,7 +688,7 @@ WidgetSnapshot buildWidgetSnapshot({
   );
 }
 
-String _computeSnapshotFingerprint({
+String _encodeCanonicalSnapshot({
   required bool signedIn,
   required String termId,
   required String termStartIso,
@@ -612,7 +698,7 @@ String _computeSnapshotFingerprint({
   required List<WidgetWeekPlan> weeks,
   required DesktopWidgetConfigSet styles,
 }) {
-  final canonical = jsonEncode(<String, Object?>{
+  return jsonEncode(<String, Object?>{
     'v': widgetSnapshotVersion,
     'signedIn': signedIn,
     'termId': termId,
@@ -623,23 +709,10 @@ String _computeSnapshotFingerprint({
     'weeks': <Object?>[for (final week in weeks) week.toJson()],
     'styles': styles.toJson(),
   });
-  return fnv1a32Hex(canonical);
 }
 
-bool _hasOriginalMatch(
-  List<ScheduleEntry> rawEntries,
-  ScheduleEntry candidate,
-) {
-  for (final original in rawEntries) {
-    if (original.id == candidate.id &&
-        original.day == candidate.day &&
-        original.startPeriod == candidate.startPeriod &&
-        original.endPeriod == candidate.endPeriod) {
-      return true;
-    }
-  }
-  return false;
-}
+String _entryMatchKey(ScheduleEntry entry) =>
+    '${entry.id}|${entry.day}|${entry.startPeriod}|${entry.endPeriod}';
 
 DateTime _resolveExamEnd(DateTime start, DateTime? endTime) {
   if (endTime == null) return start.add(const Duration(hours: 2));
@@ -653,18 +726,16 @@ String _examLocationOf(ExamItem exam) {
   return campus;
 }
 
-String _stableCourseId(String entryId, DateTime date, int startPeriod) {
-  final stamp = formatIsoDate(date);
-  return 'c_${fnv1a32Hex('$entryId|$stamp|$startPeriod')}';
-}
+String _stableCourseIdFromIso(
+  String entryId,
+  String dateIso,
+  int startPeriod,
+) => 'c_${fnv1a32Hex('$entryId|$dateIso|$startPeriod')}';
 
 String _stableExamId(ExamItem exam) {
   final startMs = exam.startTime?.millisecondsSinceEpoch ?? 0;
   return 'x_${fnv1a32Hex('${exam.courseName}|$startMs|${exam.classroom}')}';
 }
-
-bool _isSameDay(DateTime a, DateTime b) =>
-    a.year == b.year && a.month == b.month && a.day == b.day;
 
 String _formatHm(DateTime dt) {
   final h = dt.hour.toString().padLeft(2, '0');

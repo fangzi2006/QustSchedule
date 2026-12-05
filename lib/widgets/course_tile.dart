@@ -94,6 +94,8 @@ class CourseBlock extends StatelessWidget {
     this.showLocation = true,
     this.textScale = 1,
     this.conflict = false,
+    this.width,
+    this.height,
   });
 
   final ScheduleEntry entry;
@@ -109,6 +111,10 @@ class CourseBlock extends StatelessWidget {
   /// 该课当天与别的课时间冲突（重修 / 分班并排）。为 true 时在**右上角**画一个
   /// 小圆点——它放在 Stack 覆盖层里，不占文字流位置，**不影响下面的行数分配**。
   final bool conflict;
+
+  /// 可选外部已知尺寸：由课表网格直传时可完全跳过 [LayoutBuilder] 的二次布局构建开销。
+  final double? width;
+  final double? height;
 
   /// 显式锁定 letterSpacing: 0，避免合并 Material 3 DefaultTextStyle (bodyMedium)
   /// 时继承默认的 0.25 字间距导致测量与渲染宽度不一致。
@@ -241,6 +247,67 @@ class CourseBlock extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final conflictColor = conflict ? AppColors.of(context).conflictBadge : null;
 
+    Widget buildContent(double innerWidth, double innerHeight) {
+      final plan = _BlockPlan.solve(
+        title: entry.name,
+        teacher: showTeacher ? entry.teacher : null,
+        location: location,
+        width: innerWidth,
+        height: innerHeight,
+        scaler: scaler,
+        textDirection: textDirection,
+        locale: locale,
+        titleStyle: effectiveTitleStyle,
+        detailStyle: effectiveDetailStyle,
+      );
+      return ClipRect(
+        child: Center(
+          child: SizedBox(
+            width: innerWidth,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                if (plan.titleLines > 0)
+                  Text(
+                    entry.name,
+                    maxLines: plan.titleLines,
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                    style: effectiveTitleStyle,
+                  ),
+                if (plan.teacherLines > 0) ...<Widget>[
+                  const SizedBox(height: _gap),
+                  Text(
+                    entry.teacher!,
+                    maxLines: plan.teacherLines,
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                    style: effectiveDetailStyle,
+                  ),
+                ],
+                if (plan.locationLines > 0) ...<Widget>[
+                  const SizedBox(height: _gap),
+                  Text(
+                    location,
+                    maxLines: plan.locationLines,
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                    style: effectiveDetailStyle,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    const chromeInsetX = _paddingX * 2 + 2.0;
+    const chromeInsetY = _paddingY * 2 + 2.0;
+    final knownWidth = width;
+    final knownHeight = height;
+
     return RepaintBoundary(
       child: Material(
         color: color.background,
@@ -260,63 +327,17 @@ class CourseBlock extends StatelessWidget {
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: color.border),
                   ),
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final plan = _BlockPlan.solve(
-                        title: entry.name,
-                        teacher: showTeacher ? entry.teacher : null,
-                        location: location,
-                        width: constraints.maxWidth,
-                        height: constraints.maxHeight,
-                        scaler: scaler,
-                        textDirection: textDirection,
-                        locale: locale,
-                        titleStyle: effectiveTitleStyle,
-                        detailStyle: effectiveDetailStyle,
-                      );
-                      return ClipRect(
-                        child: Center(
-                          child: SizedBox(
-                            width: constraints.maxWidth,
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              children: <Widget>[
-                                if (plan.titleLines > 0)
-                                  Text(
-                                    entry.name,
-                                    maxLines: plan.titleLines,
-                                    textAlign: TextAlign.center,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: effectiveTitleStyle,
-                                  ),
-                                if (plan.teacherLines > 0) ...<Widget>[
-                                  const SizedBox(height: _gap),
-                                  Text(
-                                    entry.teacher!,
-                                    maxLines: plan.teacherLines,
-                                    textAlign: TextAlign.center,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: effectiveDetailStyle,
-                                  ),
-                                ],
-                                if (plan.locationLines > 0) ...<Widget>[
-                                  const SizedBox(height: _gap),
-                                  Text(
-                                    location,
-                                    maxLines: plan.locationLines,
-                                    textAlign: TextAlign.center,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: effectiveDetailStyle,
-                                  ),
-                                ],
-                              ],
-                            ),
+                  child: knownWidth != null && knownHeight != null
+                      ? buildContent(
+                          math.max(0.0, knownWidth - chromeInsetX),
+                          math.max(0.0, knownHeight - chromeInsetY),
+                        )
+                      : LayoutBuilder(
+                          builder: (context, constraints) => buildContent(
+                            constraints.maxWidth,
+                            constraints.maxHeight,
                           ),
                         ),
-                      );
-                    },
-                  ),
                 ),
               ),
               if (conflict)
@@ -466,10 +487,10 @@ class _BlockPlan {
     required TextStyle detailStyle,
   }) {
     final titleMeasure = titleText.isEmpty
-        ? (lines: 0, lineHeight: 0.0)
+        ? (lines: 0, lineHeight: 0.0, fullHeight: 0.0)
         : _measure(titleText, titleStyle, width, scaler, textDirection, locale);
     final teacherMeasure = teacherText.isEmpty
-        ? (lines: 0, lineHeight: 0.0)
+        ? (lines: 0, lineHeight: 0.0, fullHeight: 0.0)
         : _measure(
             teacherText,
             detailStyle,
@@ -479,7 +500,7 @@ class _BlockPlan {
             locale,
           );
     final locationMeasure = locationText.isEmpty
-        ? (lines: 0, lineHeight: 0.0)
+        ? (lines: 0, lineHeight: 0.0, fullHeight: 0.0)
         : _measure(
             locationText,
             detailStyle,
@@ -493,15 +514,61 @@ class _BlockPlan {
     var teacherLines = teacherMeasure.lines;
     var locationLines = locationMeasure.lines;
 
-    final heightCache = <String, double>{};
-    double fieldHeight(String text, TextStyle style, int maxLines) {
-      if (text.isEmpty || maxLines <= 0) return 0;
-      final key = '$text\x00${style.fontSize}\x00$maxLines';
-      return heightCache.putIfAbsent(
-        key,
+    final titleNeeded = titleLines;
+    final teacherNeeded = teacherLines;
+    final locationNeeded = locationLines;
+
+    // 复用 _measure 已测得的自然总高（maxLines >= needed 时零额外 TextPainter 布局），
+    // 仅在真正被截断（maxLines < needed）时按行高懒缓存测量。
+    Map<int, double>? titleHeightCache;
+    Map<int, double>? teacherHeightCache;
+    Map<int, double>? locationHeightCache;
+
+    double measureTitleHeight(int maxLines) {
+      if (titleText.isEmpty || maxLines <= 0) return 0;
+      if (maxLines >= titleNeeded) return titleMeasure.fullHeight;
+      final cache = titleHeightCache ??= <int, double>{};
+      return cache.putIfAbsent(
+        maxLines,
         () => _fieldHeight(
-          text,
-          style,
+          titleText,
+          titleStyle,
+          width,
+          scaler,
+          textDirection,
+          locale,
+          maxLines,
+        ),
+      );
+    }
+
+    double measureTeacherHeight(int maxLines) {
+      if (teacherText.isEmpty || maxLines <= 0) return 0;
+      if (maxLines >= teacherNeeded) return teacherMeasure.fullHeight;
+      final cache = teacherHeightCache ??= <int, double>{};
+      return cache.putIfAbsent(
+        maxLines,
+        () => _fieldHeight(
+          teacherText,
+          detailStyle,
+          width,
+          scaler,
+          textDirection,
+          locale,
+          maxLines,
+        ),
+      );
+    }
+
+    double measureLocationHeight(int maxLines) {
+      if (locationText.isEmpty || maxLines <= 0) return 0;
+      if (maxLines >= locationNeeded) return locationMeasure.fullHeight;
+      final cache = locationHeightCache ??= <int, double>{};
+      return cache.putIfAbsent(
+        maxLines,
+        () => _fieldHeight(
+          locationText,
+          detailStyle,
           width,
           scaler,
           textDirection,
@@ -512,23 +579,18 @@ class _BlockPlan {
     }
 
     double usedHeight() {
-      final fields = <int>[
-        titleLines,
-        teacherLines,
-        locationLines,
-      ].where((int lines) => lines > 0).length;
+      final fields =
+          (titleLines > 0 ? 1 : 0) +
+          (teacherLines > 0 ? 1 : 0) +
+          (locationLines > 0 ? 1 : 0);
       final gaps = fields > 1 ? fields - 1 : 0;
-      return fieldHeight(titleText, titleStyle, titleLines) +
-          fieldHeight(teacherText, detailStyle, teacherLines) +
-          fieldHeight(locationText, detailStyle, locationLines) +
+      return measureTitleHeight(titleLines) +
+          measureTeacherHeight(teacherLines) +
+          measureLocationHeight(locationLines) +
           gaps * CourseBlock._gap;
     }
 
     bool fits() => usedHeight() <= height + _epsilon;
-
-    final titleNeeded = titleLines;
-    final teacherNeeded = teacherLines;
-    final locationNeeded = locationLines;
 
     // 1) 砍：装不下时按「课程名（保底 1 行）→ 教师（整条让位）→ 地点 → 课程名清零」砍。
     while (!fits()) {
@@ -622,7 +684,7 @@ class _BlockPlan {
     return h;
   }
 
-  static ({int lines, double lineHeight}) _measure(
+  static ({int lines, double lineHeight, double fullHeight}) _measure(
     String text,
     TextStyle style,
     double width,
@@ -637,10 +699,11 @@ class _BlockPlan {
       textScaler: scaler,
       locale: locale,
     )..layout(maxWidth: width);
+    final fullHeight = painter.height;
     final lines = math.max(1, painter.computeLineMetrics().length);
-    final lineHeight = painter.height / lines;
+    final lineHeight = fullHeight / lines;
     painter.dispose();
-    return (lines: lines, lineHeight: lineHeight);
+    return (lines: lines, lineHeight: lineHeight, fullHeight: fullHeight);
   }
 }
 

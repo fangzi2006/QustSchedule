@@ -1,6 +1,8 @@
 /// 桌面小组件离线快照规划器测试。
 library;
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qustschedule/src/reschedule.dart';
 import 'package:qustschedule/src/timetable.dart';
@@ -241,5 +243,37 @@ void main() {
     final exam = day0.items.firstWhere((e) => e.isExam);
     expect(exam.title, '线性代数');
     expect(snapshot.upcomingExams.single.courseName, '线性代数');
+  });
+
+  test('toPayloadJson 与 jsonEncode(toJson()) 逐字节一致', () {
+    final signedIn = buildWidgetSnapshot(
+      termId: '2026-2027-1',
+      entries: const <ScheduleEntry>[
+        ScheduleEntry(
+          id: 'c1',
+          name: '高等数学',
+          teacher: '王老师',
+          location: '崂山校区 明德楼 201',
+          day: 1,
+          startPeriod: 1,
+          endPeriod: 2,
+          weeks: <int>[1, 2],
+        ),
+      ],
+      reschedules: const <RescheduleRule>[],
+      termStart: termStart,
+      timetables: <Timetable>[defaultTimetable()],
+      sectionCounts: defaultSectionCounts,
+      maxWeek: 18,
+      styles: DesktopWidgetConfigSet.defaults(),
+      now: now,
+    );
+    expect(signedIn.toPayloadJson(), jsonEncode(signedIn.toJson()));
+
+    final signedOut = buildSignedOutWidgetSnapshot(
+      DesktopWidgetConfigSet.defaults(),
+      now: now,
+    );
+    expect(signedOut.toPayloadJson(), jsonEncode(signedOut.toJson()));
   });
 }

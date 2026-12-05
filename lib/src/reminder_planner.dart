@@ -235,34 +235,62 @@ ReminderPlan planCourseReminders({
   final safeMaxWeek = maxWeek < 1 ? 1 : maxWeek;
   final days = horizonDays < 1 ? 1 : horizonDays;
 
-  final weekEntries = <int, List<ScheduleEntry>>{};
+  final weekEntriesByDay = <int, Map<int, List<ScheduleEntry>>>{};
   final sectionCache = <String, List<SectionTime>>{};
   final events = <CourseReminderEvent>[];
   var skipped = 0;
 
-  final start = dayOnly(now);
+  final nowMs = now.millisecondsSinceEpoch;
+  final startUtc = DateTime.utc(now.year, now.month, now.day);
+  final termStartUtc = DateTime.utc(
+    termStart.year,
+    termStart.month,
+    termStart.day,
+  );
   for (var offset = 0; offset < days; offset++) {
-    final date = DateTime(start.year, start.month, start.day + offset);
-    final week = weekOf(termStart, date);
+    final dateUtc = DateTime.utc(
+      startUtc.year,
+      startUtc.month,
+      startUtc.day + offset,
+    );
+    final week = weekOf(termStartUtc, dateUtc);
     if (week < 1 || week > safeMaxWeek) continue;
 
-    final active = weekEntries[week] ??= rescheduleWeekView(
-      entries,
-      reschedules,
-      termStart,
-      week,
-      maxWeek: safeMaxWeek,
-    ).entries;
+    final byDay = weekEntriesByDay[week] ??= () {
+      final grouped = <int, List<ScheduleEntry>>{};
+      final active = rescheduleWeekView(
+        entries,
+        reschedules,
+        termStartUtc,
+        week,
+        maxWeek: safeMaxWeek,
+      ).entries;
+      for (final entry in active) {
+        (grouped[entry.day] ??= <ScheduleEntry>[]).add(entry);
+      }
+      return grouped;
+    }();
+    final dayEntries = byDay[dateUtc.weekday];
+    if (dayEntries == null || dayEntries.isEmpty) continue;
 
-    final table = activeTimetableAt(timetables, date);
+    final table = activeTimetableAt(timetables, dateUtc);
     if (table == null) continue;
     final sections = sectionCache[table.id] ??= reconcileSections(
       table.sections,
       sectionCounts,
     );
 
-    for (final entry in active) {
-      if (entry.day != date.weekday) continue;
+    final dayStartLocal = DateTime(dateUtc.year, dateUtc.month, dateUtc.day);
+    final nextDayStartLocal = DateTime(
+      dateUtc.year,
+      dateUtc.month,
+      dateUtc.day + 1,
+    );
+    final dayStartMs = dayStartLocal.millisecondsSinceEpoch;
+    final isStandardDay =
+        nextDayStartLocal.millisecondsSinceEpoch - dayStartMs == 86400000;
+
+    for (final entry in dayEntries) {
       // 调课视图已经按周过滤过，这里再判一次是为了 entries 为空 weeks 的
       // 容错路径（空 weeks = 每周都上）也保持同一套语义。
       if (!occursInWeek(entry, week)) continue;
@@ -277,17 +305,21 @@ ReminderPlan planCourseReminders({
       final endMinutes =
           sectionEndMinutes(sections, entry.endPeriod) ?? startMinutes;
 
-      final startMs = dateAtMinutes(date, startMinutes).millisecondsSinceEpoch;
-      final endMs = dateAtMinutes(date, endMinutes).millisecondsSinceEpoch;
+      final startMs = isStandardDay
+          ? dayStartMs + startMinutes * 60000
+          : dateAtMinutes(dayStartLocal, startMinutes).millisecondsSinceEpoch;
+      final endMs = isStandardDay
+          ? dayStartMs + endMinutes * 60000
+          : dateAtMinutes(dayStartLocal, endMinutes).millisecondsSinceEpoch;
       final remindAtMs = startMs - leadMs;
       // 已经过点的、以及"提前量把时间推到过去"的，都不补发。
-      if (remindAtMs <= now.millisecondsSinceEpoch) continue;
+      if (remindAtMs <= nowMs) continue;
 
       events.add(
         CourseReminderEvent(
           id: reminderEventId(
             entryId: entry.id,
-            date: date,
+            date: dateUtc,
             startPeriod: entry.startPeriod,
           ),
           entryId: entry.id,
@@ -350,13 +382,10 @@ String reminderEventId({
   required DateTime date,
   required int startPeriod,
 }) {
-  final day = <String>[
-    date.year.toString().padLeft(4, '0'),
-    date.month.toString().padLeft(2, '0'),
-    date.day.toString().padLeft(2, '0'),
-  ].join();
-  final seed = '$entryId|$day|$startPeriod';
-  return 'e_${fnv1a32Hex(seed)}';
+  final y = date.year.toString().padLeft(4, '0');
+  final m = date.month < 10 ? '0${date.month}' : '${date.month}';
+  final d = date.day < 10 ? '0${date.day}' : '${date.day}';
+  return 'e_${fnv1a32Hex('$entryId|$y$m$d|$startPeriod')}';
 }
 
 /// 课表 + 提前量的稳定指纹（FNV-1a 32 位，8 位十六进制）。

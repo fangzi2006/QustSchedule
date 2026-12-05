@@ -127,33 +127,74 @@ RescheduleWeekView rescheduleWeekView(
     return RescheduleWeekView(entries: entriesOfWeek(entries, week));
   }
 
-  final resolved = <_ResolvedRule>[
-    for (final rule in rules) _resolve(rule, termStart),
-  ];
+  // 预先解析规则并按 (fromWeek, fromDay) 建 O(1) 索引（同源日期保留先创建的一条）。
+  // 同时检查本周是否受任何规则影响（作为调出周或调入周）；若毫无交集则直接走快速路径。
+  final byFromKey = <int, _ResolvedRule>{};
+  var touchesWeek = false;
+  var hasIncomingToWeek = false;
+  for (final rule in rules) {
+    final resolved = _resolve(rule, termStart);
+    final key = (resolved.fromWeek << 3) | resolved.fromDay;
+    byFromKey.putIfAbsent(key, () => resolved);
+    if (resolved.fromWeek == week) touchesWeek = true;
+    if (resolved.toWeek == week) {
+      touchesWeek = true;
+      hasIncomingToWeek = true;
+    }
+  }
+  if (!touchesWeek) {
+    return RescheduleWeekView(entries: entriesOfWeek(entries, week));
+  }
 
-  // 1) 生成本周的实例：每条 entry × 每个周次，命中规则就改到目标 (week, day)。
+  // 1) 生成本周的实例：仅当存在调入本周的规则时才遍历全周次；
+  //    否则只需判断本周原本要上的课是否被调走（O(N) 零全周展开）。
   final movedIn = <ScheduleEntry>[]; // 从别处调入本周的课
   final staying = <ScheduleEntry>[]; // 本周原本就上、且没被调走的课
-  for (final entry in entries) {
-    final weeks = entry.weeks.isEmpty
-        ? <int>[for (var w = 1; w <= maxWeek; w++) w]
-        : entry.weeks;
-    for (final w in weeks) {
-      final rule = _firstRuleFor(resolved, w, entry.day);
-      if (rule != null) {
-        // 这条实例被调走：只有目标周正好是本周才落入渲染。
-        if (rule.toWeek == week) {
-          movedIn.add(_movedToDay(entry, rule.toDay, week));
-        }
-      } else if (w == week) {
+  if (!hasIncomingToWeek) {
+    for (final entry in entries) {
+      if (!occursInWeek(entry, week)) continue;
+      if (!byFromKey.containsKey((week << 3) | entry.day)) {
         staying.add(entry);
+      }
+    }
+    return RescheduleWeekView(entries: staying);
+  }
+
+  for (final entry in entries) {
+    final day = entry.day;
+    final weeks = entry.weeks;
+    if (weeks.isEmpty) {
+      for (var w = 1; w <= maxWeek; w++) {
+        final rule = byFromKey[(w << 3) | day];
+        if (rule != null) {
+          if (rule.toWeek == week) {
+            movedIn.add(_movedToDay(entry, rule.toDay, week));
+          }
+        } else if (w == week) {
+          staying.add(entry);
+        }
+      }
+    } else {
+      for (final w in weeks) {
+        final rule = byFromKey[(w << 3) | day];
+        if (rule != null) {
+          if (rule.toWeek == week) {
+            movedIn.add(_movedToDay(entry, rule.toDay, week));
+          }
+        } else if (w == week) {
+          staying.add(entry);
+        }
       }
     }
   }
 
+  if (movedIn.isEmpty) {
+    return RescheduleWeekView(entries: staying);
+  }
+
   // 2) 合并 + 冲突抑制：调课优先，顶掉同一时段原本的课。
   final conflicts = <int, List<RescheduleConflict>>{};
-  final suppressed = <ScheduleEntry>[];
+  final suppressed = Set<ScheduleEntry>.identity();
   for (final moved in movedIn) {
     for (final original in staying) {
       if (suppressed.contains(original)) continue;
@@ -174,14 +215,25 @@ RescheduleWeekView rescheduleWeekView(
   // 3) 兜底去重：极端配置下同一门课被多条规则调到同一时段（同 id 同天且重叠），
   //    只保留先到的一条，避免布局键冲突导致两块互相盖住。
   final deduped = <ScheduleEntry>[];
+  final byId = <String, List<ScheduleEntry>>{};
   for (final entry in rendered) {
-    final clash = deduped.any(
-      (other) =>
-          other.id == entry.id &&
-          other.day == entry.day &&
-          _overlaps(other, entry),
-    );
-    if (!clash) deduped.add(entry);
+    final existing = byId[entry.id];
+    if (existing == null) {
+      byId[entry.id] = <ScheduleEntry>[entry];
+      deduped.add(entry);
+      continue;
+    }
+    var clash = false;
+    for (final other in existing) {
+      if (other.day == entry.day && _overlaps(other, entry)) {
+        clash = true;
+        break;
+      }
+    }
+    if (!clash) {
+      existing.add(entry);
+      deduped.add(entry);
+    }
   }
 
   return RescheduleWeekView(entries: deduped, conflicts: conflicts);
@@ -196,32 +248,25 @@ class _ResolvedRule {
 }
 
 _ResolvedRule _resolve(RescheduleRule rule, DateTime termStart) {
-  final fromDate = _dateInTerm(rule.fromMonth, rule.fromDay, termStart);
-  final toDate = _dateInTerm(rule.toMonth, rule.toDay, fromDate);
+  final startUtc = DateTime.utc(termStart.year, termStart.month, termStart.day);
+  final fromDate = _dateInTermUtc(rule.fromMonth, rule.fromDay, startUtc);
+  final toDate = _dateInTermUtc(rule.toMonth, rule.toDay, fromDate);
   return _ResolvedRule(
-    weekOf(termStart, fromDate),
+    weekOf(startUtc, fromDate),
     fromDate.weekday,
-    weekOf(termStart, toDate),
+    weekOf(startUtc, toDate),
     toDate.weekday,
   );
-}
-
-/// 第一条命中的规则（同一来源日期配了多条时取先创建的，行为确定）。
-_ResolvedRule? _firstRuleFor(List<_ResolvedRule> rules, int week, int day) {
-  for (final rule in rules) {
-    if (rule.fromWeek == week && rule.fromDay == day) return rule;
-  }
-  return null;
 }
 
 /// 两条课的节次区间是否相交（同一天才谈得上冲突）。
 bool _overlaps(ScheduleEntry a, ScheduleEntry b) =>
     !(a.endPeriod < b.startPeriod || a.startPeriod > b.endPeriod);
 
-DateTime _dateInTerm(int month, int day, DateTime anchor) {
-  var date = DateTime(anchor.year, month, day);
-  if (date.isBefore(dayOnly(anchor))) {
-    date = DateTime(anchor.year + 1, month, day);
+DateTime _dateInTermUtc(int month, int day, DateTime anchorUtc) {
+  var date = DateTime.utc(anchorUtc.year, month, day);
+  if (date.isBefore(anchorUtc)) {
+    date = DateTime.utc(anchorUtc.year + 1, month, day);
   }
   return date;
 }

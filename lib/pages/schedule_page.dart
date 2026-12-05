@@ -1273,14 +1273,19 @@ class _WeekView extends StatelessWidget {
           (entry.day - 1) * dayWidth +
           slot.index * (width + gap);
 
+      final outerWidth = width < 24 ? 24.0 : width;
+      final outerHeight = height < 26 ? 26.0 : height;
+
       blocks.add(
         Positioned(
           left: left,
           top: top,
-          width: width < 24 ? 24 : width,
-          height: height < 26 ? 26 : height,
+          width: outerWidth,
+          height: outerHeight,
           child: CourseBlock(
             entry: entry,
+            width: outerWidth,
+            height: outerHeight,
             showTeacher: model.showTeacher,
             showLocation: model.showLocation,
             textScale: model.courseTextScale,

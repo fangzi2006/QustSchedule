@@ -67,6 +67,7 @@ final RegExp _attrPattern = RegExp(
 );
 
 Map<String, String> _parseAttributes(String attrRaw) {
+  if (attrRaw.trim().isEmpty) return const <String, String>{};
   final attrs = <String, String>{};
   for (final match in _attrPattern.allMatches(attrRaw)) {
     final name = (match.group(1) ?? '').toLowerCase();
@@ -141,38 +142,82 @@ String innerOf(String html, TagMatch element) {
   return end < 0 ? '' : html.substring(element.endOfStartTag, end);
 }
 
+final RegExp _nbspEntityRe = RegExp(r'&nbsp;?', caseSensitive: false);
+final RegExp _ltEntityRe = RegExp('&lt;', caseSensitive: false);
+final RegExp _gtEntityRe = RegExp('&gt;', caseSensitive: false);
+final RegExp _quotEntityRe = RegExp('&quot;', caseSensitive: false);
+final RegExp _aposEntityRe = RegExp(r'&#39;|&apos;', caseSensitive: false);
+final RegExp _hexEntityRe = RegExp(r'&#x([0-9a-f]+);', caseSensitive: false);
+final RegExp _decEntityRe = RegExp(r'&#(\d+);');
+final RegExp _ampEntityRe = RegExp('&amp;', caseSensitive: false);
+
+final RegExp _scriptBlockRe = RegExp(
+  r'<script[\s\S]*?</script\s*>',
+  caseSensitive: false,
+);
+final RegExp _scriptCaptureRe = RegExp(
+  r'<script[^>]*>([\s\S]*?)</script\s*>',
+  caseSensitive: false,
+);
+final RegExp _styleBlockRe = RegExp(
+  r'<style[\s\S]*?</style\s*>',
+  caseSensitive: false,
+);
+final RegExp _commentBlockRe = RegExp(r'<!--[\s\S]*?-->');
+final RegExp _brTagRe = RegExp(r'<br\s*/?>', caseSensitive: false);
+final RegExp _anyMarkupTagRe = RegExp(
+  r"<(?=[/a-zA-Z!])(?:\x22[^\x22]*\x22|'[^']*'|[^>\x22'])*>",
+);
+final RegExp _whitespaceCollapseRe = RegExp(r'\s+');
+final RegExp _loginLocationRe = RegExp(
+  r"(?:top\.|window\.|parent\.)?location(?:\.href)?\s*=\s*['\x22][^'\x22]*(?:login_slogin|default2\.aspx|LoginToXk)",
+  caseSensitive: false,
+);
+final RegExp _casRedirectRe = RegExp(
+  r"""^\s*(?:(?:top|window|parent)\.)?location(?:\.href)?\s*=\s*['\x22]https?://[^'\x22\s]+/authserver/login(?:\?[^'\x22]*)?['\x22]\s*;?\s*$""",
+);
+final RegExp _captchaImgIdRe = RegExp(
+  r'^(icode|safecodeimg)$',
+  caseSensitive: false,
+);
+final RegExp _captchaImgSrcRe = RegExp(
+  r'checkcode|verifycode|yzm|captcha|kaptcha',
+  caseSensitive: false,
+);
+final RegExp _roleSuffixRe = RegExp(r'\s+(?:同学|学生|教师|老师)$');
+final RegExp _nameIdTitleRe = RegExp(r'^(.+?)[-\[]([A-Za-z0-9]{6,})\]?$');
+final RegExp _trailingColonRe = RegExp(r'[:：]$');
+
 String decodeEntities(String text) {
+  if (!text.contains('&')) return text;
   return text
-      .replaceAll(RegExp(r'&nbsp;?', caseSensitive: false), ' ')
-      .replaceAll(RegExp('&lt;', caseSensitive: false), '<')
-      .replaceAll(RegExp('&gt;', caseSensitive: false), '>')
-      .replaceAll(RegExp('&quot;', caseSensitive: false), '"')
-      .replaceAll(RegExp(r'&#39;|&apos;', caseSensitive: false), "'")
+      .replaceAll(_nbspEntityRe, ' ')
+      .replaceAll(_ltEntityRe, '<')
+      .replaceAll(_gtEntityRe, '>')
+      .replaceAll(_quotEntityRe, '"')
+      .replaceAll(_aposEntityRe, "'")
       .replaceAllMapped(
-        RegExp(r'&#x([0-9a-f]+);', caseSensitive: false),
+        _hexEntityRe,
         (match) => String.fromCharCode(int.parse(match.group(1)!, radix: 16)),
       )
       .replaceAllMapped(
-        RegExp(r'&#(\d+);'),
+        _decEntityRe,
         (match) => String.fromCharCode(int.parse(match.group(1)!)),
       )
-      .replaceAll(RegExp('&amp;', caseSensitive: false), '&');
+      .replaceAll(_ampEntityRe, '&');
 }
 
 /// 去标签取纯文本，并归一空白。
 String stripTags(String html) {
   final withoutMarkup = html
-      .replaceAll(
-          RegExp(r'<script[\s\S]*?</script\s*>', caseSensitive: false), ' ')
-      .replaceAll(
-          RegExp(r'<style[\s\S]*?</style\s*>', caseSensitive: false), ' ')
-      .replaceAll(RegExp(r'<!--[\s\S]*?-->'), ' ')
-      .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
-      .replaceAll(
-        RegExp(r"<(?=[/a-zA-Z!])(?:\x22[^\x22]*\x22|'[^']*'|[^>\x22'])*>"),
-        ' ',
-      );
-  return decodeEntities(withoutMarkup).replaceAll(RegExp(r'\s+'), ' ').trim();
+      .replaceAll(_scriptBlockRe, ' ')
+      .replaceAll(_styleBlockRe, ' ')
+      .replaceAll(_commentBlockRe, ' ')
+      .replaceAll(_brTagRe, '\n')
+      .replaceAll(_anyMarkupTagRe, ' ');
+  return decodeEntities(withoutMarkup)
+      .replaceAll(_whitespaceCollapseRe, ' ')
+      .trim();
 }
 
 String textOf(String html, TagMatch element) =>
@@ -180,10 +225,13 @@ String textOf(String html, TagMatch element) =>
 
 /// class 判定按 Jsoup 语义大小写不敏感（`.infoContentTitle` 与 `.infocontenttitle` 等价）。
 bool hasClass(Map<String, String> attrs, String token) {
+  final raw = attrs['class'];
+  if (raw == null || raw.isEmpty) return false;
   final wanted = token.toLowerCase();
-  return (attrs['class'] ?? '')
-      .split(RegExp(r'\s+'))
-      .any((part) => part.toLowerCase() == wanted);
+  for (final part in raw.split(_whitespaceCollapseRe)) {
+    if (part.toLowerCase() == wanted) return true;
+  }
+  return false;
 }
 
 String elementText(String html, TagMatch element) => element.tag == 'input'
@@ -260,42 +308,38 @@ List<TagMatch> findByClass(String html, String token) {
       .toList();
 }
 
-bool hasPasswordInput(String html) {
-  return allTags(html).any((element) =>
-      element.tag == 'input' &&
-      ((element.attrs['type'] ?? '').toLowerCase() == 'password' ||
-          const {'mm', 'textbox2'}
-              .contains((element.attrs['name'] ?? '').toLowerCase())));
+bool _hasPasswordInputInTags(List<TagMatch> tags) {
+  for (final element in tags) {
+    if (element.tag != 'input') continue;
+    if ((element.attrs['type'] ?? '').toLowerCase() == 'password') return true;
+    final name = (element.attrs['name'] ?? '').toLowerCase();
+    if (name == 'mm' || name == 'textbox2') return true;
+  }
+  return false;
 }
+
+bool hasPasswordInput(String html) => _hasPasswordInputInTags(allTags(html));
 
 /// 是否为登录页。与原项目 `AcademicHtml.isLoginPage` 等价：密码框、跳转脚本、
 /// 或"空 body + 直接跳 authserver/login 的脚本"三种特征取其一。
-bool isLoginPage(String html) {
-  if (hasPasswordInput(html)) return true;
-  final locationPattern = RegExp(
-    r"(?:top\.|window\.|parent\.)?location(?:\.href)?\s*=\s*['\x22][^'\x22]*(?:login_slogin|default2\.aspx|LoginToXk)",
-    caseSensitive: false,
-  );
-  if (locationPattern.hasMatch(html)) return true;
+bool _isLoginPageWithTags(String html, List<TagMatch> tags) {
+  if (_hasPasswordInputInTags(tags)) return true;
+  if (_loginLocationRe.hasMatch(html)) return true;
   final stripped = html
-      .replaceAll(
-          RegExp(r'<script[\s\S]*?</script\s*>', caseSensitive: false), ' ')
-      .replaceAll(
-          RegExp(r'<style[\s\S]*?</style\s*>', caseSensitive: false), ' ')
-      .replaceAll(RegExp(r'<!--[\s\S]*?-->'), ' ');
+      .replaceAll(_scriptBlockRe, ' ')
+      .replaceAll(_styleBlockRe, ' ')
+      .replaceAll(_commentBlockRe, ' ');
   if (stripTags(stripped) != '') return false;
-  for (final match
-      in RegExp(r'<script[^>]*>([\s\S]*?)</script\s*>', caseSensitive: false)
-          .allMatches(html)) {
+  for (final match in _scriptCaptureRe.allMatches(html)) {
     final code = match.group(1) ?? '';
-    if (RegExp(
-      r"""^\s*(?:(?:top|window|parent)\.)?location(?:\.href)?\s*=\s*['\x22]https?://[^'\x22\s]+/authserver/login(?:\?[^'\x22]*)?['\x22]\s*;?\s*$""",
-    ).hasMatch(code)) {
+    if (_casRedirectRe.hasMatch(code)) {
       return true;
     }
   }
   return false;
 }
+
+bool isLoginPage(String html) => _isLoginPageWithTags(html, allTags(html));
 
 class LoginForm {
   final Map<String, String> attrs;
@@ -347,20 +391,18 @@ CaptchaScan detectCaptcha(
   final form = loginForm(html);
   final scope = form == null ? html : form.inner;
   final wanted = fieldNames.map((name) => name.toLowerCase()).toSet();
-  final field = _firstOrNull(allTags(scope).where((element) {
+  final scopeTags = allTags(scope);
+  final field = _firstOrNull(scopeTags.where((element) {
     final name = element.attrs['name'] ?? '';
     return element.tag == 'input' &&
         wanted.contains(name.toLowerCase()) &&
         !element.attrs.containsKey('disabled');
   }));
-  final image = _firstOrNull(allTags(scope).where((element) {
+  final image = _firstOrNull(scopeTags.where((element) {
     final id = element.attrs['id'] ?? '';
     final src = element.attrs['src'] ?? '';
     return element.tag == 'img' &&
-        (RegExp(r'^(icode|safecodeimg)$', caseSensitive: false).hasMatch(id) ||
-            RegExp(r'checkcode|verifycode|yzm|captcha|kaptcha',
-                    caseSensitive: false)
-                .hasMatch(src));
+        (_captchaImgIdRe.hasMatch(id) || _captchaImgSrcRe.hasMatch(src));
   }));
   if (field != null && image != null) {
     return CaptchaScan(
@@ -403,18 +445,22 @@ class Identity {
 /// 主分支 Kotlin 版是无条件 removeSuffix，会把"合成学生"剪成"合成"；两个仓库的样本
 /// 互相矛盾，本模块选择同时满足两者的口径（与 TS 版一致）。
 String _cleanIdentityText(String raw, bool stripRoleSuffix) {
-  final normalized =
-      raw.replaceAll('\u00A0', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+  final normalized = raw
+      .replaceAll('\u00A0', ' ')
+      .replaceAll(_whitespaceCollapseRe, ' ')
+      .trim();
   if (!stripRoleSuffix) return normalized;
-  return normalized.replaceAll(RegExp(r'\s+(?:同学|学生|教师|老师)$'), '').trim();
+  return normalized.replaceAll(_roleSuffixRe, '').trim();
 }
 
 /// 从首页 HTML 读学号/姓名。移植自原项目 `parseName()`：
 /// `.infoContentTitle` 一类"姓名-学号"标题 → 姓名/学号输入框 → `.middletopdwxxtit` 标签对，
 /// 兼容正方 v5 定制首页与"只有姓名没有学号"的变体。
 Identity identity(String html) {
-  if (isLoginPage(html)) return const Identity(studentName: '', studentId: '');
   final tags = allTags(html);
+  if (_isLoginPageWithTags(html, tags)) {
+    return const Identity(studentName: '', studentId: '');
+  }
 
   for (final element in tags) {
     if (!const {'infoContentTitle', 'userInfo', 'user-info'}
@@ -422,8 +468,7 @@ Identity identity(String html) {
       continue;
     }
     // 修正 TS 版的捕获组遗漏：原正则只捕获了姓名，学号组缺失（恒为 undefined）。
-    final match = RegExp(r'^(.+?)[-\[]([A-Za-z0-9]{6,})\]?$')
-        .firstMatch(textOf(html, element).trim());
+    final match = _nameIdTitleRe.firstMatch(textOf(html, element).trim());
     if (match != null) {
       return Identity(
         studentName: (match.group(1) ?? '').trim(),
@@ -438,8 +483,8 @@ Identity identity(String html) {
     final next = _nextSiblingElement(html, label);
     if (next == null || !hasClass(next.attrs, 'middletopdwxxcont')) continue;
     final key = textOf(html, label)
-        .replaceAll(RegExp(r'\s+'), '')
-        .replaceAll(RegExp(r'[:：]$'), '');
+        .replaceAll(_whitespaceCollapseRe, '')
+        .replaceAll(_trailingColonRe, '');
     profile[key] = textOf(html, next);
   }
 
@@ -481,16 +526,20 @@ Identity identity(String html) {
 }
 
 TagMatch? _nextSiblingElement(String html, TagMatch element) {
-  final rest = html.substring(element.endOfStartTag);
-  final next = _firstOrNull(allTags(rest));
-  if (next == null) return null;
-  return TagMatch(
-    tag: next.tag,
-    attrs: next.attrs,
-    raw: next.raw,
-    start: next.start + element.endOfStartTag,
-    endOfStartTag: next.endOfStartTag + element.endOfStartTag,
-  );
+  for (final match in _tagPattern.allMatches(html, element.endOfStartTag)) {
+    final raw = match.group(0) ?? '';
+    final tag = (match.group(1) ?? '').toLowerCase();
+    if (raw.startsWith('</') || tag == '!doctype') continue;
+    final start = match.start;
+    return TagMatch(
+      tag: tag,
+      attrs: _parseAttributes(match.group(2) ?? ''),
+      raw: raw,
+      start: start,
+      endOfStartTag: start + raw.length,
+    );
+  }
+  return null;
 }
 
 class SelectOptions {
@@ -514,13 +563,13 @@ List<SelectOptions> selectOptions(String html, List<String> names) {
       options: allTags(inner)
           .where((node) =>
               node.tag == 'option' && !node.attrs.containsKey('disabled'))
-          .map((node) => (
-                value: node.attrs['value'] ?? '',
-                text: stripTags(innerOf(inner, node)).isNotEmpty
-                    ? stripTags(innerOf(inner, node))
-                    : (node.attrs['value'] ?? ''),
-              ))
-          .toList(),
+          .map((node) {
+        final label = stripTags(innerOf(inner, node));
+        return (
+          value: node.attrs['value'] ?? '',
+          text: label.isNotEmpty ? label : (node.attrs['value'] ?? ''),
+        );
+      }).toList(),
     ));
   }
   return result;
