@@ -1056,17 +1056,9 @@ class _WeekView extends StatelessWidget {
     Widget buildGridArea(BuildContext context) {
       final dockOccupied = FloatingDock.occupiedHeightOf(context);
       final scrollBottomInset = dockOccupied + FloatingDock.scrollBottomGap;
-      if (entries.isEmpty && model.status == AppStatus.ready) {
-        return _EmptyWeek(
-          model: model,
-          week: week,
-          bottomInset: scrollBottomInset,
-        );
-      }
       return LayoutBuilder(
         builder: (context, constraints) {
           final rows = model.gridSectionCount;
-          final dayWidth = (constraints.maxWidth - timeColumnWidth) / 7;
           final clearHeight = math.max(
             0.0,
             constraints.maxHeight - dockOccupied,
@@ -1076,6 +1068,16 @@ class _WeekView extends StatelessWidget {
               ? _computeAutoFitRowHeight(clearHeight, rows)
               : model.cellHeight;
           onEffectiveCellHeightChanged?.call(rowHeight);
+
+          if (entries.isEmpty && model.status == AppStatus.ready) {
+            return _EmptyWeek(
+              model: model,
+              week: week,
+              bottomInset: scrollBottomInset,
+            );
+          }
+
+          final dayWidth = (constraints.maxWidth - timeColumnWidth) / 7;
 
           final captureSnapshot = onLayoutSnapshot;
           if (captureSnapshot != null &&

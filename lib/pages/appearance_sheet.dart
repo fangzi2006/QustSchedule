@@ -298,12 +298,7 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
                 selected: autoFit,
                 onTap: () => model.prefs.setAutoFitCellHeight(!autoFit),
               ),
-              onChangeStart: (_) {
-                if (model.prefs.autoFitCellHeight) {
-                  model.prefs.setAutoFitCellHeight(false);
-                }
-                _startDrag(_DragTarget.cellHeight);
-              },
+              onChangeStart: (_) => _startDrag(_DragTarget.cellHeight),
               onChanged: (value) {
                 if (model.prefs.autoFitCellHeight) {
                   model.prefs.setAutoFitCellHeight(false);

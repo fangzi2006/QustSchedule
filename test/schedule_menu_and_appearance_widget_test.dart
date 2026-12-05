@@ -896,5 +896,54 @@ void main() {
       expect(scheduleScrollView().physics, isNull);
       expect(scheduleScrollView().padding, isNot(EdgeInsets.zero));
     });
+
+    testWidgets('自动铺满下仅按住滑柄不拖动保持自动铺满，且无课空周也能准确上报自动铺满高度', (tester) async {
+      // 930px 视口扣除顶栏、表头与 Dock 后，10 节自动铺满行高恰好落到偶数刻度（74px），
+      // 便于验证按住滑柄不拖动松手时（只触发 onChangeStart/onChangeEnd）不会退出自动铺满或跳回旧值。
+      tester.view.physicalSize = const Size(420, 930);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // 第 18 周为空周（sparseSchedule 仅第 1 周有课），冷启动直接停在空周。
+      final model = buildModel();
+      model.setCellHeight(90);
+      model.hydrateForTest(schedule: sparseSchedule(), week: 18);
+      await tester.pumpWidget(wrap(HomeShell(model: model)));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('外观'));
+      await tester.pumpAndSettle();
+
+      // 空周下开启「自动铺满」：应立刻上报视口真实均分高度，而非停留在初始 90。
+      await tester.tap(find.text('自动铺满'));
+      await tester.pumpAndSettle();
+      expect(model.prefs.autoFitCellHeight, isTrue);
+      final heightSlider = tester.widget<Slider>(find.byType(Slider).first);
+      expect(heightSlider.value, isNot(90.0));
+      expect(heightSlider.value, greaterThan(minCellHeight));
+      expect(heightSlider.value % 2, 0);
+
+      // 在滑柄当前位置按下后不移动直接松手：不应意外退出「自动铺满」或跳回 90。
+      // Slider overlayRadius=18、trackHeight=10，离散轨道左右各缩进 18 + 5 = 23。
+      final sliderFinder = find.byType(Slider).first;
+      final sliderRect = tester.getRect(sliderFinder);
+      final fraction =
+          (heightSlider.value - minCellHeight) /
+          (maxCellHeight - minCellHeight);
+      final thumbCenter = Offset(
+        sliderRect.left + 23 + (sliderRect.width - 46) * fraction,
+        sliderRect.center.dy,
+      );
+      final press = await tester.startGesture(thumbCenter);
+      await tester.pump(const Duration(milliseconds: 80));
+      await press.up();
+      await tester.pumpAndSettle();
+
+      expect(model.prefs.autoFitCellHeight, isTrue);
+      expect(model.cellHeight, 90.0);
+    });
   });
 }

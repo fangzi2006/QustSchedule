@@ -2,9 +2,9 @@
 ///
 /// 零写死等待 + 零中途卡顿设计：
 /// - `< 64KB` 资产直接解码解析（约 1ms），超大文档卸载到后台 Isolate；
-/// - 点击入口 [ChangelogPage.open] 在推入路由前给予 24ms 极短竞速窗口，正常 1~2ms 即携数据
+/// - 点击入口 [ChangelogPage.open] 在推入路由前给予 8ms 极短竞速窗口，正常 1~2ms 即携数据
 ///   在 Frame 0 一次性构建并缓存进路由 RepaintBoundary，260ms 滑入全程 0 setState、0 骨架、0 写死等待；
-/// - 若偶发超过 24ms 未就绪则立即推入，仅在加载期间以轻量骨架过渡，就绪后立即淡入展示，
+/// - 若偶发超过 8ms 未就绪则立即推入，仅在加载期间以轻量骨架过渡，就绪后立即淡入展示，
 ///   由行级扁平化 `ListView.builder` 按视口懒构建。
 library;
 
@@ -99,16 +99,19 @@ class ChangelogPage extends StatefulWidget {
   }
 
   /// 点击「更新日志」的即时导航入口：
-  /// 推入路由前给予极短 24ms 竞速窗口（21KB 资产约 1~2ms 即就绪），
+  /// 推入路由前给予极短 8ms 竞速窗口（21KB 资产约 1~2ms 即就绪），
   /// 命中时直接携数据在 Frame 0 一次性构建并缓存进路由 RepaintBoundary，
-  /// 260ms 滑入全程 0 setState、0 骨架、0 写死等待；若偶发超过 24ms 则立即推入并在加载期间以骨架过渡。
+  /// 260ms 滑入全程 0 setState、0 骨架、0 写死等待；若偶发超过 8ms 则立即推入并在加载期间以骨架过渡。
   static Future<void> open(
     BuildContext context, {
     bool forceRefresh = false,
   }) async {
     if (_isOpening) return;
     _isOpening = true;
-    List<ReleaseLog>? preloaded = !forceRefresh ? _cachedReleases : null;
+    if (forceRefresh) {
+      _cachedReleases = null;
+    }
+    List<ReleaseLog>? preloaded = _cachedReleases;
     String? initialError;
     try {
       if (preloaded == null) {
@@ -133,7 +136,6 @@ class ChangelogPage extends StatefulWidget {
         builder: (_) => ChangelogPage(
           initialReleases: preloaded,
           initialErrorMessage: initialError,
-          forceRefresh: forceRefresh && preloaded == null,
         ),
       ),
     );

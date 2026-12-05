@@ -373,7 +373,7 @@ List<String> reflowLicenseBytes(Uint8List bytes) {
   return LicenseTextPage.reflowParagraphs(utf8.decode(bytes));
 }
 
-/// 本应用开源协议全文（GPL v3）：点击 [open] 时给予 24ms 极短竞速窗口直出 Frame 0，
+/// 本应用开源协议全文（GPL v3）：点击 [open] 时给予 8ms 极短竞速窗口直出 Frame 0，
 /// 仅在偶发超时时以轻量骨架过渡并复用在途加载，零写死等待。
 class LicenseTextPage extends StatefulWidget {
   const LicenseTextPage({
@@ -401,7 +401,7 @@ class LicenseTextPage extends StatefulWidget {
     _inFlightLoad = null;
   }
 
-  /// 点击「开源协议」的即时导航入口：推入前给予 24ms 极短竞速窗口，
+  /// 点击「开源协议」的即时导航入口：推入前给予 8ms 极短竞速窗口，
   /// 正常 ~2ms 即携带数据进入 Frame 0，实现 0 骨架、0 写死等待、滑入全程 0 setState。
   static Future<void> open(BuildContext context) async {
     if (_isOpening) return;
