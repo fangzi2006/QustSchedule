@@ -1,34 +1,52 @@
 /// 外观面板：从底部弹出，改完立刻能看到课表变化。
 ///
-/// 两个滑块——课表格子高度、课程卡片文字缩放。做在弹窗里（而不是单独一页）
-/// 是因为**预览**：面板只占下半屏，上面的课表实时跟着变，不用来回切换页面。
+/// 双页签设计：
+///  - 「尺寸」：课表格子高度（支持「自动铺满」一屏或手动滑块）与课程文字大小；
+///  - 「显示」：显示教师、显示上课地点、显示课表备注。
 ///
-/// 两个滑块在**默认值**处画了圆环靶点标记：用户调乱了以后知道该拖回哪里。
-/// 拖到刻度附近会触发一次短震动（只在手机上有感觉，桌面端是空操作）。
+/// 拖动滑块时进入「透视态」：面板底色、拖拽条、顶部栏与另一条滑块平滑淡出至透明，
+/// 仅保留当前正在拖动的滑块及数值底衬，方便直接观察底层课表底端与悬浮 Dock 的对齐位置。
 library;
 
+import 'dart:async' show unawaited;
+
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../src/app_model.dart';
 import '../src/preferences_repository.dart';
-import '../widgets/app_bottom_sheet.dart';
 import '../widgets/tactile_button.dart';
 
 /// 弹出外观面板。
-Future<void> showAppearanceSheet(BuildContext context, AppModel model) {
-  return showAppModalBottomSheet<void>(
+Future<void> showAppearanceSheet(
+  BuildContext context,
+  AppModel model, {
+  ValueListenable<double>? effectiveCellHeight,
+}) {
+  return showModalBottomSheet<void>(
     context: context,
-    // 遮罩很淡：面板的目的就是"边拖边看课表"，压暗了还预览什么。
-    barrierColor: Colors.black.withValues(alpha: 0.06),
-    builder: (_) => _AppearanceSheet(model: model),
+    isScrollControlled: true,
+    showDragHandle: false,
+    backgroundColor: Colors.transparent,
+    elevation: 0,
+    barrierColor: Colors.transparent,
+    builder: (_) => _AppearanceSheet(
+      model: model,
+      effectiveCellHeight: effectiveCellHeight,
+    ),
   );
 }
 
+enum _AppearanceTab { size, display }
+
+enum _DragTarget { cellHeight, textScale }
+
 class _AppearanceSheet extends StatefulWidget {
-  const _AppearanceSheet({required this.model});
+  const _AppearanceSheet({required this.model, this.effectiveCellHeight});
 
   final AppModel model;
+  final ValueListenable<double>? effectiveCellHeight;
 
   @override
   State<_AppearanceSheet> createState() => _AppearanceSheetState();
@@ -37,6 +55,10 @@ class _AppearanceSheet extends StatefulWidget {
 class _AppearanceSheetState extends State<_AppearanceSheet> {
   static const int _heightDivisions = 35; // 50..120，每格 2px
   static const int _scaleDivisions = 12; // 0.8..1.4，每格 0.05
+  static const Duration _ghostDuration = Duration(milliseconds: 180);
+
+  _AppearanceTab _tab = _AppearanceTab.size;
+  _DragTarget? _draggingTarget;
 
   /// 上一次是不是停在默认值上：只在"刚刚进入默认值"那一刻震一下。
   bool _heightAtDefault = true;
@@ -47,7 +69,7 @@ class _AppearanceSheetState extends State<_AppearanceSheet> {
   @override
   void dispose() {
     // 关面板（包括点外面关掉）立即落盘，不等防抖定时器。
-    model.flushAppearance();
+    unawaited(model.flushAppearance());
     super.dispose();
   }
 
@@ -60,7 +82,7 @@ class _AppearanceSheetState extends State<_AppearanceSheet> {
     switch (Theme.of(context).platform) {
       case TargetPlatform.android:
       case TargetPlatform.iOS:
-        HapticFeedback.selectionClick();
+        unawaited(HapticFeedback.selectionClick());
       case TargetPlatform.fuchsia:
       case TargetPlatform.linux:
       case TargetPlatform.macOS:
@@ -69,87 +91,443 @@ class _AppearanceSheetState extends State<_AppearanceSheet> {
     }
   }
 
+  void _resetCurrentTab() {
+    switch (_tab) {
+      case _AppearanceTab.size:
+        model.prefs.setAutoFitCellHeight(defaultAutoFitCellHeight);
+        model.setCellHeight(defaultCellHeight);
+        model.setCourseTextScale(defaultCourseTextScale);
+        _heightAtDefault = true;
+        _scaleAtDefault = true;
+      case _AppearanceTab.display:
+        unawaited(model.setShowTeacher(true));
+        unawaited(model.setShowLocation(true));
+        unawaited(model.setShowScheduleRemarks(defaultShowScheduleRemarks));
+    }
+  }
+
+  void _startDrag(_DragTarget target) {
+    if (_draggingTarget == target) return;
+    setState(() => _draggingTarget = target);
+  }
+
+  void _endDrag(_DragTarget target) {
+    if (_draggingTarget != target) return;
+    setState(() => _draggingTarget = null);
+  }
+
   @override
   Widget build(BuildContext context) {
-    // 仅订阅 prefsNotifier：避免非外观状态变化引发整张外观弹窗无谓重建。
+    final listenables = <Listenable>[
+      model.prefsNotifier,
+      if (widget.effectiveCellHeight != null) widget.effectiveCellHeight!,
+    ];
+
+    // 仅订阅 prefsNotifier 与当前生效行高：避免非外观状态变化引发整张弹窗无谓重建。
     return ListenableBuilder(
-      listenable: model.prefsNotifier,
+      listenable: Listenable.merge(listenables),
       builder: (context, _) {
         final theme = Theme.of(context);
-        return SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Text('外观', style: theme.textTheme.titleMedium),
-                    const Spacer(),
-                    TactileActionButton(
-                      variant: TactileActionVariant.text,
-                      onPressed: () {
-                        model.setCellHeight(defaultCellHeight);
-                        model.setCourseTextScale(defaultCourseTextScale);
-                        _heightAtDefault = true;
-                        _scaleAtDefault = true;
-                      },
-                      label: const Text('恢复默认'),
+        final scheme = theme.colorScheme;
+        final isDragging = _draggingTarget != null;
+        final surfaceColor =
+            theme.bottomSheetTheme.backgroundColor ??
+            scheme.surfaceContainerLow;
+
+        return AnimatedContainer(
+          key: const ValueKey<String>('appearance-sheet-surface'),
+          duration: _ghostDuration,
+          curve: Curves.easeOutCubic,
+          decoration: BoxDecoration(
+            color: isDragging ? Colors.transparent : surfaceColor,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            boxShadow: isDragging
+                ? const <BoxShadow>[]
+                : <BoxShadow>[
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.10),
+                      blurRadius: 20,
+                      offset: const Offset(0, -4),
                     ),
                   ],
-                ),
-                const SizedBox(height: 4),
-                _SliderRow(
-                  label: '课表格子高度',
-                  valueText: '${model.cellHeight.round()}',
-                  min: minCellHeight,
-                  max: maxCellHeight,
-                  divisions: _heightDivisions,
-                  defaultValue: defaultCellHeight,
-                  value: model.cellHeight,
-                  onChanged: (value) {
-                    final atDefault = (value - defaultCellHeight).abs() < 1;
-                    _maybeHaptic(atDefault, _heightAtDefault);
-                    _heightAtDefault = atDefault;
-                    model.setCellHeight(value);
-                  },
-                ),
-                const SizedBox(height: 6),
-                _SliderRow(
-                  label: '课程文字大小',
-                  valueText: '${(model.courseTextScale * 100).round()}%',
-                  min: minCourseTextScale,
-                  max: maxCourseTextScale,
-                  divisions: _scaleDivisions,
-                  defaultValue: defaultCourseTextScale,
-                  value: model.courseTextScale,
-                  onChanged: (value) {
-                    final atDefault =
-                        (value - defaultCourseTextScale).abs() < 0.026;
-                    _maybeHaptic(atDefault, _scaleAtDefault);
-                    _scaleAtDefault = atDefault;
-                    model.setCourseTextScale(value);
-                  },
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '只影响课程卡片文字，时间列不变。',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.hintColor,
+          ),
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  // 自定义拖拽条：拖动滑块进入透视态时一并淡出。
+                  IgnorePointer(
+                    ignoring: isDragging,
+                    child: AnimatedOpacity(
+                      opacity: isDragging ? 0.0 : 1.0,
+                      duration: _ghostDuration,
+                      curve: Curves.easeOutCubic,
+                      child: Center(
+                        child: Container(
+                          width: 34,
+                          height: 4,
+                          margin: const EdgeInsets.only(bottom: 10),
+                          decoration: BoxDecoration(
+                            color: scheme.onSurfaceVariant.withValues(
+                              alpha: 0.32,
+                            ),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                  // 顶部栏：左侧双页签切换 + 右侧恢复默认。
+                  IgnorePointer(
+                    ignoring: isDragging,
+                    child: AnimatedOpacity(
+                      opacity: isDragging ? 0.0 : 1.0,
+                      duration: _ghostDuration,
+                      curve: Curves.easeOutCubic,
+                      child: Row(
+                        children: <Widget>[
+                          _AppearanceTabBar(
+                            selected: _tab,
+                            onChanged: (next) {
+                              if (_tab == next) return;
+                              setState(() => _tab = next);
+                            },
+                          ),
+                          const Spacer(),
+                          TactileActionButton(
+                            variant: TactileActionVariant.text,
+                            onPressed: _resetCurrentTab,
+                            label: const Text('恢复默认'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  AnimatedSize(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topCenter,
+                    child: _tab == _AppearanceTab.size
+                        ? _buildSizeTab(context, isDragging)
+                        : _buildDisplayTab(context),
+                  ),
+                ],
+              ),
             ),
           ),
         );
       },
     );
   }
+
+  Widget _buildSizeTab(BuildContext context, bool isDragging) {
+    final autoFit = model.prefs.autoFitCellHeight;
+    final liveHeight = widget.effectiveCellHeight?.value ?? model.cellHeight;
+    final shownHeight = autoFit ? liveHeight : model.cellHeight;
+    final sliderHeight = clampCellHeight(shownHeight);
+
+    final hideHeightRow =
+        isDragging && _draggingTarget != _DragTarget.cellHeight;
+    final hideScaleRow = isDragging && _draggingTarget != _DragTarget.textScale;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        IgnorePointer(
+          ignoring: hideHeightRow,
+          child: AnimatedOpacity(
+            opacity: hideHeightRow ? 0.0 : 1.0,
+            duration: _ghostDuration,
+            curve: Curves.easeOutCubic,
+            child: _SliderRow(
+              label: '课表格子高度',
+              valueText: '${shownHeight.round()}',
+              min: minCellHeight,
+              max: maxCellHeight,
+              divisions: _heightDivisions,
+              defaultValue: defaultCellHeight,
+              value: sliderHeight,
+              muted: autoFit,
+              ghostActive: _draggingTarget == _DragTarget.cellHeight,
+              headerExtra: _AutoFitChip(
+                selected: autoFit,
+                onTap: () => model.prefs.setAutoFitCellHeight(!autoFit),
+              ),
+              onChangeStart: (_) {
+                if (model.prefs.autoFitCellHeight) {
+                  model.prefs.setAutoFitCellHeight(false);
+                }
+                _startDrag(_DragTarget.cellHeight);
+              },
+              onChanged: (value) {
+                if (model.prefs.autoFitCellHeight) {
+                  model.prefs.setAutoFitCellHeight(false);
+                }
+                final atDefault = (value - defaultCellHeight).abs() < 1;
+                _maybeHaptic(atDefault, _heightAtDefault);
+                _heightAtDefault = atDefault;
+                model.setCellHeight(value);
+              },
+              onChangeEnd: (_) => _endDrag(_DragTarget.cellHeight),
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        IgnorePointer(
+          ignoring: hideScaleRow,
+          child: AnimatedOpacity(
+            opacity: hideScaleRow ? 0.0 : 1.0,
+            duration: _ghostDuration,
+            curve: Curves.easeOutCubic,
+            child: _SliderRow(
+              label: '课程文字大小',
+              valueText: '${(model.courseTextScale * 100).round()}%',
+              min: minCourseTextScale,
+              max: maxCourseTextScale,
+              divisions: _scaleDivisions,
+              defaultValue: defaultCourseTextScale,
+              value: model.courseTextScale,
+              ghostActive: _draggingTarget == _DragTarget.textScale,
+              onChangeStart: (_) => _startDrag(_DragTarget.textScale),
+              onChanged: (value) {
+                final atDefault =
+                    (value - defaultCourseTextScale).abs() < 0.026;
+                _maybeHaptic(atDefault, _scaleAtDefault);
+                _scaleAtDefault = atDefault;
+                model.setCourseTextScale(value);
+              },
+              onChangeEnd: (_) => _endDrag(_DragTarget.textScale),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDisplayTab(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        _DisplaySwitchRow(
+          icon: Icons.person_outline_rounded,
+          label: '显示教师',
+          value: model.showTeacher,
+          onChanged: (value) => unawaited(model.setShowTeacher(value)),
+        ),
+        const Divider(height: 0, indent: 36),
+        _DisplaySwitchRow(
+          icon: Icons.place_outlined,
+          label: '显示上课地点',
+          value: model.showLocation,
+          onChanged: (value) => unawaited(model.setShowLocation(value)),
+        ),
+        const Divider(height: 0, indent: 36),
+        _DisplaySwitchRow(
+          icon: Icons.sticky_note_2_outlined,
+          label: '显示课表备注',
+          value: model.showScheduleRemarks,
+          onChanged: (value) => unawaited(model.setShowScheduleRemarks(value)),
+        ),
+      ],
+    );
+  }
 }
 
-/// 一行滑块：左边标签、右边当前值、下面圆形滑柄轨道（默认值处有圆环靶点）。
+/// 顶栏左侧轻量胶囊分段控制器：「尺寸」/「显示」。
+class _AppearanceTabBar extends StatelessWidget {
+  const _AppearanceTabBar({required this.selected, required this.onChanged});
+
+  final _AppearanceTab selected;
+  final ValueChanged<_AppearanceTab> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isSize = selected == _AppearanceTab.size;
+
+    return Container(
+      height: 36,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _TabSegment(
+            label: '尺寸',
+            selected: isSize,
+            onTap: () => onChanged(_AppearanceTab.size),
+          ),
+          _TabSegment(
+            label: '显示',
+            selected: !isSize,
+            onTap: () => onChanged(_AppearanceTab.display),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TabSegment extends StatelessWidget {
+  const _TabSegment({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(15),
+        splashFactory: NoSplash.splashFactory,
+        highlightColor: Colors.transparent,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+          decoration: BoxDecoration(
+            color: selected ? scheme.surface : Colors.transparent,
+            borderRadius: BorderRadius.circular(15),
+            boxShadow: selected
+                ? <BoxShadow>[
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.06),
+                      blurRadius: 4,
+                      offset: const Offset(0, 1),
+                    ),
+                  ]
+                : const <BoxShadow>[],
+          ),
+          child: Text(
+            label,
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: selected ? scheme.onSurface : scheme.onSurfaceVariant,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 「自动铺满」紧凑切换胶囊，紧贴在「课表格子高度」标题行右侧。
+class _AutoFitChip extends StatelessWidget {
+  const _AutoFitChip({required this.selected, required this.onTap});
+
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final fg = selected ? scheme.primary : scheme.onSurfaceVariant;
+    final bg = selected
+        ? scheme.primaryContainer.withValues(alpha: 0.75)
+        : scheme.surfaceContainerHighest.withValues(alpha: 0.65);
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        splashFactory: NoSplash.splashFactory,
+        highlightColor: Colors.transparent,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          padding: EdgeInsets.symmetric(
+            horizontal: selected ? 8 : 9,
+            vertical: 3,
+          ),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: selected
+                  ? scheme.primary.withValues(alpha: 0.35)
+                  : Colors.transparent,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (selected) ...<Widget>[
+                Icon(Icons.check_rounded, size: 13, color: fg),
+                const SizedBox(width: 3),
+              ],
+              Text(
+                '自动铺满',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: fg,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 显示页签的一行紧凑开关：图标 + 标题 + 开关，无多余副标题。
+class _DisplaySwitchRow extends StatelessWidget {
+  const _DisplaySwitchRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return InkWell(
+      onTap: () => onChanged(!value),
+      borderRadius: BorderRadius.circular(12),
+      child: SizedBox(
+        height: 46,
+        child: Row(
+          children: <Widget>[
+            Icon(icon, size: 20, color: scheme.onSurfaceVariant),
+            const SizedBox(width: 14),
+            Expanded(child: Text(label, style: theme.textTheme.bodyMedium)),
+            Switch(value: value, onChanged: onChanged),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 一行滑块：左边标签、右边可选胶囊与当前值、下面圆形滑柄轨道（默认值处有圆环靶点）。
 class _SliderRow extends StatelessWidget {
   const _SliderRow({
     required this.label,
@@ -160,6 +538,11 @@ class _SliderRow extends StatelessWidget {
     required this.divisions,
     required this.defaultValue,
     required this.onChanged,
+    this.onChangeStart,
+    this.onChangeEnd,
+    this.headerExtra,
+    this.muted = false,
+    this.ghostActive = false,
   });
 
   final String label;
@@ -170,11 +553,19 @@ class _SliderRow extends StatelessWidget {
   final int divisions;
   final double defaultValue;
   final ValueChanged<double> onChanged;
+  final ValueChanged<double>? onChangeStart;
+  final ValueChanged<double>? onChangeEnd;
+  final Widget? headerExtra;
+  final bool muted;
+  final bool ghostActive;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final activeTrack = muted
+        ? scheme.primary.withValues(alpha: 0.45)
+        : scheme.primary;
     final activeTick = scheme.onPrimary.withValues(alpha: 0.55);
     final idleTick = scheme.onSecondaryContainer.withValues(alpha: 0.35);
     final activeDef = scheme.onPrimary.withValues(alpha: 0.95);
@@ -182,50 +573,81 @@ class _SliderRow extends StatelessWidget {
     final fraction = max > min
         ? ((defaultValue - min) / (max - min)).clamp(0.0, 1.0)
         : 0.0;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Row(
-          children: <Widget>[
-            Text(label, style: theme.textTheme.bodyMedium),
-            const Spacer(),
-            Text(
-              valueText,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.hintColor,
-                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          padding: ghostActive
+              ? const EdgeInsets.symmetric(horizontal: 10, vertical: 4)
+              : EdgeInsets.zero,
+          decoration: BoxDecoration(
+            color: ghostActive
+                ? scheme.surfaceContainerLow.withValues(alpha: 0.90)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            border: ghostActive
+                ? Border.all(
+                    color: scheme.outlineVariant.withValues(alpha: 0.5),
+                  )
+                : null,
+          ),
+          child: Row(
+            children: <Widget>[
+              Text(label, style: theme.textTheme.bodyMedium),
+              const Spacer(),
+              if (headerExtra != null && !ghostActive) ...<Widget>[
+                headerExtra!,
+                const SizedBox(width: 10),
+              ],
+              Text(
+                valueText,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontFeatures: const <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
+        SizedBox(
+          height: 32,
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 10,
+              thumbShape: const RoundSliderThumbShape(
+                enabledThumbRadius: 10,
+                elevation: 2,
+                pressedElevation: 4,
+              ),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
+              // 统一在轨道里绘制刻度与默认靶点，使默认位置可直接替换为圆环而非叠在圆点上。
+              tickMarkShape: SliderTickMarkShape.noTickMark,
+              trackShape: _TickedTrackShape(
+                divisions: divisions,
+                tickFraction: fraction,
+                activeTrackColor: activeTrack,
+                idleTrackColor: scheme.secondaryContainer,
+                activeTickColor: activeTick,
+                idleTickColor: idleTick,
+                activeDefaultColor: activeDef,
+                idleDefaultColor: idleDef,
               ),
             ),
-          ],
-        ),
-        SliderTheme(
-          data: SliderTheme.of(context).copyWith(
-            trackHeight: 10,
-            thumbShape: const RoundSliderThumbShape(
-              enabledThumbRadius: 10,
-              elevation: 2,
-              pressedElevation: 4,
-            ),
-            overlayShape: const RoundSliderOverlayShape(overlayRadius: 20),
-            // 统一在轨道里绘制刻度与默认靶点，使默认位置可直接替换为圆环而非叠在圆点上。
-            tickMarkShape: SliderTickMarkShape.noTickMark,
-            trackShape: _TickedTrackShape(
+            child: Slider(
+              value: value.clamp(min, max),
+              min: min,
+              max: max,
               divisions: divisions,
-              tickFraction: fraction,
-              activeTrackColor: scheme.primary,
-              idleTrackColor: scheme.secondaryContainer,
-              activeTickColor: activeTick,
-              idleTickColor: idleTick,
-              activeDefaultColor: activeDef,
-              idleDefaultColor: idleDef,
+              onChangeStart: onChangeStart,
+              onChanged: onChanged,
+              onChangeEnd: onChangeEnd,
             ),
-          ),
-          child: Slider(
-            value: value.clamp(min, max),
-            min: min,
-            max: max,
-            divisions: divisions,
-            onChanged: onChanged,
           ),
         ),
       ],

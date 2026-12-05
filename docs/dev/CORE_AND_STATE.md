@@ -27,7 +27,7 @@
 | 稳定哈希 | `lib/src/stable_hash.dart` | `coursePaletteColorCount`, `fnv1a32`, `fnv1a32Hex`, `courseColorIndex` | 纯 Dart FNV-1a 32 位哈希与 9 色板索引（供主题/提醒/小组件共享） |
 | 路由落稳 | `lib/src/route_settled.dart` | `runInBackground`, `RouteSettledHandle`, `scheduleAfterRouteSettled`, `RouteSettledStateMixin`, `RouteSettledGate` | 入场与后台 Isolate 并行；重子树在非 `offstage` 且 `completed` 时粘性挂载 |
 | 动态版本 | `lib/src/app_version.dart` | `appVersion`, `appVersionFull`, `loadAppVersion` | 从 `pubspec.yaml` 资产解析版本 |
-| 偏好存储 | `lib/src/preferences_repository.dart` | `Preferences`, `preferencesSchema` (15), `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance` | `app_prefs.json` Schema 15 读写、迁移、合并外观落盘、`didResetFromCorruption` |
+| 偏好存储 | `lib/src/preferences_repository.dart` | `Preferences`, `preferencesSchema` (16), `defaultAutoFitCellHeight`, `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance` | `app_prefs.json` Schema 16 读写、迁移、合并外观落盘、`didResetFromCorruption` |
 | 安全凭据 | `lib/src/credentials_repository.dart` | `SecureCredentialStore` | `flutter_secure_storage` v11 (Keystore/DPAPI)，SHA-256 键名存账密 |
 | 会话快照 | `lib/src/session_repository.dart` | `SessionRepository`, `FileSessionRepository`, `LateSessionRepository` | `zf-session.json` Cookie 持久化 |
 | 安全 JSON | `lib/src/safe_json_file.dart` | `SafeJsonFile`, `SafeJsonReadResult`, `isolateJsonDecodeThreshold` (16KB) | 路径串行队列、写合并、`.tmp` 原子替换、`.bak` 自愈、`>=16KB` Isolate 解码 |
@@ -258,13 +258,13 @@ class AppModel extends ChangeNotifier {
 
 ## 5. 持久化与安全存储
 
-### 5.1 `Preferences` (`app_prefs.json`) Schema 15 全字段表 (`lib/src/preferences_repository.dart`)
+### 5.1 `Preferences` (`app_prefs.json`) Schema 16 全字段表 (`lib/src/preferences_repository.dart`)
 
-`const int preferencesSchema = 15;`
+`const int preferencesSchema = 16;`
 
 | JSON 键 | 类型 | 默认值 | 范围 / 归一化 | 迁移与契约 |
 | :--- | :--- | :--- | :--- | :--- |
-| `schema` | `int` | `15` | 固定写出 `15` | Schema 15 覆写模型：忽略旧 `schools`/`currentSchool`，升级自动跟随 `defaultSchool.baseUrl` |
+| `schema` | `int` | `16` | 固定写出 `16` | Schema 15 覆写模型（忽略旧 `schools`/`currentSchool`）+ Schema 16 `autoFitCellHeight` |
 | `termStarts` | `Map<String,String>` | `{}` | `termId -> ISO8601` | 手动校准过的学期第 1 周周一 |
 | `sectionCounts` | `Map<String,int>` | `{morning:4, afternoon:4, evening:2}` | `clampCounts`: 单段 `0..20`，总和 `1..20`（全 0 回退 4/4/2） | 兼容旧整数键 `sectionCount` 按 `splitCounts` 迁移 |
 | `customSchools` | `List<String>` | `[]` | `_normalizeCustomSchools`: 过滤空串与 `presetSchoolUrls`，`sameSchool` 去重 | `Preferences.schools` 动态拼接 `[...presetSchoolUrls, ...customSchools]` |
@@ -274,11 +274,12 @@ class AppModel extends ChangeNotifier {
 | `showTeacher` | `bool` | `true` | `bool` | 格子显示教师 |
 | `showLocation` | `bool` | `true` | `bool` | 格子显示地点 |
 | `cellHeight` | `double` | `60.0` (`defaultCellHeight`) | `clampCellHeight`: `50.0..120.0` (`minCellHeight..maxCellHeight`) | 单节行高（逻辑像素） |
+| `autoFitCellHeight` | `bool` | `false` (`defaultAutoFitCellHeight`) | `bool` | Schema 16：课表格子高度自动铺满一屏（由 `clearHeight / rows` 动态计算并保底 `minCellHeight`） |
 | `courseTextScale` | `double` | `1.0` (`defaultCourseTextScale`) | `clampCourseTextScale`: `0.8..1.4` (`minCourseTextScale..maxCourseTextScale`) | 卡片字号倍率 |
 | `autoRefresh` | `bool` | `true` | `bool` | Schema 5：冷启动/回前台数据静默同步（并行课表与学业） |
 | `autoRefreshIntervalMinutes` | `int` | `180` (`defaultAutoRefreshIntervalMinutes`) | `clampAutoRefreshIntervalMinutes`: `60..1440` | Schema 5：数据静默同步最小间隔（分） |
 | `reschedules` | `List<Map>` | `[]` | `RescheduleRule.fromJson` | Schema 5：按日调课规则 |
-| `showScheduleRemarks` | `bool` | `true` | `bool` | Schema 6：底部实践/其他备注 |
+| `showScheduleRemarks` | `bool` | `false` (`defaultShowScheduleRemarks`) | `bool` | Schema 6：底部实践/其他备注（默认关闭） |
 | `reminderEnabled` | `bool` | `false` | `bool` | Schema 9：课前提醒开关（默认关） |
 | `reminderLeadMinutes` | `int` | `10` (`defaultReminderLeadMinutes`) | `clampReminderLead`: `1..60` | Schema 9：提前提醒分钟 |
 | `reminderStyle` | `String` | `'banner'` (`ReminderStyle.banner`) | `ReminderStyle.parse`: `'banner'`\|`'fluid'` | Schema 10：横幅 / 流体云 |

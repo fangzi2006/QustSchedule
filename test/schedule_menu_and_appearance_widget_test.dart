@@ -758,6 +758,142 @@ void main() {
       await tester.pumpAndSettle();
       expect(model.cellHeight, defaultCellHeight);
       expect(model.courseTextScale, defaultCourseTextScale);
+      expect(find.textContaining('只影响课程卡片文字'), findsNothing);
+    });
+
+    testWidgets('双页签「显示」实时控制教师/地点/备注，且恢复默认仅重置当前页签', (tester) async {
+      final model = buildModel();
+      model.hydrateForTest(
+        schedule: Schedule(
+          termId: '2025-2',
+          maxWeeks: 18,
+          entries: sparseSchedule().entries,
+          remarks: const <ScheduleRemark>[
+            ScheduleRemark(
+              content: '实践周统一安排',
+              courseName: '工程实训',
+              practical: true,
+            ),
+          ],
+        ),
+        week: 1,
+      );
+      await tester.pumpWidget(wrap(SchedulePage(model: model)));
+
+      expect(find.text('张老师'), findsOneWidget);
+      expect(find.text('M1-101'), findsOneWidget);
+      expect(model.showScheduleRemarks, isFalse);
+      expect(find.text('实践周统一安排'), findsNothing);
+
+      await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('外观'));
+      await tester.pumpAndSettle();
+
+      // 先改一下尺寸页签，验证切到显示页签点「恢复默认」不会把尺寸重置掉。
+      await tester.drag(find.byType(Slider).first, const Offset(80, 0));
+      await tester.pumpAndSettle();
+      final customizedHeight = model.cellHeight;
+      expect(customizedHeight, greaterThan(defaultCellHeight));
+
+      await tester.tap(find.text('显示'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('显示教师'), findsOneWidget);
+      expect(find.text('显示上课地点'), findsOneWidget);
+      expect(find.text('显示课表备注'), findsOneWidget);
+
+      await tester.tap(find.text('显示教师'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('显示上课地点'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('显示课表备注'));
+      await tester.pumpAndSettle();
+
+      expect(model.showTeacher, isFalse);
+      expect(model.showLocation, isFalse);
+      expect(model.showScheduleRemarks, isTrue);
+      expect(find.text('张老师'), findsNothing);
+      expect(find.text('M1-101'), findsNothing);
+      expect(find.text('实践周统一安排'), findsOneWidget);
+
+      await tester.tap(find.text('恢复默认'));
+      await tester.pumpAndSettle();
+      expect(model.showTeacher, isTrue);
+      expect(model.showLocation, isTrue);
+      expect(model.showScheduleRemarks, isFalse);
+      expect(find.text('实践周统一安排'), findsNothing);
+      expect(model.cellHeight, customizedHeight);
+    });
+
+    testWidgets('自动铺满一屏、Dock 净空锁滚、矮屏保底降级以及拖动滑块透视与切回自定义', (tester) async {
+      // 高屏场景：10 节 × 60px = 600px，在 920px 视口中完全装得进 Dock 上方净空。
+      tester.view.physicalSize = const Size(420, 920);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final model = buildModel();
+      model.hydrateForTest(schedule: sparseSchedule(), week: 1);
+      await tester.pumpWidget(wrap(HomeShell(model: model)));
+      await tester.pumpAndSettle();
+
+      SingleChildScrollView scheduleScrollView() =>
+          tester.widget<SingleChildScrollView>(
+            find.descendant(
+              of: find.byType(SchedulePage),
+              matching: find.byType(SingleChildScrollView),
+            ),
+          );
+
+      // 无备注且刚好不触及 Dock：应锁死不可滚动且底部不追加额外滚动留白。
+      expect(scheduleScrollView().physics, isA<NeverScrollableScrollPhysics>());
+      expect(scheduleScrollView().padding, EdgeInsets.zero);
+
+      // 打开外观面板并开启「自动铺满」
+      await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('外观'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('自动铺满'));
+      await tester.pumpAndSettle();
+      expect(model.prefs.autoFitCellHeight, isTrue);
+      expect(scheduleScrollView().physics, isA<NeverScrollableScrollPhysics>());
+
+      // 按住拖动格子高度滑块：进入透视态（面板背景变透明）且自动退出「自动铺满」。
+      final sliderFinder = find.byType(Slider).first;
+      final sliderCenter = tester.getCenter(sliderFinder);
+      final drag = await tester.startGesture(sliderCenter);
+      await drag.moveBy(const Offset(50, 0));
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(model.prefs.autoFitCellHeight, isFalse);
+      final surfaceDuringDrag = tester.widget<AnimatedContainer>(
+        find.byKey(const ValueKey<String>('appearance-sheet-surface')),
+      );
+      expect(
+        (surfaceDuringDrag.decoration! as BoxDecoration).color,
+        Colors.transparent,
+      );
+
+      await drag.up();
+      await tester.pumpAndSettle();
+      final surfaceAfterDrag = tester.widget<AnimatedContainer>(
+        find.byKey(const ValueKey<String>('appearance-sheet-surface')),
+      );
+      expect(
+        (surfaceAfterDrag.decoration! as BoxDecoration).color,
+        isNot(Colors.transparent),
+      );
+
+      // 极端矮屏开启「自动铺满」：触底 minCellHeight 保底并自然降级为可滚动。
+      await tester.tap(find.text('自动铺满'));
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(420, 520);
+      await tester.pumpAndSettle();
+      expect(scheduleScrollView().physics, isNull);
+      expect(scheduleScrollView().padding, isNot(EdgeInsets.zero));
     });
   });
 }

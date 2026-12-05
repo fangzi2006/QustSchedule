@@ -17,6 +17,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart' show DragStartBehavior;
@@ -24,6 +25,7 @@ import 'package:flutter/material.dart';
 import 'package:zf_academic/zf_academic.dart';
 
 import '../src/app_model.dart';
+import '../src/preferences_repository.dart' show minCellHeight;
 import '../src/reschedule.dart';
 import '../src/term_calendar.dart';
 import '../src/updater/update_flow_controller.dart';
@@ -68,6 +70,30 @@ class _SchedulePageState extends State<SchedulePage> {
   ///  - 状态：`model.week` 留到停稳后再写（见 `_WeekPagerState._settleToPage`）。
   final ValueNotifier<int> _shownWeek = ValueNotifier<int>(1);
 
+  /// 当前可见课表网格实际使用的单节行高（自动铺满模式下为动态计算值）。
+  late final ValueNotifier<double> _effectiveCellHeight = ValueNotifier<double>(
+    widget.model.cellHeight,
+  );
+
+  bool _effectiveHeightUpdateScheduled = false;
+  double? _pendingEffectiveCellHeight;
+
+  void _reportEffectiveCellHeight(double height) {
+    if ((_effectiveCellHeight.value - height).abs() < 0.05) return;
+    _pendingEffectiveCellHeight = height;
+    if (_effectiveHeightUpdateScheduled) return;
+    _effectiveHeightUpdateScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _effectiveHeightUpdateScheduled = false;
+      final next = _pendingEffectiveCellHeight;
+      _pendingEffectiveCellHeight = null;
+      if (!mounted || next == null) return;
+      if ((_effectiveCellHeight.value - next).abs() >= 0.05) {
+        _effectiveCellHeight.value = next;
+      }
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -89,6 +115,7 @@ class _SchedulePageState extends State<SchedulePage> {
     widget.model.cancelAutoUpdate();
     model.weekNotifier.removeListener(_syncShownWeek);
     _shownWeek.dispose();
+    _effectiveCellHeight.dispose();
     super.dispose();
   }
 
@@ -136,7 +163,10 @@ class _SchedulePageState extends State<SchedulePage> {
           ),
           Padding(
             padding: const EdgeInsets.only(right: 10),
-            child: _MoreMenu(model: model),
+            child: _MoreMenu(
+              model: model,
+              effectiveCellHeight: _effectiveCellHeight,
+            ),
           ),
         ],
       ),
@@ -191,6 +221,7 @@ class _SchedulePageState extends State<SchedulePage> {
           key: ValueKey<String>('${model.termId}:${model.maxWeek}'),
           model: model,
           shownWeek: _shownWeek,
+          onEffectiveCellHeightChanged: _reportEffectiveCellHeight,
         );
     }
   }
@@ -391,9 +422,10 @@ class _BadgedActionIcon extends StatelessWidget {
 /// 「调试信息」和「退出登录」不在这里——那两个是低频且危险的操作，
 /// 统一收在设置页；这里放的是"看课表时顺手想改一下"的东西。
 class _MoreMenu extends StatelessWidget {
-  const _MoreMenu({required this.model});
+  const _MoreMenu({required this.model, required this.effectiveCellHeight});
 
   final AppModel model;
+  final ValueListenable<double> effectiveCellHeight;
 
   void _open(
     BuildContext pageContext,
@@ -450,7 +482,11 @@ class _MoreMenu extends StatelessWidget {
               ),
             );
           case 'appearance':
-            showAppearanceSheet(pageContext, model);
+            showAppearanceSheet(
+              pageContext,
+              model,
+              effectiveCellHeight: effectiveCellHeight,
+            );
           case 'reschedule':
             Navigator.of(pageContext).push(
               MaterialPageRoute<void>(
@@ -604,12 +640,20 @@ class _WeekBar extends StatelessWidget {
 ///  - **手势期间不写 model**：跨过一页只更新 [shownWeek]（只重建顶栏），
 ///    周次停稳后才写回 `model.week` —— 否则每翻一页都要整页重建一次。
 class _WeekPager extends StatefulWidget {
-  const _WeekPager({super.key, required this.model, required this.shownWeek});
+  const _WeekPager({
+    super.key,
+    required this.model,
+    required this.shownWeek,
+    required this.onEffectiveCellHeightChanged,
+  });
 
   final AppModel model;
 
   /// 顶栏正在显示的那一周：跟着翻页走，不等到停稳。
   final ValueNotifier<int> shownWeek;
+
+  /// 当前显示周实际生效的单节行高变化回调。
+  final ValueChanged<double> onEffectiveCellHeightChanged;
 
   @override
   State<_WeekPager> createState() => _WeekPagerState();
@@ -947,6 +991,9 @@ class _WeekPagerState extends State<_WeekPager> {
           onLayoutSnapshot: (index + 1) == widget.shownWeek.value
               ? _onLayoutSnapshot
               : null,
+          onEffectiveCellHeightChanged: (index + 1) == widget.shownWeek.value
+              ? widget.onEffectiveCellHeightChanged
+              : null,
         ),
       ),
     );
@@ -959,26 +1006,33 @@ class _WeekView extends StatelessWidget {
     required this.model,
     required this.week,
     this.onLayoutSnapshot,
+    this.onEffectiveCellHeightChanged,
   });
 
   final AppModel model;
   final int week;
   final ValueChanged<CourseBlockLayoutSnapshot>? onLayoutSnapshot;
+  final ValueChanged<double>? onEffectiveCellHeightChanged;
 
   /// 时间列宽度：只放 `08:00` 这种 5 个字符，34 刚好。
   /// 整列套 `FittedBox(scaleDown)` 兜底：窄了或系统字号放大时整体缩小，不会折行。
   static const double timeColumnWidth = 34;
 
-  /// 一格（一节课）的高度：外观设置里可调，默认 72。
-  double get rowHeight => model.cellHeight;
+  /// 计算「自动铺满一屏」模式下的单节行高：
+  /// 按 Dock 上边缘以上的真实可用净空均分并向下取整，避免亚像素溢出触发滚动；
+  /// 极端矮屏下保底为 [minCellHeight]，自然降级为可滚动视图。
+  static double _computeAutoFitRowHeight(double clearHeight, int rows) {
+    if (rows <= 0 || !clearHeight.isFinite || clearHeight <= 0) {
+      return minCellHeight;
+    }
+    return math.max(minCellHeight, (clearHeight / rows).floorToDouble());
+  }
 
   @override
   Widget build(BuildContext context) {
     final view = model.rescheduleViewFor(week);
     final entries = view.entries;
-    // 备注区显示时它自己会留 dock 内边距，网格底部只留一点点，
-    // 免得"网格的 dock 间距 + 备注的 dock 间距"变成两大块空白。
-    final bottomInset = FloatingDock.contentInset(context);
+    final dockMetrics = FloatingDockMetrics.maybeOf(context);
 
     // 同一天节次重叠的课（重修 / 分班）→ conflictLayout 并排；据此算出
     // ① 哪些天有"课表时间冲突"（表头画黄底）② 哪些卡片要打冲突点。
@@ -999,6 +1053,108 @@ class _WeekView extends StatelessWidget {
       }
     }
 
+    Widget buildGridArea(BuildContext context) {
+      final dockOccupied = FloatingDock.occupiedHeightOf(context);
+      final scrollBottomInset = dockOccupied + FloatingDock.scrollBottomGap;
+      if (entries.isEmpty && model.status == AppStatus.ready) {
+        return _EmptyWeek(
+          model: model,
+          week: week,
+          bottomInset: scrollBottomInset,
+        );
+      }
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final rows = model.gridSectionCount;
+          final dayWidth = (constraints.maxWidth - timeColumnWidth) / 7;
+          final clearHeight = math.max(
+            0.0,
+            constraints.maxHeight - dockOccupied,
+          );
+          final autoFit = model.prefs.autoFitCellHeight;
+          final rowHeight = autoFit
+              ? _computeAutoFitRowHeight(clearHeight, rows)
+              : model.cellHeight;
+          onEffectiveCellHeightChanged?.call(rowHeight);
+
+          final captureSnapshot = onLayoutSnapshot;
+          if (captureSnapshot != null &&
+              dayWidth > 0 &&
+              rowHeight > 0 &&
+              rows > 0) {
+            captureSnapshot(
+              CourseBlockLayoutSnapshot(
+                baseTextStyle: DefaultTextStyle.of(context).style,
+                boldText: MediaQuery.boldTextOf(context),
+                textScaler: MediaQuery.textScalerOf(context),
+                textDirection: Directionality.of(context),
+                locale: Localizations.maybeLocaleOf(context),
+                dayWidth: dayWidth,
+                rowHeight: rowHeight,
+                rows: rows,
+                showTeacher: model.showTeacher,
+                showLocation: model.showLocation,
+                textScale: model.courseTextScale,
+              ),
+            );
+          }
+
+          final gridHeight = rows * rowHeight;
+          final hasRemarks = model.showScheduleRemarksSection;
+          // 课表本体完全装得进 Dock 上方真实净空且无备注区时，不追加额外滚动留白并锁死滚动，
+          // 保证“肉眼刚好不被 Dock 遮挡 = 刚好完全不可滑动”。
+          final fitsAboveDock = !hasRemarks && gridHeight <= clearHeight + 0.5;
+          final padding = fitsAboveDock
+              ? EdgeInsets.zero
+              : EdgeInsets.only(bottom: scrollBottomInset);
+
+          return SingleChildScrollView(
+            // 同上：竖向滚动也从按下那一点开始算，慢拖才跟手。
+            dragStartBehavior: DragStartBehavior.down,
+            physics: fitsAboveDock
+                ? const NeverScrollableScrollPhysics()
+                : null,
+            padding: padding,
+            child: Column(
+              children: <Widget>[
+                SizedBox(
+                  // 高度固定：行数 × 行高，不随内容变。
+                  height: gridHeight,
+                  child: Stack(
+                    children: <Widget>[
+                      Positioned.fill(
+                        child: RepaintBoundary(
+                          child: CustomPaint(
+                            painter: _GridPainter(
+                              rows: rows,
+                              rowHeight: rowHeight,
+                              lineColor: AppColors.of(context).gridLine,
+                            ),
+                          ),
+                        ),
+                      ),
+                      ..._buildTimeLabels(context, rows, rowHeight),
+                      ..._buildCourseBlocks(
+                        context,
+                        entries,
+                        layout,
+                        conflictEntryKeys,
+                        rows,
+                        dayWidth,
+                        rowHeight,
+                      ),
+                    ],
+                  ),
+                ),
+                // 备注放在网格下面、跟着一起滚，不固定在屏幕上。
+                _ScheduleRemarks(model: model),
+              ],
+            ),
+          );
+        },
+      );
+    }
+
     return Column(
       children: <Widget>[
         _DayHeader(
@@ -1011,75 +1167,11 @@ class _WeekView extends StatelessWidget {
         Expanded(
           // 课表已就绪、这一周确实没课 → 给解释；还在加载 / 出错 → 只铺空网格
           // （进度和错误都由状态弹窗说，这里不该再显示"第 N 周没有课"）。
-          child: entries.isEmpty && model.status == AppStatus.ready
-              ? _EmptyWeek(model: model, week: week, bottomInset: bottomInset)
-              : LayoutBuilder(
-                  builder: (context, constraints) {
-                    final rows = model.gridSectionCount;
-                    final dayWidth =
-                        (constraints.maxWidth - timeColumnWidth) / 7;
-                    final captureSnapshot = onLayoutSnapshot;
-                    if (captureSnapshot != null &&
-                        dayWidth > 0 &&
-                        rowHeight > 0 &&
-                        rows > 0) {
-                      captureSnapshot(
-                        CourseBlockLayoutSnapshot(
-                          baseTextStyle: DefaultTextStyle.of(context).style,
-                          boldText: MediaQuery.boldTextOf(context),
-                          textScaler: MediaQuery.textScalerOf(context),
-                          textDirection: Directionality.of(context),
-                          locale: Localizations.maybeLocaleOf(context),
-                          dayWidth: dayWidth,
-                          rowHeight: rowHeight,
-                          rows: rows,
-                          showTeacher: model.showTeacher,
-                          showLocation: model.showLocation,
-                          textScale: model.courseTextScale,
-                        ),
-                      );
-                    }
-                    return SingleChildScrollView(
-                      // 同上：竖向滚动也从按下那一点开始算，慢拖才跟手。
-                      dragStartBehavior: DragStartBehavior.down,
-                      padding: EdgeInsets.only(bottom: bottomInset),
-                      child: Column(
-                        children: <Widget>[
-                          SizedBox(
-                            // 高度固定：行数 × 行高，不随内容变。
-                            height: rows * rowHeight,
-                            child: Stack(
-                              children: <Widget>[
-                                Positioned.fill(
-                                  child: RepaintBoundary(
-                                    child: CustomPaint(
-                                      painter: _GridPainter(
-                                        rows: rows,
-                                        rowHeight: rowHeight,
-                                        lineColor: AppColors.of(context)
-                                            .gridLine,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                ..._buildTimeLabels(context, rows),
-                                ..._buildCourseBlocks(
-                                  context,
-                                  entries,
-                                  layout,
-                                  conflictEntryKeys,
-                                  rows,
-                                  dayWidth,
-                                ),
-                              ],
-                            ),
-                          ),
-                          // 备注放在网格下面、跟着一起滚，不固定在屏幕上。
-                          _ScheduleRemarks(model: model),
-                        ],
-                      ),
-                    );
-                  },
+          child: dockMetrics == null
+              ? buildGridArea(context)
+              : ValueListenableBuilder<double>(
+                  valueListenable: dockMetrics,
+                  builder: (context, _, _) => buildGridArea(context),
                 ),
         ),
       ],
@@ -1095,7 +1187,11 @@ class _WeekView extends StatelessWidget {
   ///
   /// 表头不写"节"字：第一列的意思从这三行字里一眼就能看出来，
   /// 多一个标签只是占掉一行高度。
-  List<Widget> _buildTimeLabels(BuildContext context, int rows) {
+  List<Widget> _buildTimeLabels(
+    BuildContext context,
+    int rows,
+    double rowHeight,
+  ) {
     final theme = Theme.of(context);
     final periodStyle = TextStyle(
       fontSize: 14,
@@ -1154,6 +1250,7 @@ class _WeekView extends StatelessWidget {
     Set<String> conflictEntryKeys,
     int rows,
     double dayWidth,
+    double rowHeight,
   ) {
     final blocks = <Widget>[];
     for (final entry in entries) {

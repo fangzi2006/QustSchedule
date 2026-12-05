@@ -216,6 +216,11 @@ void main() {
           (tester.getTopLeft(title).dy + tester.getBottomLeft(location).dy) / 2;
       expect(contentMid, closeTo(card.center.dy, 4), reason: '内容垂直居中');
 
+      expect(find.text('备注'), findsNothing);
+      expect(find.text('生产实习'), findsNothing);
+
+      await model.setShowScheduleRemarks(true);
+      await tester.pumpAndSettle();
       expect(find.text('备注'), findsOneWidget);
       expect(find.text('实践课程'), findsOneWidget);
       expect(find.text('其他课程'), findsOneWidget);

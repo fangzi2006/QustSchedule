@@ -1,6 +1,6 @@
 /// 设置页：课表 / 提醒与小组件（仅 Android） / 账号 / 关于与更新。
 ///
-/// - 课表：作息时间表入口、周次校准、显示教师、显示地点、显示课表备注、静默更新（课表与学业数据同步）；
+/// - 课表：作息时间表入口、周次校准、静默更新（课表与学业数据同步）；
 /// - 提醒与小组件：课程提醒、桌面小组件，以及忽略电池优化、精确闹钟、自启动权限检查；
 /// - 账号：身份、教务地址、修改密码、退出登录；
 /// - 关于与更新：自动检查新版本（应用安装包）、关于（调试信息、版本号）。
@@ -110,36 +110,6 @@ class SettingsPage extends StatelessWidget {
                       ),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => showCalibrateSheet(context, model),
-                    ),
-                    const Divider(height: 0, indent: 56),
-                    SwitchListTile(
-                      secondary: const Icon(
-                        Icons.person_outline_rounded,
-                        size: 20,
-                      ),
-                      title: const Text('显示教师'),
-                      subtitle: const Text('在课表格子中展示授课教师'),
-                      value: model.showTeacher,
-                      onChanged: model.setShowTeacher,
-                    ),
-                    const Divider(height: 0, indent: 56),
-                    SwitchListTile(
-                      secondary: const Icon(Icons.place_outlined, size: 20),
-                      title: const Text('显示上课地点'),
-                      subtitle: const Text('在课表格子中展示上课地点'),
-                      value: model.showLocation,
-                      onChanged: model.setShowLocation,
-                    ),
-                    const Divider(height: 0, indent: 56),
-                    SwitchListTile(
-                      secondary: const Icon(
-                        Icons.sticky_note_2_outlined,
-                        size: 20,
-                      ),
-                      title: const Text('显示课表备注'),
-                      subtitle: const Text('课表页下方显示实践课程与其他课程'),
-                      value: model.showScheduleRemarks,
-                      onChanged: model.setShowScheduleRemarks,
                     ),
                     const Divider(height: 0, indent: 56),
                     SwitchListTile(

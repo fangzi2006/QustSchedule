@@ -50,6 +50,27 @@ class FloatingDockItem {
   });
 }
 
+/// 向子树提供悬浮 Dock 当前真实占据的底部高度（从 Dock 上边缘到屏幕底部的逻辑像素）。
+///
+/// 通过 [ValueListenable] 传递，避免 Dock 高度变化时触发外壳整树重建。
+class FloatingDockMetrics extends InheritedWidget {
+  const FloatingDockMetrics({
+    super.key,
+    required this.occupiedHeight,
+    required super.child,
+  });
+
+  final ValueListenable<double> occupiedHeight;
+
+  static ValueListenable<double>? maybeOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<FloatingDockMetrics>()
+      ?.occupiedHeight;
+
+  @override
+  bool updateShouldNotify(covariant FloatingDockMetrics oldWidget) =>
+      occupiedHeight != oldWidget.occupiedHeight;
+}
+
 class FloatingDock extends StatefulWidget {
   const FloatingDock({
     super.key,
@@ -59,6 +80,7 @@ class FloatingDock extends StatefulWidget {
     this.onTargetIndexHint,
     this.onIndexSelected,
     this.onPointerActiveChanged,
+    this.onOccupiedHeightChanged,
   });
 
   final List<FloatingDockItem> items;
@@ -77,12 +99,29 @@ class FloatingDock extends StatefulWidget {
   /// 指针是否正在 Dock 上按住或拖动预览（为 true 时外壳可暂锁内容区防止误触）。
   final ValueChanged<bool>? onPointerActiveChanged;
 
+  /// Dock 真实渲染占据的底部高度（从 Dock 上边缘到屏幕底部）变化时回调。
+  final ValueChanged<double>? onOccupiedHeightChanged;
+
   /// 外壳用它加底部留白：让页面最后一行不被悬浮条压住。
   static const double height = 58;
   static const double bottomMargin = 16;
 
+  /// 页面可滚动时在 Dock 上边缘之上额外保留的呼吸留白。
+  static const double scrollBottomGap = bottomMargin;
+
+  /// Dock 从自身上边缘到屏幕底部的真实占据高度；无外壳测量源时按当前安全区回退估算。
+  static double occupiedHeightOf(BuildContext context) {
+    final measured = FloatingDockMetrics.maybeOf(context)?.value ?? 0;
+    if (measured > 0) return measured;
+    final bottomSafeInset = math.max(
+      MediaQuery.paddingOf(context).bottom,
+      MediaQuery.viewPaddingOf(context).bottom,
+    );
+    return height + bottomMargin + bottomSafeInset;
+  }
+
   static double contentInset(BuildContext context) =>
-      height + bottomMargin * 2 + MediaQuery.paddingOf(context).bottom;
+      occupiedHeightOf(context) + scrollBottomGap;
 
   /// 判断屏幕全局坐标 [globalPosition] 是否落在与 [route] 同属一页的活跃 Dock 操作区内。
   ///
@@ -801,9 +840,20 @@ class FloatingDockState extends State<FloatingDock>
     _ensurePhysics();
   }
 
+  double _lastReportedOccupiedHeight = -1;
+
   /// 量出每个按钮的矩形。只在结果**真的变了**才 setState，否则会自激死循环。
   void _measure() {
     if (!mounted) return;
+    final selfBox = context.findRenderObject();
+    if (selfBox is RenderBox && selfBox.hasSize) {
+      final occupied = selfBox.size.height;
+      if (occupied > 0 &&
+          (occupied - _lastReportedOccupiedHeight).abs() > 0.5) {
+        _lastReportedOccupiedHeight = occupied;
+        widget.onOccupiedHeightChanged?.call(occupied);
+      }
+    }
     final box = _stackKey.currentContext?.findRenderObject();
     if (box is! RenderBox || !box.hasSize) return;
     _dockWidth = box.size.width;

@@ -70,6 +70,7 @@ class _HomeShellState extends State<HomeShell> {
 
   int _index = 0;
   final GlobalKey<FloatingDockState> _dockKey = GlobalKey<FloatingDockState>();
+  final ValueNotifier<double> _dockOccupiedHeight = ValueNotifier<double>(0);
 
   late int _lastUpdateReadyEvent;
   late int _lastUpdateErrorEvent;
@@ -98,6 +99,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     widget.model.updateFlow.removeListener(_onUpdateFlowChanged);
+    _dockOccupiedHeight.dispose();
     super.dispose();
   }
 
@@ -196,16 +198,19 @@ class _HomeShellState extends State<HomeShell> {
       body: Stack(
         children: <Widget>[
           Positioned.fill(
-            child: _ShellPager(
-              key: _pagerKey,
-              index: _index,
-              pages: <Widget>[
-                _schedulePage,
-                // 还没建时给个空位：横向轨道上留出它的位置，
-                // 滑过去之前会先把它建好。
-                academicPage ?? const SizedBox.shrink(),
-                settingsPage ?? const SizedBox.shrink(),
-              ],
+            child: FloatingDockMetrics(
+              occupiedHeight: _dockOccupiedHeight,
+              child: _ShellPager(
+                key: _pagerKey,
+                index: _index,
+                pages: <Widget>[
+                  _schedulePage,
+                  // 还没建时给个空位：横向轨道上留出它的位置，
+                  // 滑过去之前会先把它建好。
+                  academicPage ?? const SizedBox.shrink(),
+                  settingsPage ?? const SizedBox.shrink(),
+                ],
+              ),
             ),
           ),
           Positioned(
@@ -223,6 +228,7 @@ class _HomeShellState extends State<HomeShell> {
               onIndexSelected: _onPageChanged,
               // 按住/拖动 Dock 预览期间暂锁页面内容区，松手即放行。
               onPointerActiveChanged: _onDockPointerActiveChanged,
+              onOccupiedHeightChanged: _onDockOccupiedHeightChanged,
             ),
           ),
           // 全局系统状态弹窗挂在外壳顶层：登录中 / 重新登录 / 连接中 / 报错都在这里出。
@@ -270,6 +276,12 @@ class _HomeShellState extends State<HomeShell> {
       _pagerKey.currentState?.setActiveIndex(targetIndex);
       setState(() => _index = targetIndex);
       _pagerKey.currentState?.jumpToPage(targetIndex);
+    }
+  }
+
+  void _onDockOccupiedHeightChanged(double height) {
+    if ((_dockOccupiedHeight.value - height).abs() > 0.5) {
+      _dockOccupiedHeight.value = height;
     }
   }
 

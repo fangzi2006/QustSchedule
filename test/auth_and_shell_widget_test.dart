@@ -451,14 +451,10 @@ void main() {
       expect(backend.gradesCount, 1);
     });
 
-    testWidgets('设置页显示作息与校准信息、打开开源许可，且教师与地点开关实时影响课表格子', (tester) async {
+    testWidgets('设置页显示作息与校准信息、打开开源许可，不再包含已迁至外观面板的课表显示开关', (tester) async {
       final model = buildModel();
       model.hydrateForTest(schedule: sparseSchedule(), week: 1);
       await tester.pumpWidget(wrap(HomeShell(model: model)));
-
-      expect(model.showTeacher, isTrue);
-      expect(model.showLocation, isTrue);
-      expect(find.text('张老师'), findsOneWidget);
 
       await tester.tap(
         find.descendant(
@@ -472,34 +468,9 @@ void main() {
       expect(find.textContaining('秋冬作息'), findsOneWidget);
       expect(find.text('学期周次校准'), findsOneWidget);
       expect(find.textContaining('今天第'), findsOneWidget);
-
-      await tester.tap(find.text('显示教师'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('显示上课地点'));
-      await tester.pumpAndSettle();
-      expect(model.showTeacher, isFalse);
-      expect(model.showLocation, isFalse);
-
-      // 回到课表：格子里只剩课名
-      await tester.tap(
-        find.descendant(
-          of: find.byType(FloatingDock),
-          matching: find.text('课表'),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('期初课'), findsOneWidget);
-      expect(find.text('张老师'), findsNothing);
-      expect(find.text('M1-101'), findsNothing);
-
-      // 切回设置页并打开「关于」→「开源许可」
-      await tester.tap(
-        find.descendant(
-          of: find.byType(FloatingDock),
-          matching: find.text('设置'),
-        ),
-      );
-      await tester.pumpAndSettle();
+      expect(find.text('显示教师'), findsNothing);
+      expect(find.text('显示上课地点'), findsNothing);
+      expect(find.text('显示课表备注'), findsNothing);
 
       final aboutTile = find.widgetWithText(ListTile, '关于');
       await tester.scrollUntilVisible(

@@ -89,9 +89,9 @@ void main() {
       expect(midPos, lessThan(1.92));
 
       // 1. 动画途中直接点击开关立即生效。
-      await tester.tap(find.text('显示教师'));
+      await tester.tap(find.text('自动同步课表与学业'));
       await tester.pump();
-      expect(model.showTeacher, isFalse);
+      expect(model.autoRefresh, isFalse);
 
       // 点击后底层翻页动画仍未瞬移截断，继续平滑前进。
       final afterTapPos = _shellPosition(tester);
@@ -213,10 +213,10 @@ void main() {
       await drag.moveTo(tester.getCenter(_dockLabel('课表')));
       await tester.pump(const Duration(milliseconds: 48));
 
-      // 拖动中尝试用另一指针点击设置页「显示教师」不应生效。
-      await tester.tap(find.text('显示教师'), warnIfMissed: false);
+      // 拖动中尝试用另一指针点击设置页「自动同步课表与学业」不应生效。
+      await tester.tap(find.text('自动同步课表与学业'), warnIfMissed: false);
       await tester.pump();
-      expect(model.showTeacher, isTrue);
+      expect(model.autoRefresh, isTrue);
 
       // 松手后回到课表页并立即解锁可交互。
       await drag.up();

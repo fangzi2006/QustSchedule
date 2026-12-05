@@ -50,6 +50,7 @@ class PreferencesController {
   bool _disposed = false;
 
   double? _cellHeightDraft;
+  bool? _autoFitCellHeightDraft;
   double? _courseTextScaleDraft;
   Timer? _appearanceTimer;
 
@@ -86,6 +87,7 @@ class PreferencesController {
     _appearanceTimer?.cancel();
     _appearanceTimer = null;
     _cellHeightDraft = null;
+    _autoFitCellHeightDraft = null;
     _courseTextScaleDraft = null;
     _detachStorageMonitor(_preferences);
     _preferences = loaded;
@@ -319,6 +321,8 @@ class PreferencesController {
   // ---------------------------------------------------------------------------
 
   double get cellHeight => _cellHeightDraft ?? _preferences.cellHeight;
+  bool get autoFitCellHeight =>
+      _autoFitCellHeightDraft ?? _preferences.autoFitCellHeight;
   double get courseTextScale =>
       _courseTextScaleDraft ?? _preferences.courseTextScale;
 
@@ -327,6 +331,15 @@ class PreferencesController {
     final safe = clampCellHeight(value);
     if (safe == cellHeight) return;
     _cellHeightDraft = safe;
+    _onStateChanged();
+    notifyPrefs();
+    _flushAppearanceSoon();
+  }
+
+  void setAutoFitCellHeight(bool value) {
+    if (_disposed) return;
+    if (value == autoFitCellHeight) return;
+    _autoFitCellHeightDraft = value;
     _onStateChanged();
     notifyPrefs();
     _flushAppearanceSoon();
@@ -347,16 +360,23 @@ class PreferencesController {
     _appearanceTimer = null;
     if (_disposed) {
       _cellHeightDraft = null;
+      _autoFitCellHeightDraft = null;
       _courseTextScaleDraft = null;
       return;
     }
     final height = _cellHeightDraft;
+    final autoFit = _autoFitCellHeightDraft;
     final textScale = _courseTextScaleDraft;
-    if (height == null && textScale == null) return;
+    if (height == null && autoFit == null && textScale == null) return;
     final prefs = _preferences;
     _cellHeightDraft = null;
+    _autoFitCellHeightDraft = null;
     _courseTextScaleDraft = null;
-    await prefs.setAppearance(cellHeight: height, courseTextScale: textScale);
+    await prefs.setAppearance(
+      cellHeight: height,
+      autoFitCellHeight: autoFit,
+      courseTextScale: textScale,
+    );
   }
 
   void _flushAppearanceSoon() {
@@ -509,6 +529,7 @@ class PreferencesController {
     _appearanceTimer?.cancel();
     _appearanceTimer = null;
     _cellHeightDraft = null;
+    _autoFitCellHeightDraft = null;
     _courseTextScaleDraft = null;
     _detachStorageMonitor(_preferences);
     prefsNotifier.dispose();

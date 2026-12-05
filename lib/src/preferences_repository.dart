@@ -37,10 +37,16 @@ import 'widget_style.dart';
 export 'updater/update_models.dart'
     show defaultUpdateProxyUrl, presetUpdateProxies;
 
-const int preferencesSchema = 15;
+const int preferencesSchema = 16;
 
 /// 启动时是否自动检查应用新版本（默认开启，区别于课表/学业数据静默同步）。
 const bool defaultAutoCheckUpdate = true;
+
+/// 课表格子高度是否自动铺满一屏（默认关闭，使用固定格子高度）。
+const bool defaultAutoFitCellHeight = false;
+
+/// 课表页下方是否显示课表备注（默认关闭）。
+const bool defaultShowScheduleRemarks = false;
 
 /// 课表格子（一节那一行）的高度，逻辑像素。
 ///
@@ -87,11 +93,12 @@ class Preferences {
     bool showTeacher = true,
     bool showLocation = true,
     double cellHeight = defaultCellHeight,
+    bool autoFitCellHeight = defaultAutoFitCellHeight,
     double courseTextScale = defaultCourseTextScale,
     bool autoRefresh = true,
     int autoRefreshIntervalMinutes = defaultAutoRefreshIntervalMinutes,
     List<RescheduleRule> reschedules = const <RescheduleRule>[],
-    bool showScheduleRemarks = true,
+    bool showScheduleRemarks = defaultShowScheduleRemarks,
     bool reminderEnabled = false,
     int reminderLeadMinutes = defaultReminderLeadMinutes,
     ReminderStyle reminderStyle = defaultReminderStyle,
@@ -116,6 +123,7 @@ class Preferences {
        _showTeacher = showTeacher,
        _showLocation = showLocation,
        _cellHeight = clampCellHeight(cellHeight),
+       _autoFitCellHeight = autoFitCellHeight,
        _courseTextScale = clampCourseTextScale(courseTextScale),
        _autoRefresh = autoRefresh,
        _autoRefreshIntervalMinutes = clampAutoRefreshIntervalMinutes(
@@ -176,8 +184,9 @@ class Preferences {
   bool _showTeacher;
   bool _showLocation;
 
-  /// 外观：课表格子高度与课程卡片文字缩放。
+  /// 外观：课表格子高度、是否自动铺满一屏与课程卡片文字缩放。
   double _cellHeight;
+  bool _autoFitCellHeight;
   double _courseTextScale;
 
   /// 静默更新：是否开启 + 最小间隔（分钟）。
@@ -222,11 +231,12 @@ class Preferences {
     bool showTeacher = true,
     bool showLocation = true,
     double cellHeight = defaultCellHeight,
+    bool autoFitCellHeight = defaultAutoFitCellHeight,
     double courseTextScale = defaultCourseTextScale,
     bool autoRefresh = true,
     int autoRefreshIntervalMinutes = defaultAutoRefreshIntervalMinutes,
     List<RescheduleRule> reschedules = const <RescheduleRule>[],
-    bool showScheduleRemarks = true,
+    bool showScheduleRemarks = defaultShowScheduleRemarks,
     bool reminderEnabled = false,
     int reminderLeadMinutes = defaultReminderLeadMinutes,
     ReminderStyle reminderStyle = defaultReminderStyle,
@@ -358,11 +368,12 @@ class Preferences {
     var showTeacher = true;
     var showLocation = true;
     var cellHeight = defaultCellHeight;
+    var autoFitCellHeight = defaultAutoFitCellHeight;
     var courseTextScale = defaultCourseTextScale;
     var autoRefresh = true;
     var autoRefreshIntervalMinutes = defaultAutoRefreshIntervalMinutes;
     final reschedules = <RescheduleRule>[];
-    var showScheduleRemarks = true;
+    var showScheduleRemarks = defaultShowScheduleRemarks;
     var reminderEnabled = false;
     var reminderLeadMinutes = defaultReminderLeadMinutes;
     var reminderStyle = defaultReminderStyle;
@@ -453,6 +464,8 @@ class Preferences {
       if (rawLocation is bool) showLocation = rawLocation;
       final rawCell = (decoded['cellHeight'] as num?)?.toDouble();
       if (rawCell != null) cellHeight = clampCellHeight(rawCell);
+      final rawAutoFit = decoded['autoFitCellHeight'];
+      if (rawAutoFit is bool) autoFitCellHeight = rawAutoFit;
       final rawScale = (decoded['courseTextScale'] as num?)?.toDouble();
       if (rawScale != null) {
         courseTextScale = clampCourseTextScale(rawScale);
@@ -476,7 +489,7 @@ class Preferences {
           } catch (_) {}
         }
       }
-      // schema 6：是否显示课表备注。缺字段 = 旧版本，按"显示"处理。
+      // schema 6：是否显示课表备注。缺字段按默认值（关闭）处理。
       final rawRemarks = decoded['showScheduleRemarks'];
       if (rawRemarks is bool) showScheduleRemarks = rawRemarks;
       // schema 9：课前提醒。缺字段 = 旧版本，按"关闭 + 默认提前量"。
@@ -525,6 +538,7 @@ class Preferences {
       showTeacher: showTeacher,
       showLocation: showLocation,
       cellHeight: cellHeight,
+      autoFitCellHeight: autoFitCellHeight,
       courseTextScale: courseTextScale,
       autoRefresh: autoRefresh,
       autoRefreshIntervalMinutes: autoRefreshIntervalMinutes,
@@ -765,6 +779,9 @@ class Preferences {
   /// 课表格子高度（逻辑像素）。
   double get cellHeight => _cellHeight;
 
+  /// 是否开启「自动铺满一屏」动态计算课表格子高度（schema 16）。
+  bool get autoFitCellHeight => _autoFitCellHeight;
+
   /// 课程卡片文字缩放。
   double get courseTextScale => _courseTextScale;
 
@@ -775,6 +792,12 @@ class Preferences {
     await _flush();
   }
 
+  Future<void> setAutoFitCellHeight(bool value) async {
+    if (value == _autoFitCellHeight) return;
+    _autoFitCellHeight = value;
+    await _flush();
+  }
+
   Future<void> setCourseTextScale(double value) async {
     final safe = clampCourseTextScale(value);
     if (safe == _courseTextScale) return;
@@ -782,9 +805,10 @@ class Preferences {
     await _flush();
   }
 
-  /// 合并保存外观草稿（格子高度与课程字号缩放），有变更时只执行一次落盘。
+  /// 合并保存外观草稿（格子高度、自动铺满与课程字号缩放），有变更时只执行一次落盘。
   Future<void> setAppearance({
     double? cellHeight,
+    bool? autoFitCellHeight,
     double? courseTextScale,
   }) async {
     var changed = false;
@@ -794,6 +818,10 @@ class Preferences {
         _cellHeight = safeHeight;
         changed = true;
       }
+    }
+    if (autoFitCellHeight != null && autoFitCellHeight != _autoFitCellHeight) {
+      _autoFitCellHeight = autoFitCellHeight;
+      changed = true;
     }
     if (courseTextScale != null) {
       final safeScale = clampCourseTextScale(courseTextScale);
@@ -1060,6 +1088,7 @@ class Preferences {
     'showTeacher': _showTeacher,
     'showLocation': _showLocation,
     'cellHeight': _cellHeight,
+    'autoFitCellHeight': _autoFitCellHeight,
     'courseTextScale': _courseTextScale,
     'autoRefresh': _autoRefresh,
     'autoRefreshIntervalMinutes': _autoRefreshIntervalMinutes,

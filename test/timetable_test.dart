@@ -376,7 +376,7 @@ void main() {
       expect(s4.autoRefresh, isTrue);
       expect(s4.autoRefreshIntervalMinutes, defaultAutoRefreshIntervalMinutes);
       expect(s4.reschedules, isEmpty);
-      expect(s4.showScheduleRemarks, isTrue);
+      expect(s4.showScheduleRemarks, isFalse);
 
       final s5 = Preferences.decode(
         jsonEncode(<String, Object?>{
@@ -398,15 +398,12 @@ void main() {
       expect(s5.autoRefreshIntervalMinutes, 60);
       expect(s5.reschedules.single.fromMonth, 10);
       expect(s5.reschedules.single.toDay, 25);
-      expect(s5.showScheduleRemarks, isTrue);
+      expect(s5.showScheduleRemarks, isFalse);
 
       final s6 = Preferences.decode(
-        jsonEncode(<String, Object?>{
-          'schema': 6,
-          'showScheduleRemarks': false,
-        }),
+        jsonEncode(<String, Object?>{'schema': 6, 'showScheduleRemarks': true}),
       );
-      expect(s6.showScheduleRemarks, isFalse);
+      expect(s6.showScheduleRemarks, isTrue);
     });
 
     test('保存多张表后能按生效日选出生效的那张，且不允许清空时间表', () async {
