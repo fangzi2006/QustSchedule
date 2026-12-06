@@ -6,9 +6,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
-/// 触发后台 Isolate 解析的 JSON 文本长度阈值（约 16KB 字符），
-/// 小文件直接原地解码避免 Isolate 线程切换开销。
-const int isolateJsonDecodeThreshold = 16 * 1024;
+/// 触发后台 Isolate 解析的 JSON 文本长度阈值（128KB 字符），
+/// 中小文件（如 20KB~60KB 课表缓存）在主线程原地 `jsonDecode` 仅耗时 ~1ms，
+/// 避免冷启动期间 spawn Isolate 与跨 Isolate 对象拷贝带来数十毫秒额外延迟。
+const int isolateJsonDecodeThreshold = 128 * 1024;
 
 /// 单个安全 JSON 文件的读取结果。
 class SafeJsonReadResult {

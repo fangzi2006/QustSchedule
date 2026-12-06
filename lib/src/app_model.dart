@@ -515,16 +515,18 @@ class AppModel extends ChangeNotifier {
       final supportDir = needsSupportDir
           ? await (supportDirectoryLoader ?? getApplicationSupportDirectory)()
           : null;
-      if (supportDir != null) {
-        unawaited(diagnostics.bindDirectory(supportDir));
-      }
+      if (_disposed) return;
 
-      final sessionFuture = _repositoryReady
-          ? null
-          : FileSessionRepository.open(directory: supportDir);
+      // 先立刻启动 Preferences 读盘（唯一在 open() 内做磁盘 I/O 的组件）。
       final preferencesFuture = _preferencesReady
           ? null
           : Preferences.open(directory: supportDir);
+
+      // 其余仓储在给定 supportDir 时均为纯内存句柄构造，零磁盘等待，
+      // 立即绑定后即可与 Preferences 真正三路并行读取磁盘文件。
+      final sessionFuture = _repositoryReady
+          ? null
+          : FileSessionRepository.open(directory: supportDir);
       final cacheFuture = _cacheReady
           ? null
           : FileScheduleCache.open(directory: supportDir);
@@ -539,12 +541,6 @@ class AppModel extends ChangeNotifier {
           : FileGradesCache.open(directory: supportDir);
 
       if (sessionFuture != null) session.rebindRepository(await sessionFuture);
-      if (preferencesFuture != null) {
-        prefs.rebindOpened(await preferencesFuture);
-      } else {
-        prefs.markLoaded();
-      }
-      scheduleState.markLastSeenToday();
       if (cacheFuture != null) scheduleState.rebindCache(await cacheFuture);
       if (overlayStoreFuture != null) {
         scheduleOverlay.rebindStore(await overlayStoreFuture);
@@ -567,30 +563,64 @@ class AppModel extends ChangeNotifier {
         );
       }
 
+      // 与 Preferences.open 真正并行读 Cookie 快照与课表缓存，消除串行瀑布。
+      final rawSnapshotFuture = session.service.cookieStorage.load();
+      final cachedFuture = scheduleState.scheduleCache.load();
+
+      if (preferencesFuture != null) {
+        prefs.rebindOpened(await preferencesFuture);
+      } else {
+        prefs.markLoaded();
+      }
+      if (_disposed) return;
+      scheduleState.markLastSeenToday();
+
       session.restoreSavedSchoolIfNeeded();
       session.restoreAccount();
 
-      final snapshotFuture = session.service.bootstrap();
-      final cachedFuture = scheduleState.scheduleCache.load();
-      final snapshot = await snapshotFuture;
+      final rawSnapshot = await rawSnapshotFuture;
       final cached = await cachedFuture;
+      if (_disposed) return;
+
+      final snapshot = await session.service.bootstrap(
+        preloadedSnapshot: rawSnapshot,
+        hasPreloadedSnapshot: true,
+      );
+      if (_disposed) return;
 
       if (cached != null && sameSchool(cached.baseUrl, schoolBaseUrl)) {
         final bool dueForSilentSync =
             prefs.autoRefresh &&
             scheduleState.shouldSilentRefresh(cached.fetchedAt);
         bool willSilentSync = snapshot != null && dueForSilentSync;
-        if (!willSilentSync && dueForSilentSync) {
+        final bool needCredentialCheck = !willSilentSync && dueForSilentSync;
+
+        // 命中本地缓存后先立刻恢复课表并进入 ready，绝不让安全存储读取阻塞首屏呈现。
+        await _restoreCachedSchedule(
+          cached,
+          scheduleIdleAcademicRestore: !willSilentSync && !needCredentialCheck,
+        );
+        if (_disposed) return;
+
+        if (supportDir != null) {
+          unawaited(diagnostics.bindDirectory(supportDir));
+        }
+
+        if (needCredentialCheck) {
           final saved = await session.service.readSavedCredentials(
             username: session.username,
           );
+          if (_disposed) return;
           if (saved != null) {
             if (session.username.isEmpty) {
               session.username = saved.username;
             }
             willSilentSync = true;
+          } else {
+            _scheduleIdleAcademicRestore(cached.schedule.termId);
           }
         }
+
         diagnostics.record(
           DiagnosticCategory.app,
           'boot:cache-hit',
@@ -600,11 +630,6 @@ class AppModel extends ChangeNotifier {
             'hasCookies': snapshot != null,
           },
         );
-        await _restoreCachedSchedule(
-          cached,
-          scheduleIdleAcademicRestore: !willSilentSync,
-        );
-        if (_disposed) return;
         if (snapshot != null && (studentName.isEmpty || studentId.isEmpty)) {
           unawaited(session.syncIdentityQuietly());
         }
@@ -614,10 +639,15 @@ class AppModel extends ChangeNotifier {
         return;
       }
 
+      if (supportDir != null) {
+        unawaited(diagnostics.bindDirectory(supportDir));
+      }
+
       if (snapshot == null) {
         final saved = await session.service.readSavedCredentials(
           username: session.username,
         );
+        if (_disposed) return;
         if (saved != null) {
           session.username = saved.username;
         } else {

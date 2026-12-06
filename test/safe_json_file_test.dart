@@ -125,12 +125,12 @@ void main() {
       expect(store.backupFile.existsSync(), isFalse);
     });
 
-    test('SafeJsonFile 超过 16KB 阈值时经 Isolate 解码且保留 .bak 自愈', () async {
+    test('SafeJsonFile 超过 Isolate 阈值时经 Isolate 解码且保留 .bak 自愈', () async {
       final file = File('${tempDir.path}/large.json');
       final store = SafeJsonFile(file);
 
       final bigItems = List<String>.generate(
-        400,
+        3000,
         (i) => 'item_${i}_${'z' * 40}',
       );
       final v1 = <String, Object?>{'ver': 1, 'items': bigItems};
@@ -143,7 +143,7 @@ void main() {
 
       final readOk = await store.readJson(isValid: (d) => d is Map);
       expect((readOk.data as Map)['ver'], 2);
-      expect((readOk.data as Map)['items'], hasLength(400));
+      expect((readOk.data as Map)['items'], hasLength(3000));
 
       // 破坏主文件后验证能异步从大 .bak 自愈恢复第 1 版。
       await file.writeAsString('{broken payload...');

@@ -82,12 +82,16 @@ class WindowClassRegistrar {
   static WindowClassRegistrar* instance_;
 
   bool class_registered_ = false;
+  HBRUSH background_brush_ = nullptr;
 };
 
 WindowClassRegistrar* WindowClassRegistrar::instance_ = nullptr;
 
 const wchar_t* WindowClassRegistrar::GetWindowClass() {
   if (!class_registered_) {
+    // Match Flutter scaffoldBackgroundColor (#F6F7F9) so the window shows a
+    // clean canvas immediately while the engine and first frame initialize.
+    background_brush_ = CreateSolidBrush(RGB(0xF6, 0xF7, 0xF9));
     WNDCLASS window_class{};
     window_class.hCursor = LoadCursor(nullptr, IDC_ARROW);
     window_class.lpszClassName = kWindowClassName;
@@ -97,7 +101,7 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
     window_class.hInstance = GetModuleHandle(nullptr);
     window_class.hIcon =
         LoadIcon(window_class.hInstance, MAKEINTRESOURCE(IDI_APP_ICON));
-    window_class.hbrBackground = 0;
+    window_class.hbrBackground = background_brush_;
     window_class.lpszMenuName = nullptr;
     window_class.lpfnWndProc = Win32Window::WndProc;
     RegisterClass(&window_class);
@@ -108,6 +112,10 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
 
 void WindowClassRegistrar::UnregisterWindowClass() {
   UnregisterClass(kWindowClassName, nullptr);
+  if (background_brush_ != nullptr) {
+    DeleteObject(background_brush_);
+    background_brush_ = nullptr;
+  }
   class_registered_ = false;
 }
 
@@ -181,6 +189,7 @@ Win32Window::MessageHandler(HWND hwnd,
   switch (message) {
     case WM_DESTROY:
       window_handle_ = nullptr;
+      child_content_ = nullptr;
       Destroy();
       if (quit_on_close_) {
         PostQuitMessage(0);
@@ -200,15 +209,16 @@ Win32Window::MessageHandler(HWND hwnd,
     case WM_SIZE: {
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {
-        // Size and position the child window.
+        // Size and position the child window; avoid repainting while hidden.
+        const BOOL visible = IsWindowVisible(child_content_);
         MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
-                   rect.bottom - rect.top, TRUE);
+                   rect.bottom - rect.top, visible);
       }
       return 0;
     }
 
     case WM_ACTIVATE:
-      if (child_content_ != nullptr) {
+      if (child_content_ != nullptr && IsWindowVisible(child_content_)) {
         SetFocus(child_content_);
       }
       return 0;
@@ -235,6 +245,7 @@ Win32Window::MessageHandler(HWND hwnd,
 
 void Win32Window::Destroy() {
   OnDestroy();
+  child_content_ = nullptr;
 
   if (window_handle_) {
     DestroyWindow(window_handle_);
@@ -250,15 +261,39 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
       GetWindowLongPtr(window, GWLP_USERDATA));
 }
 
-void Win32Window::SetChildContent(HWND content) {
+void Win32Window::SetChildContent(HWND content, bool show_immediately) {
   child_content_ = content;
+  if (!show_immediately) {
+    ShowWindow(content, SW_HIDE);
+  }
   SetParent(content, window_handle_);
   RECT frame = GetClientArea();
 
   MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
-             frame.bottom - frame.top, true);
+             frame.bottom - frame.top, show_immediately);
 
-  SetFocus(child_content_);
+  if (show_immediately) {
+    SetFocus(child_content_);
+  }
+}
+
+void Win32Window::RevealChildContent() {
+  if (child_content_ == nullptr || window_handle_ == nullptr) {
+    return;
+  }
+  RECT frame = GetClientArea();
+  const int width = frame.right - frame.left;
+  const int height = frame.bottom - frame.top;
+  if (width > 0 && height > 0) {
+    MoveWindow(child_content_, frame.left, frame.top, width, height, FALSE);
+  }
+  if (!IsWindowVisible(child_content_)) {
+    ShowWindow(child_content_, SW_SHOW);
+    UpdateWindow(child_content_);
+  }
+  if (!IsIconic(window_handle_) && GetForegroundWindow() == window_handle_) {
+    SetFocus(child_content_);
+  }
 }
 
 RECT Win32Window::GetClientArea() {

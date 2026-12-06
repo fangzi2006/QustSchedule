@@ -23,11 +23,21 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  void InitializeFlutter();
+  void RevealFlutterView();
+  void PaintSplash(HWND hwnd);
+  void ResetSplashIcon();
+
   // The project to run.
   flutter::DartProject project_;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  bool flutter_initialized_ = false;
+  bool flutter_revealed_ = false;
+  HICON splash_icon_ = nullptr;
+  int splash_icon_size_ = 0;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

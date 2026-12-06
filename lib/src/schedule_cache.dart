@@ -61,7 +61,11 @@ class FileScheduleCache implements ScheduleCache {
     if (decoded is! Map<String, dynamic>) return false;
     final baseUrl = decoded['baseUrl'];
     if (baseUrl is! String || baseUrl.isEmpty) return false;
-    return _scheduleFromJson(decoded['schedule']) != null;
+    final rawSchedule = decoded['schedule'];
+    if (rawSchedule is! Map<String, dynamic>) return false;
+    final termId = rawSchedule['termId'];
+    if (termId is! String || termId.isEmpty) return false;
+    return rawSchedule['entries'] is List<dynamic>;
   }
 
   @override
@@ -76,7 +80,11 @@ class FileScheduleCache implements ScheduleCache {
         return null;
       }
       final baseUrl = decoded['baseUrl'] as String;
-      final schedule = _scheduleFromJson(decoded['schedule'])!;
+      final schedule = _scheduleFromJson(decoded['schedule']);
+      if (schedule == null) {
+        await clear();
+        return null;
+      }
       final fetchedAt = DateTime.tryParse(
         decoded['fetchedAt'] as String? ?? '',
       );

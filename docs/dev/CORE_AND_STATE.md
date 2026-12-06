@@ -31,7 +31,7 @@
 | 偏好存储 | `lib/src/preferences_repository.dart` | `Preferences`, `preferencesSchema` (16), `defaultAutoFitCellHeight`, `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance` | `app_prefs.json` Schema 16 读写、迁移、合并外观落盘、`didResetFromCorruption` |
 | 安全凭据 | `lib/src/credentials_repository.dart` | `SecureCredentialStore` | `flutter_secure_storage` v11 (Keystore/DPAPI)，SHA-256 键名存账密 |
 | 会话快照 | `lib/src/session_repository.dart` | `SessionRepository`, `FileSessionRepository`, `LateSessionRepository` | `zf-session.json` Cookie 持久化 |
-| 安全 JSON | `lib/src/safe_json_file.dart` | `SafeJsonFile`, `SafeJsonReadResult`, `isolateJsonDecodeThreshold` (16KB) | 路径串行队列、写合并、`.tmp` 原子替换、`.bak` 自愈、`>=16KB` Isolate 解码 |
+| 安全 JSON | `lib/src/safe_json_file.dart` | `SafeJsonFile`, `SafeJsonReadResult`, `isolateJsonDecodeThreshold` (128KB) | 路径串行队列、写合并、`.tmp` 原子替换、`.bak` 自愈、`>=128KB` Isolate 解码 |
 | 诊断中心 | `lib/src/diagnostics/*.dart` | `DiagnosticController`, `DiagnosticSnapshot`, `collectDiagnosticSnapshot()`, `evaluateHealthChecks()`, `encodePrettyJson()` | 250 条环形缓冲、跨会话 `debug-events.json`、单一真源快照采集、存储体检与脱敏 JSON 导出 |
 | 更新状态机 | `lib/src/updater/update_flow_controller.dart` | `UpdateFlowController`, `UpdateFlowStage` | 全局更新状态机：注入 `UpdaterGateway`/`isAndroid`、`_downloadEpoch`/`_isTriggeringInstall` 防竞态、后台下载与权限续装 |
 | 更新服务 | `lib/src/updater/update_service.dart` | `UpdateService`, `CancelToken` | Release 检查、代理轮询、Range 探测、`>=4MB` 3 线程分块与单流降级、旧包清理 |
@@ -117,13 +117,11 @@ class AppModel extends ChangeNotifier {
 ```
 
 **`boot()` 流水线**：
-1. 取消 `_idleAcademicRestoreTimer`，置 `AppStatus.booting`。
-2. 未注入的持久化组件以 `supportDirectoryLoader ?? getApplicationSupportDirectory()` 并发打开：`FileSessionRepository` (`zf-session.json`)、`Preferences` (`app_prefs.json`)、`FileScheduleCache` (`zf-schedule-cache.json`)、`FileExamCache` (`zf-exam-cache.json`)、`FileGradesCache` (`zf-grades-cache.json`)。
-3. `rebind` 到各子控制器；若 `Preferences.didResetFromCorruption`，调 `hints.emitStorageNotice('本地设置文件已损坏且无法恢复，已重置为默认设置')`；置 `prefs.preferencesLoaded = true`（此前 `ReminderService` 禁因默认 `reminderEnabled == false` 清空闹钟）。
-4. `session.restoreSavedSchoolIfNeeded()`（同步 `service.switchSchool`）与 `session.restoreAccount()`（从 `accountOf`/`studentNameOf` 恢复 `_username`/`_studentId`/`_studentName`/`service.accountHint`）。
-5. 并发执行 `session.service.bootstrap()` 与 `scheduleState.scheduleCache.load()`。
-6. **分支 A（`cached != null && sameSchool(cached.baseUrl, schoolBaseUrl)`）**：`_restoreCachedSchedule(cached)` 直达 `ready`（0 延迟）；若到期且满足自动同步（有 Cookie 快照，或无快照但 `readSavedCredentials()` 命中已存凭据）则由 `syncSilently()` 并行拉起课表与学业（学业线先读旧缓存兜底并比对），否则 `Timer(Duration.zero)` 恢复 `academic.restoreCachedData(termId)`；若 `snapshot != null` 且姓名/学号空则 `unawaited(session.syncIdentityQuietly())`；直接返回。
-7. **分支 B（无缓存）**：`snapshot == null` 时调 `session.service.readSavedCredentials()`（含规范化键与兼容键回退），有则恢复 `session.username` 并 `_loadSchedule()`，无则置 `needLogin`；`snapshot != null` 直接 `await _loadSchedule()`。
+1. 取消 `_idleAcademicRestoreTimer`，置 `AppStatus.booting`（`_BootScreen` 前 120ms 保持纯 `#F6F7F9` 底色防缓存命中时闪现加载转圈）。
+2. 拿到 `supportDirectoryLoader ?? getApplicationSupportDirectory()` 后，立刻并行发起 `Preferences.open` (`app_prefs.json`) 与已绑定的 `cookieStorage.load()` (`zf-session.json`)、`scheduleCache.load()` (`zf-schedule-cache.json`) 三路读盘（其余文件仓储 `FileSessionRepository`/`FileScheduleCache`/`FileScheduleOverlayStore`/`FileExamCache`/`FileGradesCache` 传 `directory` 时纯内存绑定零 I/O）。
+3. `rebind` `Preferences`；若 `didResetFromCorruption` 调 `hints.emitStorageNotice(...)`；置 `prefs.preferencesLoaded = true`；调用 `session.restoreSavedSchoolIfNeeded()` 与 `session.restoreAccount()`；以预读快照调用 `session.service.bootstrap(preloadedSnapshot: ..., hasPreloadedSnapshot: true)` 校验跨校与空快照。
+4. **分支 A（`cached != null && sameSchool(cached.baseUrl, schoolBaseUrl)`）**：优先 `_restoreCachedSchedule(cached)` 直达 `ready`（不让安全存储读取或 `diagnostics.bindDirectory()` 阻塞首屏）；随后异步 `diagnostics.bindDirectory(supportDir)`，若到期且无 Cookie 快照再查 `readSavedCredentials()` 决定拉起 `syncSilently()` 或补调 `_scheduleIdleAcademicRestore(termId)`；若 `snapshot != null` 且姓名/学号空则 `unawaited(session.syncIdentityQuietly())`；直接返回。
+5. **分支 B（无缓存）**：异步 `diagnostics.bindDirectory(supportDir)`；`snapshot == null` 时调 `session.service.readSavedCredentials()`（含规范化键与兼容键回退），有则恢复 `session.username` 并 `_loadSchedule()`，无则置 `needLogin`；`snapshot != null` 直接 `await _loadSchedule()`。
 
 ### 1.4 五大子控制器契约 (`lib/src/state/*`)
 
@@ -294,7 +292,7 @@ class AppModel extends ChangeNotifier {
 
 ### 5.2 `SafeJsonFile` (`lib/src/safe_json_file.dart`)
 
-- `isolateJsonDecodeThreshold = 16 * 1024`（`>= 16KB` 走 `Isolate.run(() => jsonDecode(rawText))`）。
+- `isolateJsonDecodeThreshold = 128 * 1024`（`>= 128KB` 走 `Isolate.run(() => jsonDecode(rawText))`，中小缓存原地解码免冷启动 Isolate 创建开销）。
 - **原子写入 (`_writeEncodedLocked`)**：① `keepBackup == true` 且主文件存在且 JSON 完好时，写 `${path}.bak.tmp` (`flush: true`) 原子改名 `.bak`（主文件已坏则跳过备份，保护旧 `.bak`）；② 写 `${path}.tmp` (`flush: true`) 原子改名主文件，`finally` 清临时文件。
 - **读取自愈 (`_readLocked`)**：主文件缺失/解析失败/`isValid == false` 时尝试 `.bak`；`.bak` 完好则经 `.tmp` 覆写修复主文件并返 `SafeJsonReadResult(data, recoveredFromBackup: true)`；均坏返 `SafeJsonReadResult(data: null, hadUnrecoverableCorruption: true)`。
 
@@ -349,7 +347,7 @@ class AppModel extends ChangeNotifier {
 ## 7. Windows 原生壳与安装包
 
 - **单实例 (`windows/runner/main.cpp`)**：互斥量 `Local\com.fangzi.qustschedule.SingleInstance`；类名 `kWindowClassName = L"FLUTTER_RUNNER_WIN32_WINDOW"`，标题 `kAppWindowTitle = L"\u9752\u79D1\u8bfe\u8868\u901a"`（`\u` 转义防 MSVC CP936 C4819）。`AcquireSingleInstanceMutex` 遇 `ERROR_ALREADY_EXISTS` 循环最多 30 次 × 100ms：① `FindWindowW` 命中则 `ActivateExistingWindow` (`SW_RESTORE`/`SW_SHOW` + `SetForegroundWindow` + `BringWindowToTop`) 并 `EXIT_SUCCESS`；② 未找到则 `WaitForSingleObject(mutex, 100)`，获 `WAIT_OBJECT_0` 或 `WAIT_ABANDONED` 接管启动。
-- **窗口与主题 (`win32_window.cpp`, `flutter_window.cpp`)**：初始 `(10, 10)` `1280×720`（按 `dpi / 96.0` 缩放）；`WM_GETMINMAXINFO` 最小尺寸 `360×520` 逻辑像素；`UpdateTheme` 读 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme == 0` 启 `DWMWA_USE_IMMERSIVE_DARK_MODE (20)`；`SetNextFrameCallback` 内调用 `Show()` + `ForceRedraw()` 防白屏。
+- **窗口与主题 (`win32_window.cpp`, `flutter_window.cpp`)**：初始 `(10, 10)` `1280×720`（按 `dpi / 96.0` 缩放）；窗口类画刷设为 `#F6F7F9`（对齐 `scaffoldBackgroundColor`），`OnCreate` 立即 `Show()` + `UpdateWindow` 绘制居中 `IDI_APP_ICON`（72dp 按显示器 DPI 缩放）并经 `WM_APP + 1` 将重型引擎初始化推迟至消息循环首条消息，彻底消除双击无响应与假死；Flutter 子窗口以 `SW_HIDE` 挂载防黑屏闪烁（最小化 0×0 客户区回退 `1280×720`），待 `SetNextFrameCallback` 或 `1500ms` 兜底定时器触发后 `RevealChildContent()` 对齐尺寸显示并按前台态聚焦；`WM_GETMINMAXINFO` 最小尺寸 `360×520` 逻辑像素；`UpdateTheme` 读 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme == 0` 启 `DWMWA_USE_IMMERSIVE_DARK_MODE (20)`。
 - **安装包 (`windows/packaging/setup.iss`)**：`AppId={{A7F3E2D1-6B4C-4E8A-9D52-1C3B5E7F9A24}`，`AppMutex=Local\com.fangzi.qustschedule.SingleInstance`，`MyAppExeName="qustschedule.exe"`（**严禁改名**，防 `path_provider`/DPAPI 路径变化丢数据）；`PrivilegesRequired=lowest`，默认 `{localappdata}\Programs\青科课表通`；`[Run]` `Check: ShouldAutoStart` 支持 `/AUTOSTART=1` 静默升级重启；`ssPostInstall` 经 `IsVCRedistInstalled` 查 `SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64\Installed` 缺失引导 `vc_redist.x64.exe`。
 
 ---

@@ -112,7 +112,7 @@ class _AppShellState extends State<_AppShell> {
         : null;
     _model.hints.addListener(_onModelChanged);
     _model.routeNotifier.addListener(_onModelChanged);
-    _model.boot();
+    unawaited(_model.boot());
     _lifecycle = AppLifecycleListener(
       onShow: () => unawaited(_onShown()),
       onResume: _scheduleForegroundSyncIfNeeded,
@@ -338,11 +338,40 @@ Widget pageForStatus(
   }
 }
 
-class _BootScreen extends StatelessWidget {
+class _BootScreen extends StatefulWidget {
   const _BootScreen();
 
   @override
+  State<_BootScreen> createState() => _BootScreenState();
+}
+
+class _BootScreenState extends State<_BootScreen> {
+  static const Duration _indicatorDelay = Duration(milliseconds: 120);
+  Timer? _timer;
+  bool _showIndicator = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // 命中本地缓存时 boot() 通常 < 20ms 完成，前 120ms 保持干净画布避免闪现加载转圈。
+    _timer = Timer(_indicatorDelay, () {
+      if (mounted) {
+        setState(() => _showIndicator = true);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    if (!_showIndicator) {
+      return const Scaffold();
+    }
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       body: Center(

@@ -440,8 +440,14 @@ class ScheduleService {
   /// 启动调用：有可用快照就返回它（调用方接着 [getSchedule] 试），没有返回 null。
   ///
   /// 换地址后的旧快照会被丢弃（baseUrl 不匹配），并清掉磁盘文件，避免下次再读到。
-  Future<CookieStoreSnapshot?> bootstrap() async {
-    final snapshot = await cookieStorage.load();
+  /// 可传入 [preloadedSnapshot]（由 `boot()` 与其他缓存并行预读）以避免重复读盘。
+  Future<CookieStoreSnapshot?> bootstrap({
+    CookieStoreSnapshot? preloadedSnapshot,
+    bool hasPreloadedSnapshot = false,
+  }) async {
+    final snapshot = hasPreloadedSnapshot
+        ? preloadedSnapshot
+        : await cookieStorage.load();
     if (snapshot == null) return null;
     if (!sameSchool(snapshot.baseUrl, _baseUrl)) {
       await cookieStorage.clear();
