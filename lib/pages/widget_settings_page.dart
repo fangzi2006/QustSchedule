@@ -10,7 +10,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
+import 'package:flutter/services.dart'
+    show PointerEnterEvent, PointerHoverEvent;
 
 import '../src/app_model.dart';
 import '../src/route_settled.dart';
@@ -23,6 +24,7 @@ import '../widgets/app_snack_bar.dart';
 import '../widgets/desktop_widget_preview.dart';
 import '../widgets/section_title.dart';
 import '../widgets/tactile_button.dart';
+import '../widgets/ticked_slider_track_shape.dart';
 
 /// 后台 Isolate 并行计算小组件配置页首屏所需的示例快照与真实快照（纯 Dart 无 UI 依赖）。
 @visibleForTesting
@@ -276,27 +278,22 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
     );
   }
 
-  void _maybeHaptic(bool atDefault, bool wasAtDefault) {
-    if (!atDefault || wasAtDefault) return;
-    switch (Theme.of(context).platform) {
-      case TargetPlatform.android:
-      case TargetPlatform.iOS:
-        HapticFeedback.selectionClick();
-      case TargetPlatform.fuchsia:
-      case TargetPlatform.linux:
-      case TargetPlatform.macOS:
-      case TargetPlatform.windows:
-        break;
-    }
-  }
+  void _maybeHaptic(bool atDefault, bool wasAtDefault) =>
+      maybeSliderDefaultHaptic(
+        context,
+        atDefault: atDefault,
+        wasAtDefault: wasAtDefault,
+      );
 
   Future<void> _commitStyle(DesktopWidgetStyle next) async {
-    setState(() {
-      _opacityDraft = null;
-      _radiusDraft = null;
-      _fontScaleDraft = null;
-    });
     await widget.model.setWidgetStyle(_selectedKind, next);
+    if (mounted) {
+      setState(() {
+        _opacityDraft = null;
+        _radiusDraft = null;
+        _fontScaleDraft = null;
+      });
+    }
     // 落盘后立刻跳过 300ms 防抖推送给原生桌面，避免用户滑回桌面时外观尚未生效。
     unawaited(widget.widgetService.syncNow());
   }
@@ -986,10 +983,6 @@ class _PreviewStageHeaderDelegate extends SliverPersistentHeaderDelegate {
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 180),
                         width: double.infinity,
-                        padding: EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10 - collapseT * 4,
-                        ),
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
                             colors: <Color>[
@@ -1000,18 +993,26 @@ class _PreviewStageHeaderDelegate extends SliverPersistentHeaderDelegate {
                             end: Alignment.bottomRight,
                           ),
                         ),
-                        child: Center(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: DesktopWidgetPreview(
-                              kind: kind,
-                              style: style,
-                              snapshot: snapshot,
-                              useSampleData: useSampleData,
-                              todayNarrow: todayNarrow,
-                              nextWide: nextWide,
-                              now: previewNow,
-                              systemBrightness: wallpaper.brightness,
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10 - collapseT * 4,
+                          ),
+                          child: Center(
+                            child: RepaintBoundary(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: DesktopWidgetPreview(
+                                  kind: kind,
+                                  style: style,
+                                  snapshot: snapshot,
+                                  useSampleData: useSampleData,
+                                  todayNarrow: todayNarrow,
+                                  nextWide: nextWide,
+                                  now: previewNow,
+                                  systemBrightness: wallpaper.brightness,
+                                ),
+                              ),
                             ),
                           ),
                         ),
@@ -1488,7 +1489,7 @@ class _LabeledSliderTile extends StatelessWidget {
                 pressedElevation: 4,
               ),
               overlayShape: const RoundSliderOverlayShape(overlayRadius: 20),
-              trackShape: _WidgetTickedTrackShape(
+              trackShape: TickedSliderTrackShape(
                 divisions: divisions,
                 tickFraction: fraction,
                 activeTrackColor: scheme.primary,
@@ -1497,6 +1498,7 @@ class _LabeledSliderTile extends StatelessWidget {
                 idleTickColor: idleTick,
                 activeDefaultColor: activeDef,
                 idleDefaultColor: idleDef,
+                tickRadius: 1.4,
               ),
             ),
             child: Slider(
@@ -1511,104 +1513,6 @@ class _LabeledSliderTile extends StatelessWidget {
         ],
       ),
     );
-  }
-}
-
-/// 与 `appearance_sheet.dart` 同款的胶囊轨道 + 居中对齐刻度点 + 默认值圆环靶点。
-class _WidgetTickedTrackShape extends RoundedRectSliderTrackShape {
-  const _WidgetTickedTrackShape({
-    required this.divisions,
-    required this.tickFraction,
-    required this.activeTrackColor,
-    required this.idleTrackColor,
-    required this.activeTickColor,
-    required this.idleTickColor,
-    required this.activeDefaultColor,
-    required this.idleDefaultColor,
-  });
-
-  final int divisions;
-  final double tickFraction;
-  final Color activeTrackColor;
-  final Color idleTrackColor;
-  final Color activeTickColor;
-  final Color idleTickColor;
-  final Color activeDefaultColor;
-  final Color idleDefaultColor;
-
-  @override
-  void paint(
-    PaintingContext context,
-    Offset offset, {
-    required RenderBox parentBox,
-    required SliderThemeData sliderTheme,
-    required Animation<double> enableAnimation,
-    required TextDirection textDirection,
-    required Offset thumbCenter,
-    Offset? secondaryOffset,
-    bool isDiscrete = false,
-    bool isEnabled = false,
-    double additionalActiveTrackHeight = 0,
-  }) {
-    final rect = getPreferredRect(
-      parentBox: parentBox,
-      offset: offset,
-      sliderTheme: sliderTheme,
-      isEnabled: isEnabled,
-      isDiscrete: isDiscrete,
-    );
-    if (rect.isEmpty) return;
-
-    final canvas = context.canvas;
-    final r = rect.height / 2;
-    final radius = Radius.circular(r);
-    final thumbX = thumbCenter.dx;
-
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(rect, radius),
-      Paint()..color = idleTrackColor,
-    );
-
-    canvas.drawRRect(
-      RRect.fromRectAndCorners(
-        Rect.fromLTRB(rect.left, rect.top, thumbX, rect.bottom),
-        topLeft: radius,
-        bottomLeft: radius,
-      ),
-      Paint()..color = activeTrackColor,
-    );
-
-    final cy = rect.center.dy;
-    final trackLeft = rect.left + r;
-    final trackWidth = rect.width - rect.height;
-    final hasDefault = tickFraction >= 0 && tickFraction <= 1;
-    final defaultX = trackLeft + trackWidth * tickFraction;
-
-    if (divisions > 0 && trackWidth > 0) {
-      final activePaint = Paint()..color = activeTickColor;
-      final idlePaint = Paint()..color = idleTickColor;
-      for (var i = 0; i <= divisions; i++) {
-        final x = trackLeft + trackWidth * (i / divisions);
-        if (hasDefault && (x - defaultX).abs() < 0.5) continue;
-        canvas.drawCircle(
-          Offset(x, cy),
-          1.4,
-          x <= thumbX ? activePaint : idlePaint,
-        );
-      }
-    }
-
-    if (hasDefault) {
-      final onActive = defaultX <= thumbX;
-      canvas.drawCircle(
-        Offset(defaultX, cy),
-        3.0,
-        Paint()
-          ..color = onActive ? activeDefaultColor : idleDefaultColor
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.6,
-      );
-    }
   }
 }
 
@@ -1652,7 +1556,7 @@ class _OptionRowTile<T> extends StatelessWidget {
             runSpacing: 8,
             children: <Widget>[
               for (final option in options)
-                _OptionPill<T>(
+                TactileOptionPill(
                   label: labelOf(option),
                   selected: selected == option,
                   onTap: () => onChanged(option),
@@ -1667,62 +1571,6 @@ class _OptionRowTile<T> extends StatelessWidget {
             ),
           ],
         ],
-      ),
-    );
-  }
-}
-
-class _OptionPill<T> extends StatelessWidget {
-  const _OptionPill({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final bgColor = selected
-        ? scheme.primaryContainer
-        : scheme.surfaceContainerHighest.withValues(alpha: 0.45);
-    final fgColor = selected ? scheme.onPrimaryContainer : scheme.onSurface;
-
-    return TactileSurfaceButton(
-      minSize: const Size(0, 34),
-      borderRadius: BorderRadius.circular(17),
-      filled: false,
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOutCubic,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-        decoration: BoxDecoration(
-          color: bgColor,
-          borderRadius: BorderRadius.circular(17),
-        ),
-        child: Center(
-          widthFactor: 1.0,
-          heightFactor: 1.0,
-          child: Text(
-            label,
-            textAlign: TextAlign.center,
-            textHeightBehavior: const TextHeightBehavior(
-              applyHeightToFirstAscent: false,
-              applyHeightToLastDescent: false,
-            ),
-            style: TextStyle(
-              fontSize: 13,
-              height: 1.15,
-              leadingDistribution: TextLeadingDistribution.even,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-              color: fgColor,
-            ),
-          ),
-        ),
       ),
     );
   }

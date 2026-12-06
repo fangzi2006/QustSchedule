@@ -13,15 +13,60 @@ import '../widgets/overlap_and_conflict_sheets.dart';
 import '../widgets/section_title.dart';
 import '../widgets/tactile_button.dart';
 
-class ReschedulePage extends StatelessWidget {
+class ReschedulePage extends StatefulWidget {
   const ReschedulePage({super.key, required this.model});
 
   final AppModel model;
+
+  @override
+  State<ReschedulePage> createState() => _ReschedulePageState();
+}
+
+class _ReschedulePageState extends State<ReschedulePage> {
+  late Listenable _pageListenable;
+
+  AppModel get model => widget.model;
+
+  @override
+  void initState() {
+    super.initState();
+    _pageListenable = Listenable.merge(<Listenable>[
+      model.scheduleOverlay,
+      model.scheduleState,
+    ]);
+  }
+
+  @override
+  void didUpdateWidget(covariant ReschedulePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.model != widget.model) {
+      _pageListenable = Listenable.merge(<Listenable>[
+        model.scheduleOverlay,
+        model.scheduleState,
+      ]);
+    }
+  }
 
   String _shortIso(String iso) {
     final dt = DateTime.tryParse(iso);
     if (dt == null) return iso;
     return '${dt.month}月${dt.day}日 周${kDayLabels[dt.weekday - 1]}';
+  }
+
+  Future<void> _removeWithUndo(
+    Future<void> Function() action,
+    String message,
+  ) async {
+    await action();
+    if (!mounted) return;
+    showAppSnackBar(
+      context,
+      message: message,
+      action: SnackBarAction(
+        label: '撤销',
+        onPressed: () => model.scheduleOverlay.undoLastChange(),
+      ),
+    );
   }
 
   @override
@@ -31,10 +76,7 @@ class ReschedulePage extends StatelessWidget {
     final colors = AppColors.of(context);
 
     return ListenableBuilder(
-      listenable: Listenable.merge(<Listenable>[
-        model.scheduleOverlay,
-        model.scheduleState,
-      ]),
+      listenable: _pageListenable,
       builder: (context, _) {
         final overlay = model.scheduleOverlay.overlay;
         final blockedSync = model.scheduleState.blockedSyncDecision;
@@ -218,8 +260,12 @@ class ReschedulePage extends StatelessWidget {
                               iconSize: 18,
                               surfaceStyle: TactileSurfaceStyle.tinted,
                               tooltip: '删除',
-                              onPressed: () => model.scheduleOverlay
-                                  .removeDayOverride(rule.id),
+                              onPressed: () => _removeWithUndo(
+                                () => model.scheduleOverlay.removeDayOverride(
+                                  rule.id,
+                                ),
+                                '已删除放假/调课规则',
+                              ),
                             ),
                             onTap: () => showDayOverrideEditorSheet(
                               context,
@@ -244,8 +290,12 @@ class ReschedulePage extends StatelessWidget {
                             ),
                             subtitle: Text(_describeLessonPatch(lp)),
                             trailing: TextButton(
-                              onPressed: () => model.scheduleOverlay
-                                  .removeLessonPatch(lp.id),
+                              onPressed: () => _removeWithUndo(
+                                () => model.scheduleOverlay.removeLessonPatch(
+                                  lp.id,
+                                ),
+                                lp.hidden ? '已恢复该次课程' : '已还原该次课程修改',
+                              ),
                               child: Text(lp.hidden ? '恢复' : '还原'),
                             ),
                           ),
@@ -256,20 +306,14 @@ class ReschedulePage extends StatelessWidget {
                             title: Text(
                               '${cp.name ?? cp.baseName ?? cp.courseUid} · 整门课',
                             ),
-                            subtitle: Text(
-                              cp.hidden
-                                  ? '已整门隐藏'
-                                  : <String>[
-                                      if (cp.location != null)
-                                        '地点：${cp.location}',
-                                      if (cp.teacher != null)
-                                        '教师：${cp.teacher}',
-                                      if (cp.name != null) '改名：${cp.name}',
-                                    ].join(' · '),
-                            ),
+                            subtitle: Text(_describeCoursePatch(cp)),
                             trailing: TextButton(
-                              onPressed: () => model.scheduleOverlay
-                                  .removeCoursePatch(cp.courseUid),
+                              onPressed: () => _removeWithUndo(
+                                () => model.scheduleOverlay.removeCoursePatch(
+                                  cp.courseUid,
+                                ),
+                                cp.hidden ? '已恢复整门课程' : '已还原整门课程修改',
+                              ),
                               child: Text(cp.hidden ? '恢复' : '还原'),
                             ),
                           ),
@@ -300,8 +344,12 @@ class ReschedulePage extends StatelessWidget {
                               iconSize: 18,
                               surfaceStyle: TactileSurfaceStyle.tinted,
                               tooltip: '删除',
-                              onPressed: () => model.scheduleOverlay
-                                  .removeCustomCourse(c.id),
+                              onPressed: () => _removeWithUndo(
+                                () => model.scheduleOverlay.removeCustomCourse(
+                                  c.id,
+                                ),
+                                '已删除「${c.name}」',
+                              ),
                             ),
                             onTap: () => showCustomCourseEditorSheet(
                               context,
@@ -338,6 +386,17 @@ class ReschedulePage extends StatelessWidget {
     );
   }
 
+  String _describeCoursePatch(CoursePatch cp) {
+    if (cp.hidden) return '已整门隐藏';
+    final parts = <String>[
+      if (cp.location != null) '地点：${cp.location}',
+      if (cp.teacher != null) '教师：${cp.teacher}',
+      if (cp.name != null) '改名：${cp.name}',
+      if (cp.note != null && cp.note!.isNotEmpty) '备注：${cp.note}',
+    ];
+    return parts.isEmpty ? '已修改' : parts.join(' · ');
+  }
+
   String _describeLessonPatch(LessonPatch lp) {
     if (lp.hidden) {
       return '已隐藏（原周${kDayLabels[lp.origin.day - 1]} ${lp.origin.startPeriod}-${lp.origin.endPeriod}节）';
@@ -352,6 +411,8 @@ class ReschedulePage extends StatelessWidget {
     }
     if (lp.location != null) parts.add('地点：${lp.location}');
     if (lp.teacher != null) parts.add('教师：${lp.teacher}');
+    if (lp.name != null) parts.add('改名：${lp.name}');
+    if (lp.note != null && lp.note!.isNotEmpty) parts.add('备注：${lp.note}');
     return parts.isEmpty ? '已修改' : parts.join(' · ');
   }
 }

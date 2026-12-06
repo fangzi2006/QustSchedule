@@ -658,7 +658,22 @@ class _BigBreakSheetState extends State<_BigBreakSheet> {
     1,
     widget.maxAfter < 1 ? 1 : widget.maxAfter,
   );
-  late int _minutes = widget.minutes;
+  late int _minutes = _snapMinutes(widget.minutes);
+
+  static int _snapMinutes(int value) {
+    final durations = _durations;
+    if (durations.contains(value)) return value;
+    var best = durations[3];
+    var bestDiff = (value - best).abs();
+    for (final d in durations) {
+      final diff = (value - d).abs();
+      if (diff < bestDiff) {
+        best = d;
+        bestDiff = diff;
+      }
+    }
+    return best;
+  }
 
   static List<int> get _durations => <int>[
     for (var value = 5; value <= maxBigBreakMinutes; value += 5) value,

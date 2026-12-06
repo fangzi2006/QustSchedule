@@ -156,8 +156,14 @@ class _UpdateFlowDialogState extends State<_UpdateFlowDialog>
 
   void _popSelf() {
     if (_hasPopped || !mounted) return;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isActive) return;
     _hasPopped = true;
-    Navigator.of(context).pop();
+    if (route.isCurrent) {
+      Navigator.of(context).pop();
+    } else {
+      Navigator.of(context).removeRoute(route);
+    }
   }
 
   Future<void> _launchExternalUrl(String rawUrl) async {

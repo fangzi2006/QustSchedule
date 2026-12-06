@@ -21,6 +21,21 @@ import 'tactile_button.dart';
 /// 周日 → 周六的短标签（1-based 索引用）。
 const List<String> kDayLabels = <String>['一', '二', '三', '四', '五', '六', '日'];
 
+/// 解析教务原课的未叠加基线字段（供隐藏与编辑抽屉共用，防污染三方合并基线）。
+({String name, String teacher, String location}) resolveOfficialBase(
+  AppModel model,
+  ResolvedCourseItem item,
+) {
+  final raw = (model.schedule?.entries ?? const <ScheduleEntry>[])
+      .where((e) => courseUidOf(e, model.termId) == item.courseUid)
+      .firstOrNull;
+  return (
+    name: raw?.name ?? item.name,
+    teacher: raw?.teacher?.trim() ?? item.teacher,
+    location: raw?.location?.trim() ?? item.location,
+  );
+}
+
 /// `[1,2,3,4,6,8]` → `1-4, 6, 8 周`。
 String compressWeeks(List<int> weeks) {
   if (weeks.isEmpty) return '';
@@ -154,37 +169,49 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
     );
     if (choice == null || !context.mounted) return;
     final overlay = model.scheduleOverlay;
+    final base = resolveOfficialBase(model, item);
+
     if (choice == 'single') {
+      final existing = overlay.overlay.lessonPatches
+          .where((p) => p.origin.key == anchor.key)
+          .firstOrNull;
       await overlay.upsertLessonPatch(
-        LessonPatch(
-          id: item.lessonPatchId ?? overlay.generatePatchId('lp'),
-          origin: anchor,
-          hidden: true,
-          baseSnapshot: LessonSnapshot(
-            week: anchor.week,
-            day: anchor.day,
-            startPeriod: anchor.startPeriod,
-            endPeriod: anchor.endPeriod,
-            name: item.name,
-            teacher: item.teacher,
-            location: item.location,
-          ),
-        ),
+        existing != null
+            ? existing.copyWith(hidden: true)
+            : LessonPatch(
+                id: item.lessonPatchId ?? overlay.generatePatchId('lp'),
+                origin: anchor,
+                hidden: true,
+                baseSnapshot: LessonSnapshot(
+                  week: anchor.week,
+                  day: anchor.day,
+                  startPeriod: anchor.startPeriod,
+                  endPeriod: anchor.endPeriod,
+                  name: base.name,
+                  teacher: base.teacher,
+                  location: base.location,
+                ),
+              ),
       );
     } else {
+      final existing = overlay.overlay.coursePatches
+          .where((p) => p.courseUid == item.courseUid)
+          .firstOrNull;
       await overlay.upsertCoursePatch(
-        CoursePatch(
-          id: item.coursePatchId ?? overlay.generatePatchId('cp'),
-          courseUid: item.courseUid,
-          hidden: true,
-          baseName: item.name,
-          baseTeacher: item.teacher,
-          baseLocation: item.location,
-        ),
+        existing != null
+            ? existing.copyWith(hidden: true)
+            : CoursePatch(
+                id: item.coursePatchId ?? overlay.generatePatchId('cp'),
+                courseUid: item.courseUid,
+                hidden: true,
+                baseName: base.name,
+                baseTeacher: base.teacher,
+                baseLocation: base.location,
+              ),
       );
     }
     if (!context.mounted) return;
-    Navigator.of(context).pop();
+    final nav = Navigator.of(context);
     showAppSnackBar(
       context,
       message: choice == 'single' ? '已隐藏第 ${item.week} 周本次课' : '已隐藏整门课',
@@ -194,6 +221,7 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
         onPressed: () => overlay.undoLastChange(),
       ),
     );
+    nav.pop();
   }
 
   Future<void> _restore(BuildContext context) async {
@@ -205,8 +233,9 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
       await overlay.removeCoursePatch(item.courseUid);
     }
     if (!context.mounted) return;
-    Navigator.of(context).pop();
+    final nav = Navigator.of(context);
     showAppSnackBar(context, message: '已还原为教务原样', aboveDock: true);
+    nav.pop();
   }
 
   @override

@@ -140,18 +140,10 @@ class _DataTabState extends State<_DataTab> {
     final remarks = model.scheduleRemarks;
     final maxWeek = model.maxWeek;
     final selectedWeek = (_simWeek ?? model.week).clamp(1, maxWeek);
-    final termStart = model.termStart;
-    final weekView = (model.schedule != null && termStart != null)
-        ? rescheduleWeekView(
-            entries,
-            model.reschedules,
-            termStart,
-            selectedWeek,
-            maxWeek: maxWeek,
-          )
-        : const RescheduleWeekView();
-    final multiSlotCount = conflictLayout(weekView.entries).values
-        .where((slot) => slot.total > 1)
+    final resolvedWeek = model.scheduleState.resolvedWeekFor(selectedWeek);
+    final overlapClusterCount = resolvedWeek.clustersByDay.values
+        .expand((list) => list)
+        .where((c) => c.items.length > 1)
         .length;
     final rawTerms = model.terms?.items ?? const <Term>[];
     final filteredTerms = rawTerms.isEmpty
@@ -161,15 +153,11 @@ class _DataTabState extends State<_DataTab> {
             studentId: model.studentId,
             currentTermId: model.termId,
           );
-    final displacedCount = weekView.conflicts.values.fold<int>(
-      0,
-      (sum, list) => sum + list.length,
-    );
     final activeTable = model.activeTimetable;
 
     final headers = <Widget>[
       _SectionCard(
-        title: '调课与冲突模拟（第 $selectedWeek 周）',
+        title: '投影与叠卡模拟（第 $selectedWeek 周）',
         trailing: SelectionContainer.disabled(
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -200,17 +188,18 @@ class _DataTabState extends State<_DataTab> {
             ),
             ('待处理同步冲突', '${model.scheduleOverlay.unresolvedConflictCount} 条'),
             ('原始本周课', '${entriesOfWeek(entries, selectedWeek).length} 条'),
-            ('调课后本周课', '${weekView.entries.length} 条'),
-            ('被顶原课', '$displacedCount 条'),
+            ('投影后本周课', '${resolvedWeek.items.length} 条'),
             (
-              '调课冲突日',
-              weekView.conflicts.isEmpty
+              '日期横幅',
+              resolvedWeek.dayBanners.isEmpty
                   ? '无'
-                  : weekView.conflicts.entries
-                        .map((e) => '周${e.key}:${e.value.length}')
+                  : resolvedWeek.dayBanners.entries
+                        .map(
+                          (e) => '周${e.key}:${e.value.isHoliday ? '假' : '调'}',
+                        )
                         .join(', '),
             ),
-            ('网格重叠槽位', '$multiSlotCount 条'),
+            ('重叠叠卡簇', '$overlapClusterCount 组'),
           ],
         ),
       ),

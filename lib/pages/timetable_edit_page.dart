@@ -8,6 +8,8 @@
 /// 这里只负责"这些节分别几点上"。
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../src/app_model.dart';
@@ -396,8 +398,12 @@ class _TimetableEditPageState extends State<TimetableEditPage> {
     final counts = model.sectionCounts;
     final result = <PeriodGroup, BigBreak>{};
     for (final group in PeriodGroup.values) {
-      if ((counts[group] ?? 0) >= 2) {
-        result[group] = const BigBreak(afterInGroup: 2, minutes: 20);
+      final count = counts[group] ?? 0;
+      if (count >= 2) {
+        result[group] = BigBreak(
+          afterInGroup: math.min(2, count - 1),
+          minutes: 20,
+        );
       }
     }
     return result;

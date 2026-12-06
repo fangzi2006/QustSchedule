@@ -319,8 +319,8 @@ class _ReminderSettingsCardState extends State<_ReminderSettingsCard> {
                         onChanged: (value) =>
                             setState(() => _leadDraft = value.round()),
                         onChangeEnd: (value) {
-                          setState(() => _leadDraft = null);
                           widget.onCommitLead(value.round());
+                          setState(() => _leadDraft = null);
                         },
                       ),
                     ),
@@ -334,9 +334,18 @@ class _ReminderSettingsCardState extends State<_ReminderSettingsCard> {
                       runSpacing: 8,
                       children: <Widget>[
                         for (final minutes in reminderLeadOptions)
-                          _LeadOptionPill(
-                            minutes: minutes,
+                          TactileOptionPill(
+                            label: '$minutes 分钟',
                             selected: lead == minutes,
+                            selectedBackgroundColor: theme.colorScheme.primary
+                                .withValues(alpha: 0.14),
+                            unselectedBackgroundColor: theme
+                                .colorScheme
+                                .surfaceContainerHigh
+                                .withValues(alpha: 0.56),
+                            selectedForegroundColor: theme.colorScheme.primary,
+                            unselectedForegroundColor:
+                                theme.colorScheme.onSurfaceVariant,
                             onTap: () {
                               setState(() => _leadDraft = null);
                               widget.onCommitLead(minutes);
@@ -492,18 +501,18 @@ class _DiagnosticsCard extends StatelessWidget {
                       label: '流体云',
                       value: (status?.fluidCasting ?? false) ? '显示中' : '未显示',
                     ),
+                    if (service.lastPlan?.truncated ?? false)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          '提醒条数超过上限，已截断到最近 $reminderMaxEvents 条',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ),
                   ],
                 );
               },
             ),
-            if (service.lastPlan?.truncated ?? false)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  '提醒条数超过上限，已截断到最近 $reminderMaxEvents 条',
-                  style: theme.textTheme.bodySmall,
-                ),
-              ),
             const SizedBox(height: 10),
             Wrap(
               spacing: 10,
@@ -549,65 +558,6 @@ String _timeText(int? ms) {
   final hour = value.hour.toString().padLeft(2, '0');
   final minute = value.minute.toString().padLeft(2, '0');
   return '${value.month}/${value.day} $hour:$minute';
-}
-
-class _LeadOptionPill extends StatelessWidget {
-  const _LeadOptionPill({
-    required this.minutes,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final int minutes;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final bgColor = selected
-        ? scheme.primary.withValues(alpha: 0.14)
-        : scheme.surfaceContainerHigh.withValues(alpha: 0.56);
-    final fgColor = selected ? scheme.primary : scheme.onSurfaceVariant;
-    return Semantics(
-      button: true,
-      selected: selected,
-      child: TactileSurfaceButton(
-        minSize: const Size(0, 34),
-        borderRadius: BorderRadius.circular(17),
-        filled: false,
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: BorderRadius.circular(17),
-          ),
-          child: Center(
-            widthFactor: 1.0,
-            heightFactor: 1.0,
-            child: Text(
-              '$minutes 分钟',
-              textAlign: TextAlign.center,
-              textHeightBehavior: const TextHeightBehavior(
-                applyHeightToFirstAscent: false,
-                applyHeightToLastDescent: false,
-              ),
-              style: TextStyle(
-                fontSize: 13,
-                height: 1.15,
-                leadingDistribution: TextLeadingDistribution.even,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                color: fgColor,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 class _InfoRow extends StatelessWidget {

@@ -1366,21 +1366,25 @@ class _WeekPreviewCard extends StatelessWidget {
                                 (block.conflictIndex *
                                     (colWidth / block.conflictTotal)) +
                                 (compact ? 0.9 : 1.2),
-                            width:
-                                (colWidth / block.conflictTotal) -
-                                (compact ? 1.8 : 2.4),
+                            width: math.max(
+                              0.0,
+                              (colWidth / block.conflictTotal) -
+                                  (compact ? 1.8 : 2.4),
+                            ),
                             top:
                                 (block.startPeriod - 1) * rowHeight +
                                 (compact ? 0.9 : 1.2),
-                            height:
-                                ((block.endPeriod.clamp(
-                                          block.startPeriod,
-                                          maxSection,
-                                        ) -
-                                        block.startPeriod +
-                                        1) *
-                                    rowHeight) -
-                                (compact ? 1.8 : 2.4),
+                            height: math.max(
+                              0.0,
+                              ((block.endPeriod.clamp(
+                                            block.startPeriod,
+                                            maxSection,
+                                          ) -
+                                          block.startPeriod +
+                                          1) *
+                                      rowHeight) -
+                                  (compact ? 1.8 : 2.4),
+                            ),
                             child: _WeekPreviewBlockTile(
                               block: block,
                               style: style,
@@ -1541,6 +1545,9 @@ class _WeekPreviewBlockTile extends StatelessWidget {
   }
 }
 
+final _previewPlanCache =
+    <Object, ({int titleLines, int teacherLines, int locationLines})>{};
+
 ({int titleLines, int teacherLines, int locationLines}) _solvePreviewBlockPlan({
   required String titleText,
   required String teacherText,
@@ -1553,6 +1560,23 @@ class _WeekPreviewBlockTile extends StatelessWidget {
   required TextDirection textDirection,
   required TextScaler scaler,
 }) {
+  final cacheKey = (
+    titleText,
+    teacherText,
+    locationText,
+    (width * 2).round(),
+    (height * 2).round(),
+    (fieldGap * 10).round(),
+    ((titleStyle.fontSize ?? 0) * 10).round(),
+    ((detailStyle.fontSize ?? 0) * 10).round(),
+    textDirection,
+    scaler,
+  );
+  final cached = _previewPlanCache.remove(cacheKey);
+  if (cached != null) {
+    _previewPlanCache[cacheKey] = cached;
+    return cached;
+  }
   if (width <= 0 || height <= 0) {
     return (titleLines: 0, teacherLines: 0, locationLines: 0);
   }
@@ -1665,11 +1689,16 @@ class _WeekPreviewBlockTile extends StatelessWidget {
     }
   }
 
-  return (
+  final result = (
     titleLines: titleLines,
     teacherLines: teacherLines,
     locationLines: locationLines,
   );
+  _previewPlanCache[cacheKey] = result;
+  if (_previewPlanCache.length > 256) {
+    _previewPlanCache.remove(_previewPlanCache.keys.first);
+  }
+  return result;
 }
 
 class _NextPreviewCard extends StatelessWidget {

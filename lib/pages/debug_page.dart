@@ -19,10 +19,8 @@ import '../src/diagnostics/diagnostic_models.dart';
 import '../src/reminder_gateway.dart';
 import '../src/reminder_planner.dart';
 import '../src/reminder_service.dart';
-import '../src/reschedule.dart';
 import '../src/route_settled.dart';
-import '../src/term_calendar.dart'
-    show conflictLayout, entriesOfWeek, formatIsoDate;
+import '../src/term_calendar.dart' show entriesOfWeek, formatIsoDate;
 import '../src/term_selector_helper.dart';
 import '../src/widget_planner.dart';
 import '../src/widget_service.dart';
