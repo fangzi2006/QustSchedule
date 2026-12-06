@@ -90,10 +90,6 @@ object ReminderPermissions {
         startSafely(context, appDetailsIntent(context))
     }
 
-    fun openAppDetails(context: Context) {
-        startSafely(context, appDetailsIntent(context))
-    }
-
     // -------------------------------------------------------------------------
     // 自启动（厂商私有权限）
     // -------------------------------------------------------------------------
@@ -190,9 +186,11 @@ object ReminderPermissions {
     fun hasAutostartSettings(context: Context): Boolean {
         val cached = autostartPageFound
         if (cached != null) return cached
-        val found = autostartCandidates(context).any { candidate ->
+        val matched = autostartCandidates(context).firstOrNull { candidate ->
             isCandidateLaunchable(context, candidate)
         }
+        cachedAutostartIntent = matched
+        val found = matched != null
         autostartPageFound = found
         return found
     }
@@ -203,9 +201,26 @@ object ReminderPermissions {
      * @return true = 真的跳到了厂商自启动页；false = 无法直达，已退回系统设置主页。
      */
     fun openAutostartSettings(context: Context): Boolean {
+        if (autostartPageFound == false) {
+            Log.i(TAG, "no usable autostart page (cached), fall back to system settings")
+            if (!tryStart(context, Intent(Settings.ACTION_SETTINGS))) {
+                openAppDetailsFallback(context)
+            }
+            return false
+        }
+        val cachedIntent = cachedAutostartIntent
+        if (cachedIntent != null && tryStart(context, Intent(cachedIntent))) {
+            Log.i(
+                TAG,
+                "autostart page opened (cached): ${cachedIntent.component?.flattenToShortString() ?: cachedIntent.action}",
+            )
+            return true
+        }
         for (candidate in autostartCandidates(context)) {
             if (!isCandidateLaunchable(context, candidate)) continue
             if (tryStart(context, Intent(candidate))) {
+                cachedAutostartIntent = candidate
+                autostartPageFound = true
                 Log.i(
                     TAG,
                     "autostart page opened: ${candidate.component?.flattenToShortString() ?: candidate.action}",
@@ -213,6 +228,8 @@ object ReminderPermissions {
                 return true
             }
         }
+        autostartPageFound = false
+        cachedAutostartIntent = null
         Log.i(TAG, "no usable autostart page, fall back to system settings")
         if (!tryStart(context, Intent(Settings.ACTION_SETTINGS))) {
             openAppDetailsFallback(context)
@@ -220,9 +237,12 @@ object ReminderPermissions {
         return false
     }
 
-    /** 设备能力不会变，查一次就够；避免每次 status() 都做 6 次 resolve。 */
+    /** 设备能力不会变，查一次就够；避免每次 status()/open() 都做十余次 Binder resolve。 */
     @Volatile
     private var autostartPageFound: Boolean? = null
+
+    @Volatile
+    private var cachedAutostartIntent: Intent? = null
 
     private fun appDetailsIntent(context: Context) = Intent(
         Settings.ACTION_APPLICATION_DETAILS_SETTINGS,

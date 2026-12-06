@@ -338,25 +338,27 @@ internal object WidgetStore {
     private const val KEY_TODAY_REV = "today_list_rev"
     private const val KEY_LAST_WEEK_RENDER_DATE = "last_week_render_date_iso"
 
-    @Volatile
-    private var cachedRawJson: String? = null
+    private data class SnapshotCache(
+        val rawJson: String,
+        val model: WidgetSnapshotModel,
+    )
 
     @Volatile
-    private var cachedModel: WidgetSnapshotModel? = null
+    private var snapshotCache: SnapshotCache? = null
 
     fun saveSnapshot(context: Context, payloadJson: String): WidgetSnapshotModel? {
-        if (payloadJson == cachedRawJson && cachedModel != null) {
-            return cachedModel
+        val current = snapshotCache
+        if (current != null && payloadJson == current.rawJson) {
+            return current.model
         }
         val parsed = WidgetSnapshotModel.parse(payloadJson) ?: return null
-        val existing = cachedModel ?: loadSnapshot(context)
+        val existing = current?.model ?: loadSnapshot(context)
         if (existing != null &&
             parsed.fingerprint.isNotEmpty() &&
             existing.fingerprint == parsed.fingerprint &&
             existing == parsed
         ) {
-            cachedRawJson = payloadJson
-            cachedModel = existing
+            snapshotCache = SnapshotCache(payloadJson, existing)
             return existing
         }
         val prefs = context.applicationContext
@@ -366,8 +368,7 @@ internal object WidgetStore {
                 .putString(KEY_SNAPSHOT, payloadJson)
                 .commit()
         }
-        cachedRawJson = payloadJson
-        cachedModel = parsed
+        snapshotCache = SnapshotCache(payloadJson, parsed)
         return parsed
     }
 
@@ -375,21 +376,21 @@ internal object WidgetStore {
         val raw = context.applicationContext
             .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .getString(KEY_SNAPSHOT, null) ?: return null
-        if (raw == cachedRawJson && cachedModel != null) {
-            return cachedModel
+        val current = snapshotCache
+        if (current != null && raw == current.rawJson) {
+            return current.model
         }
         val parsed = WidgetSnapshotModel.parse(raw) ?: return null
-        cachedRawJson = raw
-        cachedModel = parsed
+        snapshotCache = SnapshotCache(raw, parsed)
         return parsed
     }
 
     fun saveTodayHeaderSig(context: Context, appWidgetId: Int, sig: String) {
-        context.applicationContext
+        val prefs = context.applicationContext
             .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString("$KEY_TODAY_SIG_PREFIX$appWidgetId", sig)
-            .commit()
+        val key = "$KEY_TODAY_SIG_PREFIX$appWidgetId"
+        if (prefs.getString(key, null) == sig) return
+        prefs.edit().putString(key, sig).commit()
     }
 
     fun loadTodayHeaderSig(context: Context, appWidgetId: Int): String? =
@@ -398,11 +399,11 @@ internal object WidgetStore {
             .getString("$KEY_TODAY_SIG_PREFIX$appWidgetId", null)
 
     fun saveTodayWidthDp(context: Context, appWidgetId: Int, widthDp: Int) {
-        context.applicationContext
+        val prefs = context.applicationContext
             .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putInt("$KEY_TODAY_WIDTH_PREFIX$appWidgetId", widthDp)
-            .commit()
+        val key = "$KEY_TODAY_WIDTH_PREFIX$appWidgetId"
+        if (prefs.contains(key) && prefs.getInt(key, -1) == widthDp) return
+        prefs.edit().putInt(key, widthDp).commit()
     }
 
     fun loadTodayWidthDp(context: Context, appWidgetId: Int, fallback: Int = 260): Int =
@@ -447,8 +448,7 @@ internal object WidgetStore {
             .getString(KEY_LAST_WEEK_RENDER_DATE, null)
 
     fun clear(context: Context) {
-        cachedRawJson = null
-        cachedModel = null
+        snapshotCache = null
         WeekGridWidgetProvider.clearRenderCache()
         context.applicationContext
             .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)

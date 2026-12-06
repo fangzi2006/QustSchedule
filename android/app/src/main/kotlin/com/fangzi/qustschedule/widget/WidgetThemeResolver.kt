@@ -47,7 +47,6 @@ internal data class ResolvedWidgetTheme(
     val neutralFgColor: Int,
     val neutralBgColor: Int,
     val neutralBarColor: Int,
-    val gridLineColor: Int,
     val todayColumnHighlightColor: Int,
 ) {
     fun courseColor(index: Int): CourseChipColor {
@@ -204,11 +203,6 @@ internal object WidgetThemeResolver {
         val neutralFgColor = if (isDark) 0xFFB8C0CC.toInt() else 0xFF5A6270.toInt()
         val neutralBgColor = if (isDark) 0xFF2C313C.toInt() else 0xFFECEFF4.toInt()
         val neutralBarColor = if (isDark) 0xFF64748B.toInt() else 0xFF94A3B8.toInt()
-
-        val gridLineColor = withAlpha(
-            secondaryTextColor,
-            lerpInt(if (isDark) 0x24 else 0x20, if (isDark) 0x36 else 0x2C, lowOpacityFactor),
-        )
         val todayColumnHighlightColor = withAlpha(accent, if (isDark) 0x10 else 0x0D)
 
         return ResolvedWidgetTheme(
@@ -235,7 +229,6 @@ internal object WidgetThemeResolver {
             neutralFgColor = neutralFgColor,
             neutralBgColor = neutralBgColor,
             neutralBarColor = neutralBarColor,
-            gridLineColor = gridLineColor,
             todayColumnHighlightColor = todayColumnHighlightColor,
         )
     }

@@ -1,11 +1,9 @@
 package com.fangzi.qustschedule.widget
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.graphics.text.LineBreaker
 import android.text.Layout
 import android.text.SpannableString
 import android.text.Spanned
@@ -800,7 +798,6 @@ internal object WeekGridRemoteViewsBuilder {
         )
     }
 
-    @SuppressLint("InlinedApi")
     private fun buildBlockLayout(
         text: String,
         paint: TextPaint,
@@ -813,7 +810,7 @@ internal object WeekGridRemoteViewsBuilder {
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             .setLineSpacing(0f, lineMult)
             .setIncludePad(false)
-            .setBreakStrategy(LineBreaker.BREAK_STRATEGY_SIMPLE)
+            .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
             .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
         if (maxLines != null) {
             builder.setMaxLines(maxLines)

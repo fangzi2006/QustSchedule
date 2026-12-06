@@ -98,6 +98,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // compiles this file as the system ANSI code page (936 here) and treats
   // C4819 as an error, so raw non-ASCII bytes in this file break the build.
   if (!window.Create(kAppWindowTitle, origin, size)) {
+    ::CoUninitialize();
     if (single_instance_mutex != nullptr) {
       ::ReleaseMutex(single_instance_mutex);
       ::CloseHandle(single_instance_mutex);

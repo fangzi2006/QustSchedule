@@ -10,6 +10,8 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 
 /**
@@ -31,19 +33,35 @@ class ReminderFluidService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun abortForegroundGracefully() {
+        runCatching {
+            ReminderFluidRenderer.ensureChannel(this)
+            val placeholder = NotificationCompat.Builder(this, ReminderFluidRenderer.CHANNEL_FLUID)
+                .setSmallIcon(com.fangzi.qustschedule.R.drawable.ic_stat_lesson)
+                .setContentTitle("课程提醒")
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .build()
+            startForeground(ReminderNotifier.FLUID_NOTIFY_ID, placeholder)
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
+        casting = false
+        stopSelf()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
                 val state = parse(intent)
                 if (state == null) {
                     Log.w(TAG, "start without valid extras")
-                    stopSelf()
+                    abortForegroundGracefully()
                     return START_NOT_STICKY
                 }
                 val now = System.currentTimeMillis()
                 if (now >= state.stopAtMs) {
                     Log.i(TAG, "already reached class start time, skipping fluid card")
-                    stopSelf()
+                    abortForegroundGracefully()
                     return START_NOT_STICKY
                 }
                 card = state
@@ -92,7 +110,7 @@ class ReminderFluidService : Service() {
         val name = intent.getStringExtra(EXTRA_NAME) ?: return null
         val startMs = intent.getLongExtra(EXTRA_START_MS, 0L)
         val endMs = intent.getLongExtra(EXTRA_END_MS, 0L)
-        if (startMs <= 0L || endMs <= startMs) return null
+        if (startMs <= 0L || endMs < startMs) return null
         return FluidCardState(
             name = name,
             room = intent.getStringExtra(EXTRA_ROOM).orEmpty(),
@@ -134,6 +152,11 @@ class ReminderFluidService : Service() {
             context: Context,
             event: ReminderEvent,
         ): Boolean {
+            val now = System.currentTimeMillis()
+            if (event.startMs <= now || event.endMs < event.startMs) {
+                Log.i(TAG, "skip startForegroundService: event already started or invalid")
+                return false
+            }
             val intent = Intent(context, ReminderFluidService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_NAME, event.name)

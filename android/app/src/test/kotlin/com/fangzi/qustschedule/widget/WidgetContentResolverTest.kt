@@ -81,7 +81,6 @@ class WidgetContentResolverTest {
         neutralFgColor = 0,
         neutralBgColor = 0,
         neutralBarColor = 0,
-        gridLineColor = 0,
         todayColumnHighlightColor = 0,
     )
 

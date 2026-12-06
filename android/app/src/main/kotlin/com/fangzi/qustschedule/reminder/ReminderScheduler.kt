@@ -126,13 +126,13 @@ class ReminderScheduler(context: Context) {
     }
 
     /** 只用已保存的 payload 重排（开机、覆盖安装、每日 00:05 自愈）。 */
-    fun rescheduleFromStore(): ReminderSyncOutcome? {
+    fun rescheduleFromStore(): ReminderSyncOutcome? = synchronized(LOCK) {
         val json = store.loadPayloadJson()
         if (json == null) {
             Log.i(TAG, "reschedule skipped: no payload")
             return null
         }
-        val payload = store.loadPayload()
+        val payload = runCatching { ReminderPayload.parse(json) }.getOrNull()
         if (payload == null) {
             Log.w(TAG, "reschedule skipped: payload invalid")
             return null

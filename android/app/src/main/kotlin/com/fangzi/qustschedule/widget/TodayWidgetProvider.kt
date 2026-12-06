@@ -69,7 +69,9 @@ class TodayWidgetProvider : AppWidgetProvider() {
         fun updateAll(context: Context, manager: AppWidgetManager): IntArray {
             val ids = manager.getAppWidgetIds(ComponentName(context, TodayWidgetProvider::class.java))
             if (ids.isNotEmpty()) {
-                WidgetStore.bumpTodayRevision(context)
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                    WidgetStore.bumpTodayRevision(context)
+                }
                 updateWidgets(context, manager, ids)
             }
             return ids
@@ -118,10 +120,11 @@ class TodayWidgetProvider : AppWidgetProvider() {
             val theme = WidgetThemeResolver.resolve(context, style)
             val nowMs = System.currentTimeMillis()
             val vm = WidgetContentResolver.resolveToday(snapshot, style, nowMs)
-            WidgetStore.saveTodayHeaderSig(context, appWidgetId, headerSignature(vm, style))
-
             val (wDp, hDp) = WidgetBackgroundRenderer.resolveSizeDp(context, options, 260, 140)
-            WidgetStore.saveTodayWidthDp(context, appWidgetId, wDp)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                WidgetStore.saveTodayHeaderSig(context, appWidgetId, headerSignature(vm, style))
+                WidgetStore.saveTodayWidthDp(context, appWidgetId, wDp)
+            }
             val isNarrow = TodayItemViewBinder.isNarrowWidth(wDp)
 
             val views = RemoteViews(context.packageName, R.layout.widget_today)
