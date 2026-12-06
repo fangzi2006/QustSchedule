@@ -8,7 +8,8 @@
 | :--- | :--- | :--- | :--- |
 | 状态协调器 | `lib/src/app_model.dart` | `AppModel`, `AppStatus` | 串联 5 大控制器；管 `routeNotifier`/`_authEpoch`/`_idleAcademicRestoreTimer`/`boot()`/`onAppShown()` |
 | 认证会话 | `lib/src/state/auth_session_controller.dart` | `AuthSessionController` | `ScheduleService`/`schoolBaseUrl`/`username`/`studentId`/`studentName`/验证码 `Completer`/请求日志 |
-| 课表周历 | `lib/src/state/schedule_controller.dart` | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`weekNotifier`/`refreshingNotifier`/校历/调课与冲突缓存 (`_dataRevision`) |
+| 课表周历 | `lib/src/state/schedule_controller.dart` | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`weekNotifier`/`refreshingNotifier`/校历/统一投影缓存 (`resolvedWeekFor` & `_dataRevision`) |
+| 课表变更层 | `lib/src/state/schedule_overlay_controller.dart`, `lib/src/schedule_engine/*.dart` | `ScheduleOverlayController`, `ScheduleOverlay`, `evaluateDirtySync()`, `reconcileScheduleSync()`, `projectScheduleWeek()` | 按 `(accountKey, termId)` 分桶持久化放假/整天调课/单课与整课补丁/自建课/置顶记忆；脏同步熔断；原子展开三方合并；统一叠卡投影 |
 | 学业数据 | `lib/src/state/academic_controller.dart` | `AcademicController` | `exams`/`grades`/`gradeStats`（引用记忆化）/`isNotEvaluated`/`_academicLoadSeq`/静默同步与变更比对 |
 | 偏好防抖 | `lib/src/state/preferences_controller.dart` | `PreferencesController` | `Preferences` 读写、滑块 300ms 草稿防抖（`dispose()` 清理不落盘）、启动自动检查新版本 |
 | 提示气泡 | `lib/src/state/hint_notice_controller.dart` | `HintNoticeController`, `HintScope` | 四槽隔离（`systemGlobalHint`/`academicUpdateHint`/`scheduleHint`/`academicHint`）、喜报遮挡延后计时、`storageNoticeEvent`、`humanizeError` |

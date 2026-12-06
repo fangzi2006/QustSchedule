@@ -17,6 +17,7 @@
 | [`lib/src/app_model.dart`](../../lib/src/app_model.dart) | `AppModel`, `AppStatus` | 门面协调器；`_authEpoch`、`boot()`、登录/切校/登出、`onAppShown()`、改密账号解析、`updateFlow` 转发 |
 | [`lib/src/state/auth_session_controller.dart`](../../lib/src/state/auth_session_controller.dart) | `AuthSessionController` | `ScheduleService`、`schoolBaseUrl`、`buildAccountKey`、身份快照、验证码 `Completer`、脱敏日志 |
 | [`lib/src/state/schedule_controller.dart`](../../lib/src/state/schedule_controller.dart) | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`maxWeek`/`termStart`、调课与冲突缓存；`weekNotifier`、`refreshingNotifier` |
+| [`lib/src/state/schedule_overlay_controller.dart`](../../lib/src/state/schedule_overlay_controller.dart) | `ScheduleOverlayController` | 按 `(accountKey, termId)` 分桶的用户变更层控制器（放假/整天调课/单课与整课补丁/自建课/置顶/同步冲突决策/撤销） |
 | [`lib/src/state/academic_controller.dart`](../../lib/src/state/academic_controller.dart) | `AcademicController` | `academicNotifier`：考试/成绩/记忆化 `gradeStats`/未评教/`_academicLoadSeq`/静默差量 |
 | [`lib/src/state/preferences_controller.dart`](../../lib/src/state/preferences_controller.dart) | `PreferencesController` | `prefsNotifier`：`Preferences`、外观 300ms 草稿（`dispose()` 清理不落盘）、`preferencesLoaded` 门控、更新延时检测 |
 | [`lib/src/state/hint_notice_controller.dart`](../../lib/src/state/hint_notice_controller.dart) | `HintNoticeController`, `HintScope` | `hints`：三通道气泡 (`global`/`schedule`/`academic`)、存储告警与 `humanizeError` |
@@ -71,6 +72,15 @@
 | [`lib/src/diagnostics/diagnostic_collector.dart`](../../lib/src/diagnostics/diagnostic_collector.dart) | `DiagnosticSnapshot`, `collectDiagnosticSnapshot()`, `evaluateHealthChecks()`, `encodePrettyJson()` | 单一真源快照采集器，同时驱动调试页 UI、自动健康体检与脱敏 JSON 诊断包导出 |
 | [`lib/src/diagnostics/file_export_gateway.dart`](../../lib/src/diagnostics/file_export_gateway.dart) | `FileExportResult`, `FileExportGateway`, `MethodChannelFileExportGateway` | `qustschedule/file_export` 通道网关（Android SAF 自选保存） |
 
+### 1.4.2 统一课表变更与投影引擎 (`lib/src/schedule_engine/`，5 文件)
+| 文件 | 核心导出 | 职责 |
+|---|---|---|
+| [`lib/src/schedule_engine/schedule_overlay.dart`](../../lib/src/schedule_engine/schedule_overlay.dart) | `ScheduleOverlay`, `CustomCourse`, `DayOverrideRule`, `DayOverrideMode`, `CoursePatch`, `LessonPatch`, `OriginAnchor`, `LessonSnapshot`, `SyncConflictRecord`, `SyncConflictKind`, `courseUidOf()` | 纯 Dart 用户变更层模型、稳定课程身份与三方合并基准快照 |
+| [`lib/src/schedule_engine/dirty_sync_guard.dart`](../../lib/src/schedule_engine/dirty_sync_guard.dart) | `DirtySyncVerdict`, `DirtySyncDecision`, `evaluateDirtySync()` | 纯 Dart 脏同步熔断器（空表/骤降保护） |
+| [`lib/src/schedule_engine/sync_reconciler.dart`](../../lib/src/schedule_engine/sync_reconciler.dart) | `SyncReconcileResult`, `reconcileScheduleSync()`, `resolveConflictKeepUser()`, `resolveConflictAcceptRemote()`, `resolveConflictConvertToCustom()`, `resolveShadowDuplicate()` | 纯 Dart 原子展开三方合并与冲突决策引擎 |
+| [`lib/src/schedule_engine/projection_engine.dart`](../../lib/src/schedule_engine/projection_engine.dart) | `ResolvedWeekView`, `ResolvedCourseItem`, `OverlapCluster`, `DayBannerInfo`, `DayPreviewSummary`, `projectScheduleWeek()`, `projectDayPreview()`, `migrateLegacyReschedules()` | 纯 Dart 5 阶段统一课表投影与统一叠卡聚类引擎 |
+| [`lib/src/schedule_engine/schedule_overlay_store.dart`](../../lib/src/schedule_engine/schedule_overlay_store.dart) | `ScheduleOverlayStore`, `FileScheduleOverlayStore`, `InMemoryScheduleOverlayStore`, `LateScheduleOverlayStore` | 按 `(accountKey, termId)` 分桶的 `SafeJsonFile` 变更层仓库 |
+
 ### 1.5 页面层 (`lib/pages/`，18 页)
 | 文件 | 核心组件 / 导出 | 职责 |
 |---|---|---|
@@ -93,7 +103,7 @@
 | [`lib/pages/update_dialog.dart`](../../lib/pages/update_dialog.dart) | `UpdateDialog`, `showUpdateDialog()`, `showDownloadProgressDialog()` | 单弹窗更新全流程 |
 | [`lib/pages/update_proxy_page.dart`](../../lib/pages/update_proxy_page.dart) | `UpdateProxyPage` | 加速代理选择、自定义与并发测速 |
 
-### 1.6 通用组件 (`lib/widgets/`，17 个)
+### 1.6 通用组件 (`lib/widgets/`，20 个)
 | 文件 | 核心导出 | 职责 |
 |---|---|---|
 | [`lib/widgets/floating_dock.dart`](../../lib/widgets/floating_dock.dart) | `FloatingDock`, `FloatingDockState`, `FloatingDockItem` | 底部悬浮导航栏（唯一运动源、可打断拖拽、按下懒建） |
@@ -102,8 +112,11 @@
 | [`lib/widgets/app_bottom_sheet.dart`](../../lib/widgets/app_bottom_sheet.dart) | `showAppModalBottomSheet()`, `ScrollableBottomSheetFrame` | 统一圆角底部弹窗容器 |
 | [`lib/widgets/app_snack_bar.dart`](../../lib/widgets/app_snack_bar.dart) | `AppSnackBarType`, `buildAppSnackBar()`, `showAppSnackBar()` | 浅色悬浮胶囊提示条 |
 | [`lib/widgets/calibrate_sheet.dart`](../../lib/widgets/calibrate_sheet.dart) | `showCalibrateSheet()` | 学期周次校准底部抽屉（供课表页与设置页共享） |
-| [`lib/widgets/course_tile.dart`](../../lib/widgets/course_tile.dart) | `CourseBlock`, `CourseBlockLayoutSnapshot` | 课表卡片（`TextPainter` 求解器 + 512 LRU + 空闲预热） |
-| [`lib/widgets/course_detail_sheet.dart`](../../lib/widgets/course_detail_sheet.dart) | `showEntryDetails()`, `compressWeeks()` | 课程详情底部抽屉 |
+| [`lib/widgets/course_tile.dart`](../../lib/widgets/course_tile.dart) | `CourseBlock`, `CourseBlockLayoutSnapshot` | 课表卡片（`TextPainter` 求解器 + 512 LRU + 空闲预热 + 叠卡与同步冲突徽标） |
+| [`lib/widgets/course_detail_sheet.dart`](../../lib/widgets/course_detail_sheet.dart) | `showEntryDetails()`, `showResolvedCourseDetails()`, `compressWeeks()` | 课程详情与原地编辑/隐藏/还原底部抽屉 |
+| [`lib/widgets/course_editor_sheet.dart`](../../lib/widgets/course_editor_sheet.dart) | `showOfficialCourseEditorSheet()`, `showCustomCourseEditorSheet()` | 统一课程编辑抽屉（单次/整门课切换、节次快捷胶囊、实时冲突反馈、自建课/日程） |
+| [`lib/widgets/overlap_and_conflict_sheets.dart`](../../lib/widgets/overlap_and_conflict_sheets.dart) | `showOverlapClusterSheet()`, `showDayOverrideEditorSheet()`, `showSyncConflictCenterSheet()` | 重叠叠卡选择器（支持置顶）、放假/整天调课编辑抽屉、数据同步冲突三方对照决策抽屉 |
+| [`lib/widgets/semester_calendar_picker.dart`](../../lib/widgets/semester_calendar_picker.dart) | `showSemesterDatePicker()` | 带学期周次与有课圆点的月历选择抽屉 |
 | [`lib/widgets/week_pager.dart`](../../lib/widgets/week_pager.dart) | `WeekPager`, `WeekPagerController` | 周视图翻页器（跨 4+ 周 180ms 跳页 + 邻周预热） |
 | [`lib/widgets/desktop_widget_preview.dart`](../../lib/widgets/desktop_widget_preview.dart) | `DesktopWidgetPreview`, `PreviewWallpaper`, `buildSampleWidgetSnapshot()` | 与原生同构的纯 Flutter 小组件预览 |
 | [`lib/widgets/formatted_text_span.dart`](../../lib/widgets/formatted_text_span.dart) | `buildTextSpanFromSegments()`, `buildFormattedTextSpan()` | 更新日志行内富文本 `TextSpan` 拼装（消费 `formatted_text.dart`） |
@@ -164,7 +177,7 @@
 ## 五、测试与工程校验 (`test/`, `packages/zf_academic/test/`, `android/app/src/test/`, `tool/`)
 | 目录 | 文件清单 | 详情 |
 |---|---|---|
-| 主工程 `test/` (30 + 6 替身/辅助) | `test/academic_cache_test.dart`, `test/academic_page_test.dart`, `test/academic_service_test.dart`, `test/app_model_test.dart`, `test/app_version_test.dart`, `test/architecture_guard_test.dart`, `test/auth_and_shell_widget_test.dart`, `test/credentials_repository_test.dart`, `test/diagnostics_test.dart`, `test/dock_transition_test.dart`, `test/formatted_text_span_test.dart`, `test/page_transition_test.dart`, `test/rebuild_scope_test.dart`, `test/reminder_planner_test.dart`, `test/reminder_service_test.dart`, `test/safe_json_file_test.dart`, `test/schedule_grid_widget_test.dart`, `test/schedule_menu_and_appearance_widget_test.dart`, `test/schedule_service_test.dart`, `test/settings_and_features_widget_test.dart`, `test/stable_hash_test.dart`, `test/term_calendar_test.dart`, `test/term_selector_helper_test.dart`, `test/timetable_test.dart`, `test/ui_components_widget_test.dart`, `test/updater_test.dart`, `test/widget_planner_test.dart`, `test/widget_service_test.dart`, `test/widget_settings_page_test.dart`, `test/widget_style_test.dart`, `test/support/fake_backend.dart`, `test/support/fake_file_export_gateway.dart`, `test/support/fake_reminder_gateway.dart`, `test/support/fake_updater_gateway.dart`, `test/support/fake_widget_gateway.dart`, `test/support/widget_test_helpers.dart` | [`UI_AND_TESTING.md`](UI_AND_TESTING.md) §6 |
+| 主工程 `test/` (31 + 6 替身/辅助) | `test/academic_cache_test.dart`, `test/academic_page_test.dart`, `test/academic_service_test.dart`, `test/app_model_test.dart`, `test/app_version_test.dart`, `test/architecture_guard_test.dart`, `test/auth_and_shell_widget_test.dart`, `test/credentials_repository_test.dart`, `test/diagnostics_test.dart`, `test/dock_transition_test.dart`, `test/formatted_text_span_test.dart`, `test/page_transition_test.dart`, `test/rebuild_scope_test.dart`, `test/reminder_planner_test.dart`, `test/reminder_service_test.dart`, `test/safe_json_file_test.dart`, `test/schedule_engine_test.dart`, `test/schedule_grid_widget_test.dart`, `test/schedule_menu_and_appearance_widget_test.dart`, `test/schedule_service_test.dart`, `test/settings_and_features_widget_test.dart`, `test/stable_hash_test.dart`, `test/term_calendar_test.dart`, `test/term_selector_helper_test.dart`, `test/timetable_test.dart`, `test/ui_components_widget_test.dart`, `test/updater_test.dart`, `test/widget_planner_test.dart`, `test/widget_service_test.dart`, `test/widget_settings_page_test.dart`, `test/widget_style_test.dart`, `test/support/fake_backend.dart`, `test/support/fake_file_export_gateway.dart`, `test/support/fake_reminder_gateway.dart`, `test/support/fake_updater_gateway.dart`, `test/support/fake_widget_gateway.dart`, `test/support/widget_test_helpers.dart` | [`UI_AND_TESTING.md`](UI_AND_TESTING.md) §6 |
 | 协议包 `packages/zf_academic/test/` (9 + 1 替身) | `packages/zf_academic/test/cookie_isolate_test.dart`, `packages/zf_academic/test/cookies_test.dart`, `packages/zf_academic/test/credential_store_test.dart`, `packages/zf_academic/test/crypto_test.dart`, `packages/zf_academic/test/exams_test.dart`, `packages/zf_academic/test/grades_test.dart`, `packages/zf_academic/test/html_test.dart`, `packages/zf_academic/test/http_client_test.dart`, `packages/zf_academic/test/login_test.dart`, `packages/zf_academic/test/support/synthetic_zf.dart` | [`CORE_AND_STATE.md`](CORE_AND_STATE.md) §8 |
 | Android JVM 单测 (2) | `android/app/src/test/kotlin/com/fangzi/qustschedule/reminder/ReminderLogicTest.kt`, `android/app/src/test/kotlin/com/fangzi/qustschedule/widget/WidgetContentResolverTest.kt` | [`UI_AND_TESTING.md`](UI_AND_TESTING.md) §6.5 |
 | 工程脚本与配置 | [`tool/verify.dart`](../../tool/verify.dart), [`.gitattributes`](../../.gitattributes), [`.github/workflows/build-release.yml`](../../.github/workflows/build-release.yml) | 本地与 CI 共用统一验证入口、跨平台换行策略与发布流水线 |
