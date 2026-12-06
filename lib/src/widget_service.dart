@@ -33,7 +33,8 @@ class WidgetSnapshotInput {
       sectionCounts = const <PeriodGroup, int>{},
       maxWeek = 0,
       overlay = null,
-      exams = const <ExamItem>[];
+      exams = const <ExamItem>[],
+      showExamsInWeekGrid = true;
 
   const WidgetSnapshotInput.signedIn({
     required this.termId,
@@ -46,6 +47,7 @@ class WidgetSnapshotInput {
     required this.styles,
     required this.now,
     required this.exams,
+    this.showExamsInWeekGrid = true,
     this.overlay,
   }) : signedIn = true;
 
@@ -60,6 +62,7 @@ class WidgetSnapshotInput {
   final DesktopWidgetConfigSet styles;
   final DateTime now;
   final List<ExamItem> exams;
+  final bool showExamsInWeekGrid;
   final ScheduleOverlay? overlay;
 
   /// 纯函数执行快照计算（无 UI/I/O 依赖，可直接在后台 Isolate 调用）。
@@ -79,6 +82,7 @@ class WidgetSnapshotInput {
       now: now,
       overlay: overlay,
       exams: exams,
+      showExamsInWeekGrid: showExamsInWeekGrid,
     );
   }
 }
@@ -97,6 +101,7 @@ class DesktopWidgetService {
     model.scheduleState.addListener(_onChanged);
     model.routeNotifier.addListener(_onChanged);
     model.academicNotifier.addListener(_onChanged);
+    model.academic.currentTermExamsNotifier.addListener(_onChanged);
     model.prefsNotifier.addListener(_onChanged);
     model.scheduleOverlay.addListener(_onChanged);
   }
@@ -241,10 +246,10 @@ class DesktopWidgetService {
       );
     }
 
-    // 严格遵守跨学期隔离契约：仅当内存考试实际归属当前课表学期时纳入小组件。
-    final exams = model.loadedAcademicTerm == schedule.termId
-        ? List<ExamItem>.unmodifiable(model.exams)
-        : const <ExamItem>[];
+    // 严格遵守跨学期隔离契约：仅当考试实际归属当前课表学期时纳入小组件。
+    final exams = List<ExamItem>.unmodifiable(
+      model.academic.currentTermExamsFor(schedule.termId),
+    );
 
     return WidgetSnapshotInput.signedIn(
       termId: schedule.termId,
@@ -258,6 +263,7 @@ class DesktopWidgetService {
       now: now,
       overlay: model.scheduleOverlay.overlay,
       exams: exams,
+      showExamsInWeekGrid: model.prefs.showExamsInSchedule,
     );
   }
 
@@ -306,6 +312,7 @@ class DesktopWidgetService {
     model.scheduleState.removeListener(_onChanged);
     model.routeNotifier.removeListener(_onChanged);
     model.academicNotifier.removeListener(_onChanged);
+    model.academic.currentTermExamsNotifier.removeListener(_onChanged);
     model.prefsNotifier.removeListener(_onChanged);
     model.scheduleOverlay.removeListener(_onChanged);
     if (_ownsGateway) {

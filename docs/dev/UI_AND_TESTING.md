@@ -223,10 +223,10 @@
 | :--- | :--- | :--- | :--- |
 | `_AppShell` (`main.dart`) | `routeNotifier` | `AppStatus`/错误码/课表有无/验证码切换 | 提示气泡、刷新转圈、切周、学业、偏好 |
 | `HomeShell` | State 听 `updateFlow`；顶层气泡 `hints + routeNotifier` | 下载完成/失败（弹 SnackBar）；全局提示（仅气泡） | 切周、局部提示、偏好（`HomeShell` 自身 0 重建） |
-| `SchedulePage` `_WeekBar` | `scheduleState + routeNotifier` + `_shownWeek` | 手势跨页、切周、课表加载完成 | 气泡、刷新转圈、学业、设置 |
+| `SchedulePage` `_WeekBar` | `scheduleState + routeNotifier + currentTermExamsNotifier` + `_shownWeek` | 手势跨页、切周、课表加载完成、考试周次边界变动 | 气泡、刷新转圈、成绩/历史学期、设置 |
 | `SchedulePage` 刷新键 | `routeNotifier + refreshingNotifier` | `status == ready`、`refreshing` 切换 | 切周、气泡、外观滑块 |
 | `SchedulePage` `_UpdateStatusButton` | `updateFlow` | 发现更新、下载进度/完成/失败 | 课表与学业一切变化 |
-| `SchedulePage` `_WeekPager` | 外：`routeNotifier + scheduleState + prefsNotifier`；内：`weekNotifier + _shownWeek` | 课表/学期/偏好变化；`weekNotifier` 仅滚 PageController 不重建网格 | 滑周中不写 `model.week`；气泡/`refreshing` 不重建网格 |
+| `SchedulePage` `_WeekPager` | 外：`routeNotifier + scheduleState + prefsNotifier + appearanceNotifier + currentTermExamsNotifier`；内：`weekNotifier + _shownWeek` | 课表/学期/偏好/本学期考试变化；`weekNotifier` 仅滚 PageController 不重建网格 | 滑周中不写 `model.week`；气泡/`refreshing`/成绩与历史学期不重建网格 |
 | `SchedulePage` `_TodayFab` | `_shownWeek + routeNotifier + scheduleState` | 显示周是否等于 `currentWeekOfToday` | 气泡、刷新转圈、学业 |
 | `SchedulePage` `StatusPopup` | `hints + routeNotifier + refreshingNotifier` | `scheduleHint` / 全局退避 | 切周、偏好 |
 | `AcademicPage` 主体 / 气泡 | 主体：`academicNotifier + scheduleState`；气泡：`hints + routeNotifier + academicNotifier` | 考试/成绩/评教/学业学期/`termStart`；`academicHint` | 课表切周、课表提示、偏好 |

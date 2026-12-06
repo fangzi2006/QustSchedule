@@ -10,6 +10,7 @@ import 'package:zf_academic/zf_academic.dart';
 import '../src/app_model.dart';
 import '../src/schedule_engine/projection_engine.dart';
 import '../src/schedule_engine/schedule_overlay.dart';
+import '../src/term_calendar.dart';
 import '../theme/app_theme.dart';
 import '../theme/course_palette.dart';
 import 'app_bottom_sheet.dart';
@@ -479,6 +480,65 @@ class _CourseDetailHeader extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 打开周课表考试详情抽屉（只读展示完整时间、周次、考场与座号）。
+void showExamDetails(
+  BuildContext context, {
+  required ExamItem exam,
+  DateTime? termStart,
+}) {
+  String pad(int v) => v.toString().padLeft(2, '0');
+  String timeRow() {
+    final s = exam.startTime;
+    final e = exam.endTime;
+    if (s == null || e == null) return exam.rawTimeStr.trim();
+    final date = '${s.year}-${pad(s.month)}-${pad(s.day)}';
+    final hm =
+        '${pad(s.hour)}:${pad(s.minute)}-${pad(e.hour)}:${pad(e.minute)}';
+    final wd = '周${kDayLabels[s.weekday - 1]}';
+    if (termStart != null) {
+      final m = mondayOf(termStart);
+      final mUtc = DateTime.utc(m.year, m.month, m.day);
+      final dUtc = DateTime.utc(s.year, s.month, s.day);
+      if (!dUtc.isBefore(mUtc)) {
+        return '$date · 第${weekOf(mUtc, dUtc)}周 $wd · $hm';
+      }
+    }
+    return '$date $wd · $hm';
+  }
+
+  final seat = exam.seatNumber.trim();
+  final rows = <(String, String)>[
+    if (timeRow().isNotEmpty) ('考试时间', timeRow()),
+    if (exam.examType.trim().isNotEmpty) ('考试批次', exam.examType.trim()),
+    if (exam.examForm.trim().isNotEmpty) ('考试形式', exam.examForm.trim()),
+    if (exam.campus.trim().isNotEmpty) ('校区', exam.campus.trim()),
+    if (exam.classroom.trim().isNotEmpty) ('考场', exam.classroom.trim()),
+    if (seat.isNotEmpty) ('座位号', seat.endsWith('号') ? seat : '$seat号'),
+    if (exam.status.trim().isNotEmpty) ('备注', exam.status.trim()),
+  ];
+
+  showAppModalBottomSheet<void>(
+    context: context,
+    builder: (ctx) => SelectionArea(
+      child: ScrollableBottomSheetFrame(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(
+              '考 · ${exam.courseName}',
+              style: Theme.of(ctx).textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 16),
+            _CourseDetailRows(rows: rows, rowBottomGap: 10),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 class _CourseDetailRows extends StatelessWidget {

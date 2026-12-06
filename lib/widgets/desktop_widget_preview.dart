@@ -1388,7 +1388,12 @@ class _WeekPreviewCard extends StatelessWidget {
                             child: _WeekPreviewBlockTile(
                               block: block,
                               style: style,
-                              chip: colors.chipColor(block.colorIndex),
+                              chip: block.isExam
+                                  ? CourseColor(
+                                      colors.examCardBg,
+                                      colors.examFg,
+                                    )
+                                  : colors.chipColor(block.colorIndex),
                               compact: compact,
                               rescheduleDotColor: colors.rescheduleDot,
                             ),
@@ -1449,8 +1454,12 @@ class _WeekPreviewBlockTile extends StatelessWidget {
       ),
     );
 
-    final titleText = block.name.trim();
-    final teacherText = style.showTeacher ? block.teacher.trim() : '';
+    final titleText = block.isExam
+        ? '考·${block.name.trim()}'
+        : block.name.trim();
+    final teacherText = block.isExam
+        ? block.teacher.trim()
+        : (style.showTeacher ? block.teacher.trim() : '');
     final locationText = style.showLocation ? block.location.trim() : '';
     final pad = compact ? 1.6 : 2.2;
     final fieldGap = compact ? 0.8 : 1.2;

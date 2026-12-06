@@ -12,7 +12,7 @@
 /// 为什么不复用 Cookie 快照文件：那个是会话资产（可清可重建），
 /// 这里是用户资产（清 Cookie 不该丢），分开存。
 ///
-/// 版本迁移（当前 schema 16）：读到旧版的单个 `sectionCount` 整数时按 4/4/其余
+/// 版本迁移（当前 schema 17）：读到旧版的单个 `sectionCount` 整数时按 4/4/其余
 /// 拆成三段，避免升级后节数被重置；教务地址采用覆盖式模型（仅持久化
 /// `customSchools` / `customSchool`，空值动态跟随 `defaultSchool.baseUrl`）；
 /// 任何缺失字段一律回落到默认值。
@@ -37,7 +37,7 @@ import 'widget_style.dart';
 export 'updater/update_models.dart'
     show defaultUpdateProxyUrl, presetUpdateProxies;
 
-const int preferencesSchema = 16;
+const int preferencesSchema = 17;
 
 /// 启动时是否自动检查应用新版本（默认开启，区别于课表/学业数据静默同步）。
 const bool defaultAutoCheckUpdate = true;
@@ -47,6 +47,9 @@ const bool defaultAutoFitCellHeight = false;
 
 /// 课表页下方是否显示课表备注（默认关闭）。
 const bool defaultShowScheduleRemarks = false;
+
+/// 周课表（及本周桌面小组件）是否显示考试（默认开启）。
+const bool defaultShowExamsInSchedule = true;
 
 /// 课表格子（一节那一行）的高度，逻辑像素。
 ///
@@ -99,6 +102,7 @@ class Preferences {
     int autoRefreshIntervalMinutes = defaultAutoRefreshIntervalMinutes,
     List<RescheduleRule> reschedules = const <RescheduleRule>[],
     bool showScheduleRemarks = defaultShowScheduleRemarks,
+    bool showExamsInSchedule = defaultShowExamsInSchedule,
     bool reminderEnabled = false,
     int reminderLeadMinutes = defaultReminderLeadMinutes,
     ReminderStyle reminderStyle = defaultReminderStyle,
@@ -131,6 +135,7 @@ class Preferences {
        ),
        _reschedules = reschedules,
        _showScheduleRemarks = showScheduleRemarks,
+       _showExamsInSchedule = showExamsInSchedule,
        _reminderEnabled = reminderEnabled,
        _reminderLeadMinutes = clampReminderLead(reminderLeadMinutes),
        _reminderStyle = reminderStyle,
@@ -199,6 +204,9 @@ class Preferences {
   /// 是否在课表页下方显示"备注"（实践课程 / 其他课程）。
   bool _showScheduleRemarks;
 
+  /// 是否在周课表（及本周桌面小组件）中显示考试（schema 17，默认开启）。
+  bool _showExamsInSchedule;
+
   /// 课前提醒：总开关与提前量（分钟）。
   ///
   /// 默认关闭：通知权限、精确闹钟权限都要用户自己点，静默打开只会
@@ -237,6 +245,7 @@ class Preferences {
     int autoRefreshIntervalMinutes = defaultAutoRefreshIntervalMinutes,
     List<RescheduleRule> reschedules = const <RescheduleRule>[],
     bool showScheduleRemarks = defaultShowScheduleRemarks,
+    bool showExamsInSchedule = defaultShowExamsInSchedule,
     bool reminderEnabled = false,
     int reminderLeadMinutes = defaultReminderLeadMinutes,
     ReminderStyle reminderStyle = defaultReminderStyle,
@@ -263,6 +272,7 @@ class Preferences {
     autoRefreshIntervalMinutes: autoRefreshIntervalMinutes,
     reschedules: reschedules,
     showScheduleRemarks: showScheduleRemarks,
+    showExamsInSchedule: showExamsInSchedule,
     reminderEnabled: reminderEnabled,
     reminderLeadMinutes: reminderLeadMinutes,
     reminderStyle: reminderStyle,
@@ -375,6 +385,7 @@ class Preferences {
     var autoRefreshIntervalMinutes = defaultAutoRefreshIntervalMinutes;
     final reschedules = <RescheduleRule>[];
     var showScheduleRemarks = defaultShowScheduleRemarks;
+    var showExamsInSchedule = defaultShowExamsInSchedule;
     var reminderEnabled = false;
     var reminderLeadMinutes = defaultReminderLeadMinutes;
     var reminderStyle = defaultReminderStyle;
@@ -493,6 +504,9 @@ class Preferences {
       // schema 6：是否显示课表备注。缺字段按默认值（关闭）处理。
       final rawRemarks = decoded['showScheduleRemarks'];
       if (rawRemarks is bool) showScheduleRemarks = rawRemarks;
+      // schema 17：周课表是否显示考试。缺字段按默认值（开启）处理。
+      final rawShowExams = decoded['showExamsInSchedule'];
+      if (rawShowExams is bool) showExamsInSchedule = rawShowExams;
       // schema 9：课前提醒。缺字段 = 旧版本，按"关闭 + 默认提前量"。
       final rawReminder = decoded['reminderEnabled'];
       if (rawReminder is bool) reminderEnabled = rawReminder;
@@ -545,6 +559,7 @@ class Preferences {
       autoRefreshIntervalMinutes: autoRefreshIntervalMinutes,
       reschedules: reschedules,
       showScheduleRemarks: showScheduleRemarks,
+      showExamsInSchedule: showExamsInSchedule,
       reminderEnabled: reminderEnabled,
       reminderLeadMinutes: reminderLeadMinutes,
       reminderStyle: reminderStyle,
@@ -880,6 +895,15 @@ class Preferences {
     await _flush();
   }
 
+  /// 是否在周课表（及本周桌面小组件）中显示考试。
+  bool get showExamsInSchedule => _showExamsInSchedule;
+
+  Future<void> setShowExamsInSchedule(bool value) async {
+    if (_showExamsInSchedule == value) return;
+    _showExamsInSchedule = value;
+    await _flush();
+  }
+
   // ---------------------------------------------------------------------------
   // 课前提醒
   // ---------------------------------------------------------------------------
@@ -1095,6 +1119,7 @@ class Preferences {
     'autoRefreshIntervalMinutes': _autoRefreshIntervalMinutes,
     'reschedules': _reschedules.map((rule) => rule.toJson()).toList(),
     'showScheduleRemarks': _showScheduleRemarks,
+    'showExamsInSchedule': _showExamsInSchedule,
     'reminderEnabled': _reminderEnabled,
     'reminderLeadMinutes': _reminderLeadMinutes,
     'reminderStyle': _reminderStyle.wireName,

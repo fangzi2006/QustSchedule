@@ -508,7 +508,11 @@ internal object WeekGridRemoteViewsBuilder {
     ) {
         val clampedSpan = span.coerceIn(1, 6)
         val blockViews = RemoteViews(pkg, blockLayoutForSpan(clampedSpan))
-        val chip = theme.courseColor(block.colorIndex)
+        val chip = if (block.isExam) {
+            CourseChipColor(theme.examCardBgColor, theme.examFgColor)
+        } else {
+            theme.courseColor(block.colorIndex)
+        }
 
         blockViews.setInt(
             R.id.widget_week_block_bg,
@@ -516,8 +520,18 @@ internal object WeekGridRemoteViewsBuilder {
             chip.background or 0xFF000000.toInt(),
         )
 
-        val titleText = block.name.trim()
-        val teacherText = if (style.showTeacher) block.teacher.trim() else ""
+        val titleText = if (block.isExam) {
+            "考·${block.name.trim()}"
+        } else {
+            block.name.trim()
+        }
+        val teacherText = if (block.isExam) {
+            block.teacher.trim()
+        } else if (style.showTeacher) {
+            block.teacher.trim()
+        } else {
+            ""
+        }
         val locationText = if (style.showLocation) block.location.trim() else ""
 
         // 扣除外层 1dp 间距与内层 2dp×1.5dp 内边距，严格按真实可用像素执行三段式行数预算求解

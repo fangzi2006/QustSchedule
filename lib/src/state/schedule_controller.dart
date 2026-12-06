@@ -46,6 +46,25 @@ class ScheduleController extends ChangeNotifier {
   final ScheduleOverlayController _overlay;
   ScheduleOverlayController get overlayController => _overlay;
 
+  List<ExamItem> Function(String termId)? _currentTermExamsReader;
+
+  /// 注入当前学期考试读取器（由 AppModel 绑定，与学业页历史学期浏览隔离）。
+  void bindCurrentTermExamsReader(
+    List<ExamItem> Function(String termId) reader,
+  ) {
+    _currentTermExamsReader = reader;
+  }
+
+  /// 当前学期考试或「显示考试」开关变动时，同步调整最大周次边界。
+  void syncExamWeekBound() {
+    if (_disposed || _schedule == null) return;
+    final nextMax = _computeEffectiveMaxWeek(_schedule);
+    if (nextMax == _maxWeek) return;
+    _maxWeek = nextMax;
+    if (_week > _maxWeek) _setWeek(_maxWeek);
+    notifyListeners();
+  }
+
   DirtySyncDecision? _blockedSyncDecision;
   Schedule? _blockedSyncSchedule;
   DirtySyncDecision? get blockedSyncDecision => _blockedSyncDecision;
@@ -93,6 +112,10 @@ class ScheduleController extends ChangeNotifier {
   DateTime? _cachedViewTermStart;
   int _cachedViewMaxWeek = -1;
   int _cachedOverlayRevision = -1;
+  bool _cachedShowExams = false;
+  List<ExamItem> _cachedViewExams = const <ExamItem>[];
+  int _cachedGridSectionCount = -1;
+  int _cachedPrefsVersion = -1;
   List<RescheduleRule> _cachedViewRules = const <RescheduleRule>[];
   final Map<int, RescheduleWeekView> _rescheduleCache =
       <int, RescheduleWeekView>{};
@@ -128,6 +151,13 @@ class ScheduleController extends ChangeNotifier {
       final tw = lp.targetWeek;
       if (tw != null && tw > maxW) maxW = tw;
     }
+    final termStart = _termStart;
+    if (_prefs.showExamsInSchedule && termStart != null && _termId.isNotEmpty) {
+      final exams =
+          _currentTermExamsReader?.call(_termId) ?? const <ExamItem>[];
+      final examMax = maxExamWeekOf(exams, termStart);
+      if (examMax > maxW) maxW = examMax;
+    }
     return maxW;
   }
 
@@ -157,10 +187,20 @@ class ScheduleController extends ChangeNotifier {
     final termStart = _termStart;
     final rules = _prefs.reschedules;
     final overlayRev = _overlay.revision;
+    final showExams = _prefs.showExamsInSchedule;
+    final exams = showExams && _termId.isNotEmpty
+        ? (_currentTermExamsReader?.call(_termId) ?? const <ExamItem>[])
+        : const <ExamItem>[];
+    final gridSections = gridSectionCount;
+    final prefsVer = _prefs.prefsNotifier.value;
     if (identical(_cachedViewSchedule, schedule) &&
         _cachedViewTermStart == termStart &&
         _cachedViewMaxWeek == _maxWeek &&
         _cachedOverlayRevision == overlayRev &&
+        _cachedShowExams == showExams &&
+        identical(_cachedViewExams, exams) &&
+        _cachedGridSectionCount == gridSections &&
+        _cachedPrefsVersion == prefsVer &&
         listEquals(_cachedViewRules, rules)) {
       return;
     }
@@ -171,6 +211,10 @@ class ScheduleController extends ChangeNotifier {
     _cachedViewTermStart = termStart;
     _cachedViewMaxWeek = _maxWeek;
     _cachedOverlayRevision = overlayRev;
+    _cachedShowExams = showExams;
+    _cachedViewExams = exams;
+    _cachedGridSectionCount = gridSections;
+    _cachedPrefsVersion = prefsVer;
     _cachedViewRules = List<RescheduleRule>.of(rules);
     _dataRevision++;
   }
@@ -264,7 +308,10 @@ class ScheduleController extends ChangeNotifier {
     _terms = terms;
     _termId = schedule.termId;
     applyCalendar(schedule);
-    if (termStart != null) _termStart = termStart;
+    if (termStart != null) {
+      _termStart = termStart;
+      _maxWeek = _computeEffectiveMaxWeek(schedule);
+    }
     if (week != null) _setWeek(week);
     _invalidateWeekCaches();
     notifyListeners();
@@ -282,7 +329,7 @@ class ScheduleController extends ChangeNotifier {
   List<ScheduleRemark> get scheduleRemarks =>
       _schedule?.remarks ?? const <ScheduleRemark>[];
 
-  /// 获取某周的统一投影视图（含放假/整天调课/单课与整课补丁/自建课/统一叠卡聚类）。
+  /// 获取某周的统一投影视图（含放假/整天调课/单课与整课补丁/自建课/本学期考试/统一叠卡聚类）。
   ResolvedWeekView resolvedWeekFor(int week) {
     final schedule = _schedule;
     final termStart = _termStart;
@@ -298,6 +345,9 @@ class ScheduleController extends ChangeNotifier {
         termStart: termStart,
         week: week,
         maxWeek: _maxWeek,
+        exams: _cachedViewExams,
+        examSections: _prefs.activeSections,
+        examMaxGridSection: _cachedGridSectionCount,
       ),
     );
   }
@@ -420,7 +470,6 @@ class ScheduleController extends ChangeNotifier {
 
   void applyCalendar(Schedule schedule, {bool resetToToday = true}) {
     final DateTime? previousStart = _termStart;
-    _maxWeek = _computeEffectiveMaxWeek(schedule);
 
     final saved = _prefs.raw.termStartOf(schedule.termId);
     if (saved != null) {
@@ -429,6 +478,7 @@ class ScheduleController extends ChangeNotifier {
       final term = _termById(schedule.termId);
       _termStart = estimateTermStart(term ?? _fallbackTerm(schedule.termId));
     }
+    _maxWeek = _computeEffectiveMaxWeek(schedule);
 
     if (resetToToday) {
       _setWeek(weekOf(_termStart!, DateTime.now()));
@@ -460,7 +510,8 @@ class ScheduleController extends ChangeNotifier {
     final safe = week < 1 ? 1 : week;
     final start = termStartFromWeek(DateTime.now(), safe);
     _termStart = start;
-    _maxWeek = safe > _maxWeek ? safe : _maxWeek;
+    final computedMax = _computeEffectiveMaxWeek(_schedule);
+    _maxWeek = safe > computedMax ? safe : computedMax;
     _setWeek(safe);
     final termId = _termId;
     if (termId.isNotEmpty) {
@@ -478,9 +529,7 @@ class ScheduleController extends ChangeNotifier {
     final term = _termById(termId) ?? _fallbackTerm(termId);
     _termStart = estimateTermStart(term);
     final currentSchedule = _schedule;
-    _maxWeek = currentSchedule == null
-        ? defaultMaxWeeks
-        : maxWeeksOf(currentSchedule.entries);
+    _maxWeek = _computeEffectiveMaxWeek(currentSchedule);
     _setWeek(weekOf(_termStart!, DateTime.now()));
     await _prefs.raw.setTermStart(termId, _termStart!);
     if (_disposed) return;

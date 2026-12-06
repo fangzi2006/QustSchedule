@@ -276,4 +276,65 @@ void main() {
     );
     expect(signedOut.toPayloadJson(), jsonEncode(signedOut.toJson()));
   });
+
+  test('本周小组件跟随 showExamsInWeekGrid 展示有效完整时刻考试，并过滤不完整与间隙考试', () {
+    final exams = <ExamItem>[
+      // 第 1 周周二（2026-09-08）08:30-10:30：应落入 1-2 节
+      ExamItem(
+        courseName: '概率论',
+        startTime: DateTime(2026, 9, 8, 8, 30),
+        endTime: DateTime(2026, 9, 8, 10, 30),
+        classroom: '崂山校区 弘毅楼302',
+        seatNumber: '18',
+      ),
+      // 缺少结束时刻：不显示
+      ExamItem(courseName: '不完整考试', startTime: DateTime(2026, 9, 8, 14, 0)),
+      // 午休时段：无法吸附节次，不强塞进周网格
+      ExamItem(
+        courseName: '午间测试',
+        startTime: DateTime(2026, 9, 8, 12, 15),
+        endTime: DateTime(2026, 9, 8, 13, 15),
+      ),
+    ];
+
+    final enabled = buildWidgetSnapshot(
+      termId: '2026-2027-1',
+      entries: const <ScheduleEntry>[],
+      reschedules: const <RescheduleRule>[],
+      termStart: termStart,
+      timetables: <Timetable>[defaultTimetable()],
+      sectionCounts: defaultSectionCounts,
+      maxWeek: 18,
+      styles: DesktopWidgetConfigSet.defaults(),
+      now: now,
+      exams: exams,
+      showExamsInWeekGrid: true,
+    );
+    final week1 = enabled.weeks.firstWhere((w) => w.week == 1);
+    expect(week1.blocks.length, 1);
+    final examBlock = week1.blocks.single;
+    expect(examBlock.isExam, isTrue);
+    expect(examBlock.name, '概率论');
+    expect(examBlock.teacher, '08:30-10:30');
+    expect(examBlock.location, '弘毅楼302 · 18座');
+    expect(examBlock.startPeriod, 1);
+    expect(examBlock.endPeriod, 2);
+    expect(examBlock.toJson()['isExam'], isTrue);
+
+    final disabled = buildWidgetSnapshot(
+      termId: '2026-2027-1',
+      entries: const <ScheduleEntry>[],
+      reschedules: const <RescheduleRule>[],
+      termStart: termStart,
+      timetables: <Timetable>[defaultTimetable()],
+      sectionCounts: defaultSectionCounts,
+      maxWeek: 18,
+      styles: DesktopWidgetConfigSet.defaults(),
+      now: now,
+      exams: exams,
+      showExamsInWeekGrid: false,
+    );
+    final week1Off = disabled.weeks.firstWhere((w) => w.week == 1);
+    expect(week1Off.blocks, isEmpty);
+  });
 }

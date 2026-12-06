@@ -141,6 +141,9 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
         unawaited(model.setShowTeacher(true));
         unawaited(model.setShowLocation(true));
         unawaited(model.setShowScheduleRemarks(defaultShowScheduleRemarks));
+        unawaited(
+          model.prefs.setShowExamsInSchedule(defaultShowExamsInSchedule),
+        );
     }
   }
 
@@ -387,6 +390,21 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
           label: '显示课表备注',
           value: model.showScheduleRemarks,
           onChanged: (value) => unawaited(model.setShowScheduleRemarks(value)),
+        ),
+        const Divider(height: 0, indent: 36),
+        _DisplaySwitchRow(
+          icon: Icons.event_note_outlined,
+          label: '显示考试',
+          value: model.prefs.showExamsInSchedule,
+          onChanged: (value) {
+            unawaited(model.prefs.setShowExamsInSchedule(value));
+            if (value &&
+                model.termId.isNotEmpty &&
+                model.academic.currentTermExamsFor(model.termId).isEmpty &&
+                !model.academic.academicLoading) {
+              unawaited(model.academic.loadAcademicData(termId: model.termId));
+            }
+          },
         ),
       ],
     );

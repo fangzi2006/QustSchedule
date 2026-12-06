@@ -9,13 +9,18 @@
 ///  Stage 5: 同步冲突标记挂载 + 统一叠卡连通分量聚类（无并排分栏）
 library;
 
+import 'dart:math' as math;
+
 import 'package:zf_academic/zf_academic.dart';
 
+import '../course_text.dart';
 import '../reschedule.dart' show RescheduleRule;
+import '../stable_hash.dart';
 import '../term_calendar.dart';
+import '../timetable.dart';
 import 'schedule_overlay.dart';
 
-enum CourseSource { official, custom }
+enum CourseSource { official, custom, exam }
 
 enum CourseOverrideKind {
   none,
@@ -50,6 +55,7 @@ class ResolvedCourseItem {
     this.followDayOverride = true,
     this.details,
     this.syncConflict,
+    this.exam,
   });
 
   final String instanceId;
@@ -77,6 +83,9 @@ class ResolvedCourseItem {
   final bool followDayOverride;
   final List<ScheduleDetail>? details;
   final SyncConflictRecord? syncConflict;
+  final ExamItem? exam;
+
+  bool get isExam => source == CourseSource.exam;
 
   bool get isModified =>
       overrideKind != CourseOverrideKind.none &&
@@ -125,6 +134,7 @@ class ResolvedCourseItem {
     followDayOverride: followDayOverride,
     details: details,
     syncConflict: syncConflict ?? this.syncConflict,
+    exam: exam,
   );
 }
 
@@ -181,12 +191,16 @@ class ResolvedWeekView {
     this.items = const <ResolvedCourseItem>[],
     this.clustersByDay = const <int, List<OverlapCluster>>{},
     this.dayBanners = const <int, DayBannerInfo>{},
+    this.unplacedExams = const <ProjectedExam>[],
   });
 
   final int week;
   final List<ResolvedCourseItem> items;
   final Map<int, List<OverlapCluster>> clustersByDay;
   final Map<int, DayBannerInfo> dayBanners;
+
+  /// 当周落在作息间隙/边界外而无法吸附进节次网格的考试（供表头下方兜底条展示）。
+  final List<ProjectedExam> unplacedExams;
 
   bool hasOverlapOn(int day) =>
       clustersByDay[day]?.any((c) => c.hasOverlap) ?? false;
@@ -238,12 +252,18 @@ String _shortDateLabel(DateTime date) {
 }
 
 /// 计算指定周的完整投影视图。
+///
+/// 传入 [exams] 与 [examSections] 时，会在 Stage 5 聚类前自然合入本学期考试
+/// （考试不跟放假/调课，默认优先置顶）；未传 [exams] 的调用方（如课前提醒）零侵入。
 ResolvedWeekView projectScheduleWeek({
   required Schedule schedule,
   required ScheduleOverlay overlay,
   required DateTime termStart,
   required int week,
   required int maxWeek,
+  List<ExamItem> exams = const <ExamItem>[],
+  List<SectionTime> examSections = const <SectionTime>[],
+  int examMaxGridSection = 0,
 }) {
   final startMonday = mondayOf(termStart);
   final startMondayUtc = DateTime.utc(
@@ -550,6 +570,43 @@ ResolvedWeekView projectScheduleWeek({
     );
   }
 
+  // Stage 4.5：合入本学期周课表考试（免疫放假/调课，无法对齐节次者分流至 unplacedExams）
+  final unplacedExams = <ProjectedExam>[];
+  if (exams.isNotEmpty) {
+    final maxSec = examMaxGridSection > 0
+        ? examMaxGridSection
+        : examSections.length;
+    for (final p in projectExamsForWeek(
+      exams: exams,
+      termStart: termStart,
+      week: week,
+      sections: examSections,
+      maxGridSection: maxSec,
+    )) {
+      if (p.isPlaced) {
+        finalItems.add(
+          ResolvedCourseItem(
+            instanceId: p.id,
+            courseUid: p.id,
+            source: CourseSource.exam,
+            name: p.exam.courseName,
+            teacher: p.timeLabel,
+            location: formatExamLocation(p.exam, showLocation: true),
+            week: week,
+            day: p.day,
+            startPeriod: p.startPeriod,
+            endPeriod: p.endPeriod,
+            originalWeeks: <int>[week],
+            followDayOverride: false,
+            exam: p.exam,
+          ),
+        );
+      } else {
+        unplacedExams.add(p);
+      }
+    }
+  }
+
   // Stage 5：按天聚类为统一叠卡（OverlapCluster）并生成表头微标
   final clustersByDay = <int, List<OverlapCluster>>{};
   for (var d = 1; d <= 7; d++) {
@@ -593,10 +650,12 @@ ResolvedWeekView projectScheduleWeek({
     items: finalItems,
     clustersByDay: clustersByDay,
     dayBanners: dayBanners,
+    unplacedExams: List<ProjectedExam>.unmodifiable(unplacedExams),
   );
 }
 
 int _defaultPinPriority(ResolvedCourseItem item) {
+  if (item.isExam) return -1;
   switch (item.overrideKind) {
     case CourseOverrideKind.lessonEdited:
       return 0;
@@ -737,4 +796,155 @@ List<DayOverrideRule> migrateLegacyReschedules({
         targetDateIso: formatIsoDate(resolveInTerm(rule.toMonth, rule.toDay)),
       ),
   ];
+}
+
+// ---------------------------------------------------------------------------
+// 周课表考试投影（过滤不完整时间 + 容差节次吸附 + 无法对齐分流）
+// ---------------------------------------------------------------------------
+
+const int maxExamWeekCap = 30;
+
+/// 投影后的单场周课表考试（[startPeriod] == 0 表示落在作息间隙外，归入顶部兜底条）。
+class ProjectedExam {
+  const ProjectedExam({
+    required this.id,
+    required this.exam,
+    required this.day,
+    required this.startPeriod,
+    required this.endPeriod,
+    required this.startMinutes,
+    required this.timeLabel,
+  });
+
+  final String id;
+  final ExamItem exam;
+  final int day;
+  final int startPeriod;
+  final int endPeriod;
+  final int startMinutes;
+  final String timeLabel;
+
+  bool get isPlaced => startPeriod > 0;
+}
+
+/// 考试是否具备完整单日起止时刻（允许精确至次日 00:00）。
+bool hasCompleteExamTime(ExamItem exam) {
+  final start = exam.startTime;
+  final end = exam.endTime;
+  if (start == null || end == null || !end.isAfter(start)) return false;
+  final sDay = DateTime.utc(start.year, start.month, start.day);
+  final eDay = DateTime.utc(end.year, end.month, end.day);
+  final diff = eDay.difference(sDay).inDays;
+  return diff == 0 ||
+      (diff == 1 &&
+          end.hour == 0 &&
+          end.minute == 0 &&
+          end.second == 0 &&
+          end.millisecond == 0);
+}
+
+/// 格式化考试地点与座号；[showLocation] 为 false 时返回空串。
+String formatExamLocation(ExamItem exam, {required bool showLocation}) {
+  if (!showLocation) return '';
+  final room = roomOnly(exam.classroom);
+  final base = room.isNotEmpty ? room : exam.campus.trim();
+  final seat = exam.seatNumber.trim();
+  if (seat.isEmpty) return base;
+  final seatLabel = seat.endsWith('座') ? seat : '$seat座';
+  return base.isEmpty ? seatLabel : '$base · $seatLabel';
+}
+
+/// 有效完整时刻考试所覆盖的最大教学周（受 [cap] 保护）。
+int maxExamWeekOf(
+  List<ExamItem> exams,
+  DateTime termStart, {
+  int cap = maxExamWeekCap,
+}) {
+  if (exams.isEmpty) return 0;
+  final m = mondayOf(termStart);
+  final mUtc = DateTime.utc(m.year, m.month, m.day);
+  var maxW = 0;
+  for (final exam in exams) {
+    if (!hasCompleteExamTime(exam)) continue;
+    final s = exam.startTime!;
+    final dUtc = DateTime.utc(s.year, s.month, s.day);
+    if (dUtc.isBefore(mUtc)) continue;
+    final w = weekOf(mUtc, dUtc);
+    if (w > maxW) maxW = w;
+  }
+  return maxW > cap ? cap : maxW;
+}
+
+/// 将本学期考试投影至指定周 [week]：按容差重叠吸附节次，无法落入任意节次者置 `startPeriod = 0`。
+List<ProjectedExam> projectExamsForWeek({
+  required List<ExamItem> exams,
+  required DateTime termStart,
+  required int week,
+  required List<SectionTime> sections,
+  required int maxGridSection,
+}) {
+  if (exams.isEmpty || week < 1) return const <ProjectedExam>[];
+  final m = mondayOf(termStart);
+  final mUtc = DateTime.utc(m.year, m.month, m.day);
+  final validSections = <SectionTime>[
+    for (final s in sections)
+      if (s.period >= 1 &&
+          s.period <= maxGridSection &&
+          s.endMinutes > s.startMinutes)
+        s,
+  ]..sort((a, b) => a.period.compareTo(b.period));
+
+  final result = <ProjectedExam>[];
+  final seen = <String>{};
+  for (final exam in exams) {
+    if (!hasCompleteExamTime(exam)) continue;
+    final start = exam.startTime!;
+    final end = exam.endTime!;
+    final dUtc = DateTime.utc(start.year, start.month, start.day);
+    if (dUtc.isBefore(mUtc) || weekOf(mUtc, dUtc) != week) continue;
+
+    final id =
+        'exam_${fnv1a32Hex('${exam.courseName}|${start.millisecondsSinceEpoch}|${end.millisecondsSinceEpoch}|${exam.classroom}|${exam.seatNumber}')}';
+    if (!seen.add(id)) continue;
+
+    final startMin = start.hour * 60 + start.minute;
+    final eDay = DateTime.utc(end.year, end.month, end.day);
+    final endMin = eDay.isAfter(dUtc) ? 24 * 60 : end.hour * 60 + end.minute;
+    final dur = endMin - startMin;
+
+    var pStart = 0;
+    var pEnd = 0;
+    for (final s in validSections) {
+      final overlap =
+          math.min(endMin, s.endMinutes) - math.max(startMin, s.startMinutes);
+      if (overlap <= 0) continue;
+      final threshold = math.min(15, (s.durationMinutes * 0.35).round());
+      if (overlap >= threshold || overlap * 2 >= dur) {
+        if (pStart == 0) pStart = s.period;
+        pEnd = s.period;
+      }
+    }
+
+    String hm(int mins) =>
+        '${(mins ~/ 60).toString().padLeft(2, '0')}:${(mins % 60).toString().padLeft(2, '0')}';
+
+    result.add(
+      ProjectedExam(
+        id: id,
+        exam: exam,
+        day: dUtc.weekday,
+        startPeriod: pStart,
+        endPeriod: pEnd,
+        startMinutes: startMin,
+        timeLabel: '${hm(startMin)}-${hm(endMin)}',
+      ),
+    );
+  }
+  result.sort((a, b) {
+    final c = a.day.compareTo(b.day);
+    if (c != 0) return c;
+    final t = a.startMinutes.compareTo(b.startMinutes);
+    return t != 0 ? t : a.exam.courseName.compareTo(b.exam.courseName);
+  });
+  return List<ProjectedExam>.unmodifiable(result);
 }

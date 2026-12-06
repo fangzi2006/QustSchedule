@@ -100,7 +100,7 @@
 | `showLocation` | `bool` / `Boolean` | `true` | `bool` | 全部（同时控制考试 `${seatNumber}座`） |
 | `showTeacher` | `bool` / `Boolean` | **`true`** \| **`false`** | `bool` | 全部 |
 | `showTime` | `bool` / `Boolean` | `true` | `bool` | 全部（标签：`today`「显示上课时间」/`week`「显示左侧节次列」/`next`「显示起止时间」） |
-| `showExams` | `bool` / `Boolean` | `true` | `bool` | `today` / `next`（`week` 隐藏） |
+| `showExams` | `bool` / `Boolean` | `true` | `bool` | `today` / `next`（`week` 跟随周课表外观 `showExamsInSchedule` 经 `WidgetWeekBlock.isExam` 渲染） |
 | `autoSwitchTomorrow` | `bool` / `Boolean` | `true` | 缺失默认 `true` | 仅 `today`（「课后自动切明日预告」） |
 | `finishedCourseMode` | `FinishedCourseMode` / `String` | `dim` | `dim` / `hide` / `normal` | 仅 `today`（「已结束课程」） |
 | `weekendMode` | `WeekendColumnMode` / `String` | `auto` | `auto` / `show` / `hide` | 仅 `week`（「周末列显示」） |

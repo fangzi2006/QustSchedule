@@ -144,6 +144,11 @@ class AppModel extends ChangeNotifier {
       isNeedLoginReader: () => _status == AppStatus.needLogin,
       academicService: academicService,
     );
+    scheduleState.bindCurrentTermExamsReader(academic.currentTermExamsFor);
+    academic.currentTermExamsNotifier.addListener(
+      scheduleState.syncExamWeekBound,
+    );
+    prefs.appearanceNotifier.addListener(scheduleState.syncExamWeekBound);
     session.service.captchaHandler = _handleCaptcha;
     session.service.onStage = _onServiceStage;
     session.service.onDebugEvent = _onServiceDebugEvent;
@@ -1707,6 +1712,10 @@ class AppModel extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _cancelIdleAcademicRestore();
+    academic.currentTermExamsNotifier.removeListener(
+      scheduleState.syncExamWeekBound,
+    );
+    prefs.appearanceNotifier.removeListener(scheduleState.syncExamWeekBound);
     hints.dispose();
     academic.dispose();
     scheduleState.dispose();

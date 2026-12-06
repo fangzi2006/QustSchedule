@@ -70,6 +70,44 @@ class AcademicController extends ChangeNotifier {
   List<ExamItem> _exams = const <ExamItem>[];
   List<ExamItem> get exams => _exams;
 
+  List<ExamItem> _currentTermExams = const <ExamItem>[];
+  String _currentTermExamsTermId = '';
+
+  /// 仅当当前课表学期的考试列表实际变化时递增，供周课表与小组件细粒度订阅。
+  final ValueNotifier<int> currentTermExamsNotifier = ValueNotifier<int>(0);
+
+  /// 读取指定课表学期的考试列表（与学业页当前浏览的历史学期严格隔离）。
+  List<ExamItem> currentTermExamsFor(String termId) {
+    if (termId.isEmpty) return const <ExamItem>[];
+    if (_currentTermExamsTermId == termId) return _currentTermExams;
+    if (_loadedAcademicTerm == termId) return _exams;
+    return const <ExamItem>[];
+  }
+
+  void _syncCurrentTermExams(String termId, List<ExamItem> exams) {
+    if (termId.isEmpty) return;
+    final scheduleTerm = _fallbackTermIdReader();
+    if (scheduleTerm.isNotEmpty && scheduleTerm != termId) return;
+    final sameList =
+        _currentTermExamsTermId == termId &&
+        listEquals(_currentTermExams, exams);
+    _currentTermExamsTermId = termId;
+    _currentTermExams = List<ExamItem>.unmodifiable(exams);
+    if (!sameList && !_disposed) {
+      currentTermExamsNotifier.value++;
+    }
+  }
+
+  void _clearCurrentTermExams() {
+    final had =
+        _currentTermExams.isNotEmpty || _currentTermExamsTermId.isNotEmpty;
+    _currentTermExamsTermId = '';
+    _currentTermExams = const <ExamItem>[];
+    if (had && !_disposed) {
+      currentTermExamsNotifier.value++;
+    }
+  }
+
   List<GradeItem> _grades = const <GradeItem>[];
   List<GradeItem> get grades => _grades;
 
@@ -368,6 +406,10 @@ class AcademicController extends ChangeNotifier {
         _academicDataClearedForDebug = false;
       }
 
+      if (outcome.exams != null) {
+        _syncCurrentTermExams(target, outcome.exams!);
+      }
+
       final bool viewingNow = canDriveUi();
       if (viewingNow &&
           (outcome.exams != null ||
@@ -490,6 +532,7 @@ class AcademicController extends ChangeNotifier {
     _loadedAcademicTerm = termId;
     _academicError = null;
     _academicNeedsRelogin = false;
+    _syncCurrentTermExams(termId, exams);
   }
 
   Future<
@@ -589,6 +632,7 @@ class AcademicController extends ChangeNotifier {
     _grades = const <GradeItem>[];
     _isNotEvaluated = false;
     _loadedAcademicTerm = '';
+    _clearCurrentTermExams();
     await _examCache.clear();
     await _gradesCache.clear();
     _academicDataClearedForDebug = true;
@@ -606,6 +650,7 @@ class AcademicController extends ChangeNotifier {
     _loadedAcademicTerm = '';
     _exams = const <ExamItem>[];
     _grades = const <GradeItem>[];
+    _clearCurrentTermExams();
     _isNotEvaluated = false;
     _academicError = null;
     _academicNeedsRelogin = false;
@@ -630,6 +675,9 @@ class AcademicController extends ChangeNotifier {
     if (termId.isNotEmpty) {
       _academicTermId = termId;
       _loadedAcademicTerm = termId;
+      if (exams != null) {
+        _syncCurrentTermExams(termId, exams);
+      }
     }
     notifyListeners();
   }
@@ -693,6 +741,7 @@ class AcademicController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    currentTermExamsNotifier.dispose();
     super.dispose();
   }
 }

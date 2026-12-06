@@ -1102,5 +1102,96 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(ReschedulePage), findsOneWidget);
     });
+
+    testWidgets('周课表显示考试：默认开启、外观开关、地点联动、兜底条与详情抽屉', (tester) async {
+      final termStart = DateTime(2026, 8, 31); // 第 1 周周一
+      final model = buildModel();
+      model.hydrateForTest(
+        schedule: const Schedule(
+          termId: '2026-2027-1',
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[],
+        ),
+        termStart: termStart,
+        week: 1,
+      );
+      model.academic.hydrateForTest(
+        termId: '2026-2027-1',
+        exams: <ExamItem>[
+          // 正常对齐 1-2 节
+          ExamItem(
+            courseName: '线性代数',
+            examType: '期末考试',
+            examForm: '闭卷',
+            startTime: DateTime(2026, 9, 1, 8, 30),
+            endTime: DateTime(2026, 9, 1, 10, 30),
+            campus: '崂山校区',
+            classroom: '崂山校区 弘毅楼201',
+            seatNumber: '15',
+          ),
+          // 午休时段：无法吸附节次，应进入顶部兜底条
+          ExamItem(
+            courseName: '口语面试',
+            startTime: DateTime(2026, 9, 2, 12, 15),
+            endTime: DateTime(2026, 9, 2, 13, 15),
+            classroom: '外语楼301',
+          ),
+          // 缺结束时刻：不完整考试不应显示
+          ExamItem(courseName: '待定考试', startTime: DateTime(2026, 9, 3, 8, 30)),
+        ],
+      );
+
+      await tester.pumpWidget(wrap(SchedulePage(model: model)));
+      await tester.pumpAndSettle();
+
+      // 1. 仅考试的空课周不显示「没有课」，且默认显示考试与考场座号
+      expect(find.text('第 1 周没有课'), findsNothing);
+      expect(find.text('线性代数'), findsOneWidget);
+      expect(find.text('08:30-10:30'), findsOneWidget);
+      expect(find.text('弘毅楼201 · 15座'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('unplaced-exams-banner')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('口语面试'), findsOneWidget);
+      expect(find.text('待定考试'), findsNothing);
+
+      // 2. 点击考试卡片打开只读考试详情抽屉
+      await tester.tap(find.text('线性代数'));
+      await tester.pumpAndSettle();
+      expect(find.text('考试时间'), findsOneWidget);
+      expect(find.text('15号'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      // 3. 关闭「显示上课地点」联动隐藏考试考场与座号
+      await model.setShowLocation(false);
+      await tester.pumpAndSettle();
+      expect(find.text('弘毅楼201 · 15座'), findsNothing);
+      expect(find.text('08:30-10:30'), findsOneWidget);
+
+      // 4. 在外观面板「显示」页签关闭「显示考试」→ 隐藏考试并回归空周占位
+      await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('外观'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('显示'));
+      await tester.pumpAndSettle();
+      expect(find.text('显示考试'), findsOneWidget);
+      await tester.tap(find.text('显示考试'));
+      await tester.pumpAndSettle();
+      expect(model.prefs.showExamsInSchedule, isFalse);
+      expect(find.text('线性代数'), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('unplaced-exams-banner')),
+        findsNothing,
+      );
+
+      // 5. 恢复默认重新开启「显示考试」
+      await tester.tap(find.text('恢复默认'));
+      await tester.pumpAndSettle();
+      expect(model.prefs.showExamsInSchedule, isTrue);
+      expect(find.text('线性代数'), findsOneWidget);
+    });
   });
 }

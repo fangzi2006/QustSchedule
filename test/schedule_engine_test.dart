@@ -1022,4 +1022,143 @@ void main() {
       expect(week2.items.single.name, '高数');
     });
   });
+
+  group('ExamProjection (周课表考试投影与容差节次吸附)', () {
+    final sections = defaultTimetable().sections; // 08:30-10:05(1-2), 10:25-12:00(3-4), 13:30-15:05(5-6), 15:25-17:00(7-8), 18:00-19:35(9-10)
+
+    test('过滤不完整日期/时刻考试：缺开始、缺结束、倒挂、跨多日均不展示', () {
+      final exams = <ExamItem>[
+        const ExamItem(courseName: '无时间'),
+        ExamItem(courseName: '缺结束', startTime: DateTime(2026, 9, 1, 8, 30)),
+        ExamItem(
+          courseName: '时间倒挂',
+          startTime: DateTime(2026, 9, 1, 10, 30),
+          endTime: DateTime(2026, 9, 1, 8, 30),
+        ),
+        ExamItem(
+          courseName: '跨多日',
+          startTime: DateTime(2026, 9, 1, 8, 30),
+          endTime: DateTime(2026, 9, 2, 10, 30),
+        ),
+        ExamItem(
+          courseName: '开学前补考',
+          startTime: DateTime(2026, 8, 28, 8, 30),
+          endTime: DateTime(2026, 8, 28, 10, 30),
+        ),
+      ];
+      final proj = projectExamsForWeek(
+        exams: exams,
+        termStart: termStart,
+        week: 1,
+        sections: sections,
+        maxGridSection: 10,
+      );
+      expect(proj.isEmpty, isTrue);
+      expect(maxExamWeekOf(exams, termStart), 0);
+    });
+
+    test('容差节次吸附：08:30-10:30 拖入大课间 5 分钟不误占第 3 节；跨作息错位标 misaligned', () {
+      final exams = <ExamItem>[
+        // 第 1 周周二 08:30-10:30：P1(45m), P2(45m), P3 仅重叠 5m -> 应吸附 1-2 节
+        ExamItem(
+          courseName: '高等数学',
+          startTime: DateTime(2026, 9, 1, 8, 30),
+          endTime: DateTime(2026, 9, 1, 10, 30),
+          classroom: '崂山校区 弘毅楼201',
+          seatNumber: '12',
+        ),
+        // 第 1 周周三 14:00-16:00（春夏作息时间落在秋冬表 13:30 下午档）-> 标 isTimeMisaligned
+        ExamItem(
+          courseName: '大学物理',
+          startTime: DateTime(2026, 9, 2, 14, 0),
+          endTime: DateTime(2026, 9, 2, 16, 0),
+          classroom: '四方校区 2教305',
+        ),
+      ];
+      final proj = projectExamsForWeek(
+        exams: exams,
+        termStart: termStart,
+        week: 1,
+        sections: sections,
+        maxGridSection: 10,
+      );
+      expect(proj.where((e) => !e.isPlaced), isEmpty);
+      final placed = proj.where((e) => e.isPlaced).toList();
+      expect(placed.length, 2);
+
+      final mathExam = placed[0];
+      expect(mathExam.day, 2);
+      expect(mathExam.startPeriod, 1);
+      expect(mathExam.endPeriod, 2);
+      expect(mathExam.timeLabel, '08:30-10:30');
+      expect(
+        formatExamLocation(mathExam.exam, showLocation: true),
+        '弘毅楼201 · 12座',
+      );
+      expect(formatExamLocation(mathExam.exam, showLocation: false), '');
+
+      final physExam = placed[1];
+      expect(physExam.day, 3);
+      expect(physExam.startPeriod, 5);
+      expect(physExam.endPeriod, 7);
+    });
+
+    test('无法对齐时段（午休 / 晚课后 / 早课前）不强塞节次，统一归入 unplaced 兜底条', () {
+      final exams = <ExamItem>[
+        ExamItem(
+          courseName: '午间口语',
+          startTime: DateTime(2026, 9, 1, 12, 15),
+          endTime: DateTime(2026, 9, 1, 13, 15),
+          classroom: '语音室 102',
+        ),
+        ExamItem(
+          courseName: '夜间机试',
+          startTime: DateTime(2026, 9, 1, 20, 0),
+          endTime: DateTime(2026, 9, 1, 22, 0),
+          classroom: '机房 401',
+        ),
+      ];
+      final proj = projectExamsForWeek(
+        exams: exams,
+        termStart: termStart,
+        week: 1,
+        sections: sections,
+        maxGridSection: 10,
+      );
+      expect(proj.where((e) => e.isPlaced), isEmpty);
+      final unplaced = proj.where((e) => !e.isPlaced).toList();
+      expect(unplaced.length, 2);
+      expect(unplaced[0].exam.courseName, '午间口语');
+      expect(unplaced[0].timeLabel, '12:15-13:15');
+      expect(unplaced[1].exam.courseName, '夜间机试');
+    });
+
+    test('maxExamWeekOf 支持考试周超出正课周且受 maxExamWeekCap 上限保护', () {
+      final exams = <ExamItem>[
+        ExamItem(
+          courseName: '第19周期末',
+          startTime: DateTime(
+            2026,
+            8,
+            31,
+          ).add(const Duration(days: 18 * 7 + 2, hours: 8, minutes: 30)),
+          endTime: DateTime(
+            2026,
+            8,
+            31,
+          ).add(const Duration(days: 18 * 7 + 2, hours: 10, minutes: 30)),
+        ),
+      ];
+      expect(maxExamWeekOf(exams, termStart), 19);
+
+      final farFuture = <ExamItem>[
+        ExamItem(
+          courseName: '异常远期',
+          startTime: DateTime(2028, 1, 10, 8, 30),
+          endTime: DateTime(2028, 1, 10, 10, 30),
+        ),
+      ];
+      expect(maxExamWeekOf(farFuture, termStart), maxExamWeekCap);
+    });
+  });
 }

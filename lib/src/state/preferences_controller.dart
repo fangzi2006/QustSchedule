@@ -182,6 +182,7 @@ class PreferencesController {
   bool get showTeacher => _preferences.showTeacher;
   bool get showLocation => _preferences.showLocation;
   bool get showScheduleRemarks => _preferences.showScheduleRemarks;
+  bool get showExamsInSchedule => _preferences.showExamsInSchedule;
   bool get autoRefresh => _preferences.autoRefresh;
   int get autoRefreshIntervalMinutes => _preferences.autoRefreshIntervalMinutes;
 
@@ -200,6 +201,12 @@ class PreferencesController {
   Future<void> setShowScheduleRemarks(bool value) async {
     if (_preferences.showScheduleRemarks == value) return;
     await _commitPref(() => _preferences.setShowScheduleRemarks(value));
+    notifyAppearance();
+  }
+
+  Future<void> setShowExamsInSchedule(bool value) async {
+    if (_preferences.showExamsInSchedule == value) return;
+    await _commitPref(() => _preferences.setShowExamsInSchedule(value));
     notifyAppearance();
   }
 

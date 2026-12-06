@@ -99,6 +99,7 @@ class CourseBlock extends StatelessWidget {
     this.showBottomStackLip,
     this.hasSyncConflict = false,
     this.isModified = false,
+    this.isExam = false,
     this.coveredTopInset = 0,
     this.coveredBottomInset = 0,
     this.width,
@@ -130,6 +131,9 @@ class CourseBlock extends StatelessWidget {
 
   /// 是否经过用户手动修改/调课（右上/左上极轻角标）。
   final bool isModified;
+
+  /// 是否为周课表考试卡片（暖橙语义色、左上角「考」徽标，副行常显真实考试时刻）。
+  final bool isExam;
 
   /// 当卡片顶部/底部被上方重叠课程遮挡时，向遮挡卡片下方延伸的内边距：
   /// 被遮挡一侧自动取消圆角并把文字安全区内缩，呈现自然的物理压叠遮挡。
@@ -234,9 +238,14 @@ class CourseBlock extends StatelessWidget {
   static const double _paddingY = 3;
   static const double _gap = 2;
 
+  static const CourseColor _examColor = CourseColor(
+    Color(0xFFFFF1E6),
+    Color(0xFF9A3412),
+  );
+
   @override
   Widget build(BuildContext context) {
-    final color = CoursePalette.of(entry.name);
+    final color = isExam ? _examColor : CoursePalette.of(entry.name);
     final scale = textScale.clamp(0.6, 2.0);
 
     // 关键：提前与 DefaultTextStyle 及系统粗体设置合并，确保传给 TextPainter 的样式
@@ -262,9 +271,12 @@ class CourseBlock extends StatelessWidget {
       effectiveDetailStyle = effectiveDetailStyle.merge(boldOverride);
     }
 
-    final location = showLocation && entry.location != null
-        ? roomOnly(entry.location!)
-        : '';
+    final location = !showLocation || entry.location == null
+        ? ''
+        : (isExam ? entry.location!.trim() : roomOnly(entry.location!));
+    final teacherText = isExam
+        ? entry.teacher
+        : (showTeacher ? entry.teacher : null);
     final scaler = MediaQuery.textScalerOf(context);
     final textDirection = Directionality.of(context);
     final locale = Localizations.maybeLocaleOf(context);
@@ -273,13 +285,15 @@ class CourseBlock extends StatelessWidget {
     final conflictColor = conflict ? appColors.conflictBadge : null;
     final borderColor = hasSyncConflict
         ? appColors.warningStrong
+        : isExam
+        ? color.foreground.withValues(alpha: 0.42)
         : color.border;
-    final borderWidth = hasSyncConflict ? 1.6 : 1.0;
+    final borderWidth = hasSyncConflict ? 1.6 : (isExam ? 1.2 : 1.0);
 
     Widget buildContent(double innerWidth, double innerHeight) {
       final plan = _BlockPlan.solve(
         title: entry.name,
-        teacher: showTeacher ? entry.teacher : null,
+        teacher: teacherText,
         location: location,
         width: innerWidth,
         height: innerHeight,
@@ -305,10 +319,10 @@ class CourseBlock extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: effectiveTitleStyle,
                   ),
-                if (plan.teacherLines > 0) ...<Widget>[
+                if (plan.teacherLines > 0 && teacherText != null) ...<Widget>[
                   const SizedBox(height: _gap),
                   Text(
-                    entry.teacher!,
+                    teacherText,
                     maxLines: plan.teacherLines,
                     textAlign: TextAlign.center,
                     overflow: TextOverflow.ellipsis,
@@ -440,7 +454,32 @@ class CourseBlock extends StatelessWidget {
                             ),
                           ),
                         ),
-                      if (hasSyncConflict)
+                      if (isExam)
+                        Positioned(
+                          top: 2,
+                          left: 2,
+                          child: Container(
+                            key: const ValueKey<String>('course-exam-badge'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 3.5,
+                              vertical: 0.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: color.foreground.withValues(alpha: 0.90),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              '考',
+                              style: TextStyle(
+                                fontSize: 8,
+                                height: 1.15,
+                                fontWeight: FontWeight.w700,
+                                color: scheme.surfaceContainerLowest,
+                              ),
+                            ),
+                          ),
+                        )
+                      else if (hasSyncConflict)
                         Positioned(
                           top: 2,
                           left: 2,

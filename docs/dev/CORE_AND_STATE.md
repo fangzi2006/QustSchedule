@@ -257,13 +257,13 @@ class AppModel extends ChangeNotifier {
 
 ## 5. 持久化与安全存储
 
-### 5.1 `Preferences` (`app_prefs.json`) Schema 16 全字段表 (`lib/src/preferences_repository.dart`)
+### 5.1 `Preferences` (`app_prefs.json`) Schema 17 全字段表 (`lib/src/preferences_repository.dart`)
 
-`const int preferencesSchema = 16;`
+`const int preferencesSchema = 17;`
 
 | JSON 键 | 类型 | 默认值 | 范围 / 归一化 | 迁移与契约 |
 | :--- | :--- | :--- | :--- | :--- |
-| `schema` | `int` | `16` | 固定写出 `16` | Schema 15 覆写模型（忽略旧 `schools`/`currentSchool`）+ Schema 16 `autoFitCellHeight` |
+| `schema` | `int` | `17` | 固定写出 `17` | Schema 15 覆写模型 + Schema 16 `autoFitCellHeight` + Schema 17 `showExamsInSchedule` |
 | `termStarts` | `Map<String,String>` | `{}` | `termId -> ISO8601` | 手动校准过的学期第 1 周周一 |
 | `sectionCounts` | `Map<String,int>` | `{morning:4, afternoon:4, evening:2}` | `clampCounts`: 单段 `0..20`，总和 `1..20`（全 0 回退 4/4/2） | 兼容旧整数键 `sectionCount` 按 `splitCounts` 迁移 |
 | `customSchools` | `List<String>` | `[]` | `_normalizeCustomSchools`: 过滤空串与 `presetSchoolUrls`，`sameSchool` 去重 | `Preferences.schools` 动态拼接 `[...presetSchoolUrls, ...customSchools]` |
@@ -279,6 +279,7 @@ class AppModel extends ChangeNotifier {
 | `autoRefreshIntervalMinutes` | `int` | `180` (`defaultAutoRefreshIntervalMinutes`) | `clampAutoRefreshIntervalMinutes`: `60..1440` | Schema 5：数据静默同步最小间隔（分） |
 | `reschedules` | `List<Map>` | `[]` | `RescheduleRule.fromJson` | Schema 5：按日调课规则 |
 | `showScheduleRemarks` | `bool` | `false` (`defaultShowScheduleRemarks`) | `bool` | Schema 6：底部实践/其他备注（默认关闭） |
+| `showExamsInSchedule` | `bool` | `true` (`defaultShowExamsInSchedule`) | `bool` | Schema 17：周课表与本周桌面小组件显示考试（默认开启，变更同步 `prefsNotifier` + `appearanceNotifier`） |
 | `reminderEnabled` | `bool` | `false` | `bool` | Schema 9：课前提醒开关（默认关） |
 | `reminderLeadMinutes` | `int` | `10` (`defaultReminderLeadMinutes`) | `clampReminderLead`: `1..60` | Schema 9：提前提醒分钟 |
 | `reminderStyle` | `String` | `'banner'` (`ReminderStyle.banner`) | `ReminderStyle.parse`: `'banner'`\|`'fluid'` | Schema 10：横幅 / 流体云 |

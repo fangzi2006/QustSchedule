@@ -164,6 +164,7 @@ class WidgetWeekBlock {
     required this.conflictTotal,
     required this.colorIndex,
     this.rescheduled = false,
+    this.isExam = false,
   });
 
   final String id;
@@ -177,6 +178,7 @@ class WidgetWeekBlock {
   final int conflictTotal;
   final int colorIndex;
   final bool rescheduled;
+  final bool isExam;
 
   Map<String, Object?> toJson() => <String, Object?>{
     'id': id,
@@ -190,6 +192,7 @@ class WidgetWeekBlock {
     'conflictTotal': conflictTotal,
     'colorIndex': colorIndex,
     'rescheduled': rescheduled,
+    if (isExam) 'isExam': true,
   };
 }
 
@@ -341,6 +344,7 @@ WidgetSnapshot buildWidgetSnapshot({
   required DateTime now,
   ScheduleOverlay? overlay,
   List<ExamItem> exams = const <ExamItem>[],
+  bool showExamsInWeekGrid = true,
   int horizonDays = widgetHorizonDays,
   int examMaxDays = widgetExamSnapshotMaxDays,
 }) {
@@ -639,7 +643,6 @@ WidgetSnapshot buildWidgetSnapshot({
     final view = viewForWeek(w);
     final rawKeys = hasReschedules ? rawKeysForWeek(w) : null;
     final sections = sectionsForDate(mondayUtc);
-    final conflicts = conflictLayout(view.entries);
 
     var maxEntryPeriod = sections.length;
     for (final entry in view.entries) {
@@ -648,6 +651,29 @@ WidgetSnapshot buildWidgetSnapshot({
       }
     }
     final maxSection = math.max(sections.length, maxEntryPeriod);
+    final placedExams = showExamsInWeekGrid && exams.isNotEmpty
+        ? projectExamsForWeek(
+            exams: exams,
+            termStart: mondayStart,
+            week: w,
+            sections: sections,
+            maxGridSection: maxSection,
+          ).where((e) => e.isPlaced).toList()
+        : const <ProjectedExam>[];
+
+    final layoutEntries = <ScheduleEntry>[
+      ...view.entries,
+      for (final placed in placedExams)
+        ScheduleEntry(
+          id: placed.id,
+          name: placed.exam.courseName,
+          day: placed.day,
+          startPeriod: placed.startPeriod,
+          endPeriod: placed.endPeriod,
+          weeks: <int>[w],
+        ),
+    ];
+    final conflicts = conflictLayout(layoutEntries);
 
     final blocks = <WidgetWeekBlock>[];
     final rescheduledIds = overlay != null
@@ -655,6 +681,12 @@ WidgetSnapshot buildWidgetSnapshot({
         : const <String>{};
     for (final entry in view.entries) {
       final layout = conflicts[entry.id] ?? (index: 0, total: 1);
+      final hasExamOverlap = placedExams.any(
+        (e) =>
+            e.day == entry.day &&
+            e.startPeriod <= entry.endPeriod &&
+            e.endPeriod >= entry.startPeriod,
+      );
       blocks.add(
         WidgetWeekBlock(
           id: entry.id,
@@ -664,12 +696,34 @@ WidgetSnapshot buildWidgetSnapshot({
           day: entry.day,
           startPeriod: entry.startPeriod,
           endPeriod: entry.endPeriod,
-          conflictIndex: overlay != null ? 0 : layout.index,
-          conflictTotal: overlay != null ? 1 : layout.total,
+          conflictIndex: (overlay != null && !hasExamOverlap)
+              ? 0
+              : layout.index,
+          conflictTotal: (overlay != null && !hasExamOverlap)
+              ? 1
+              : layout.total,
           colorIndex: courseColorIndex(entry.name),
           rescheduled: overlay != null
               ? rescheduledIds.contains(entry.id)
               : (rawKeys != null && !rawKeys.contains(_entryMatchKey(entry))),
+        ),
+      );
+    }
+    for (final placed in placedExams) {
+      final layout = conflicts[placed.id] ?? (index: 0, total: 1);
+      blocks.add(
+        WidgetWeekBlock(
+          id: placed.id,
+          name: placed.exam.courseName.trim(),
+          location: formatExamLocation(placed.exam, showLocation: true),
+          teacher: placed.timeLabel,
+          day: placed.day,
+          startPeriod: placed.startPeriod,
+          endPeriod: placed.endPeriod,
+          conflictIndex: layout.index,
+          conflictTotal: layout.total,
+          colorIndex: 0,
+          isExam: true,
         ),
       );
     }

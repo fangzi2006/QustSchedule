@@ -88,6 +88,7 @@ class _SchedulePageState extends State<SchedulePage> {
     _titleListenable = Listenable.merge(<Listenable>[
       model.scheduleState,
       model.routeNotifier,
+      model.academic.currentTermExamsNotifier,
     ]);
     _refreshListenable = Listenable.merge(<Listenable>[
       model.routeNotifier,
@@ -98,6 +99,7 @@ class _SchedulePageState extends State<SchedulePage> {
       model.scheduleState,
       model.prefsNotifier,
       model.prefs.appearanceNotifier,
+      model.academic.currentTermExamsNotifier,
     ]);
     _popupListenable = Listenable.merge(<Listenable>[
       model.hints,
@@ -1151,7 +1153,8 @@ class _WeekView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final resolved = model.scheduleState.resolvedWeekFor(week);
-    final hasAnyItem = resolved.items.isNotEmpty;
+    final hasAnyItem =
+        resolved.items.isNotEmpty || resolved.unplacedExams.isNotEmpty;
     final dockMetrics = FloatingDockMetrics.maybeOf(context);
 
     Widget buildGridArea(BuildContext context) {
@@ -1256,6 +1259,12 @@ class _WeekView extends StatelessWidget {
           timeColumnWidth: timeColumnWidth,
           resolved: resolved,
         ),
+        if (resolved.unplacedExams.isNotEmpty)
+          _UnplacedExamsBanner(
+            exams: resolved.unplacedExams,
+            showLocation: model.showLocation,
+            termStart: model.termStart,
+          ),
         Expanded(
           // 课表已就绪、这一周确实没课 → 给解释；还在加载 / 出错 → 只铺空网格
           // （进度和错误都由状态弹窗说，这里不该再显示"第 N 周没有课"）。
@@ -1470,9 +1479,30 @@ class _WeekView extends StatelessWidget {
                 showBottomStackLip: overlapAtBottom,
                 hasSyncConflict: hasSyncConflict,
                 isModified: item.isModified,
+                isExam: item.isExam,
                 coveredTopInset: tuckTop,
                 coveredBottomInset: tuckBottom,
                 onTap: () {
+                  void openPicked(
+                    ResolvedCourseItem picked, {
+                    VoidCallback? onPinToTop,
+                  }) {
+                    if (picked.isExam && picked.exam != null) {
+                      showExamDetails(
+                        context,
+                        exam: picked.exam!,
+                        termStart: model.termStart,
+                      );
+                    } else {
+                      showResolvedCourseDetails(
+                        context,
+                        model: model,
+                        item: picked,
+                        onPinToTop: onPinToTop,
+                      );
+                    }
+                  }
+
                   if (coveredBelow.isNotEmpty) {
                     final scopedItems = <ResolvedCourseItem>[
                       item,
@@ -1494,18 +1524,12 @@ class _WeekView extends StatelessWidget {
                       context,
                       model: model,
                       cluster: scopedCluster,
-                      onOpenCourse: (picked) => showResolvedCourseDetails(
-                        context,
-                        model: model,
-                        item: picked,
-                      ),
+                      onOpenCourse: openPicked,
                     );
                   } else {
-                    showResolvedCourseDetails(
-                      context,
-                      model: model,
-                      item: item,
-                      onPinToTop: isCoveredByAbove
+                    openPicked(
+                      item,
+                      onPinToTop: isCoveredByAbove && !item.isExam
                           ? () => unawaited(
                               model.scheduleOverlay.pinClusterInstance(
                                 cluster.clusterKey,
@@ -1516,26 +1540,31 @@ class _WeekView extends StatelessWidget {
                     );
                   }
                 },
-                onLongPress: () {
-                  if (item.source == CourseSource.custom) {
-                    final custom = model.scheduleOverlay.overlay.customCourses
-                        .where((c) => c.id == item.customCourseId)
-                        .firstOrNull;
-                    if (custom != null) {
-                      showCustomCourseEditorSheet(
-                        context,
-                        model: model,
-                        initial: custom,
-                      );
-                    }
-                  } else {
-                    showOfficialCourseEditorSheet(
-                      context,
-                      model: model,
-                      item: item,
-                    );
-                  }
-                },
+                onLongPress: item.isExam
+                    ? null
+                    : () {
+                        if (item.source == CourseSource.custom) {
+                          final custom = model
+                              .scheduleOverlay
+                              .overlay
+                              .customCourses
+                              .where((c) => c.id == item.customCourseId)
+                              .firstOrNull;
+                          if (custom != null) {
+                            showCustomCourseEditorSheet(
+                              context,
+                              model: model,
+                              initial: custom,
+                            );
+                          }
+                        } else {
+                          showOfficialCourseEditorSheet(
+                            context,
+                            model: model,
+                            item: item,
+                          );
+                        }
+                      },
               ),
             ),
           );
@@ -1543,6 +1572,65 @@ class _WeekView extends StatelessWidget {
       }
     }
     return blocks;
+  }
+}
+
+/// 当周落在作息间隙/边界外而无法吸附进网格的考试兜底条。
+class _UnplacedExamsBanner extends StatelessWidget {
+  const _UnplacedExamsBanner({
+    required this.exams,
+    required this.showLocation,
+    this.termStart,
+  });
+
+  final List<ProjectedExam> exams;
+  final bool showLocation;
+  final DateTime? termStart;
+
+  @override
+  Widget build(BuildContext context) {
+    final textStyle = Theme.of(context).textTheme.labelSmall
+        ?.copyWith(color: const Color(0xFF9A3412), fontWeight: FontWeight.w500);
+    return Container(
+      key: const ValueKey<String>('unplaced-exams-banner'),
+      width: double.infinity,
+      color: const Color(0xFFFFF7F0),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: <Widget>[
+            for (var i = 0; i < exams.length; i++) ...<Widget>[
+              if (i > 0) const SizedBox(width: 6),
+              ActionChip(
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                visualDensity: VisualDensity.compact,
+                backgroundColor: const Color(0xFFFFF1E6),
+                side: BorderSide(
+                  color: const Color(0xFF9A3412).withValues(alpha: 0.28),
+                ),
+                label: Text(
+                  <String>[
+                    '考 周${kDayLabels[exams[i].day - 1]} ${exams[i].timeLabel}',
+                    exams[i].exam.courseName,
+                    formatExamLocation(
+                      exams[i].exam,
+                      showLocation: showLocation,
+                    ),
+                  ].where((s) => s.isNotEmpty).join(' · '),
+                  style: textStyle,
+                ),
+                onPressed: () => showExamDetails(
+                  context,
+                  exam: exams[i].exam,
+                  termStart: termStart,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -1817,11 +1905,21 @@ class _DayHeader extends StatelessWidget {
                             context,
                             model: model,
                             cluster: firstOverlap,
-                            onOpenCourse: (picked) => showResolvedCourseDetails(
-                              context,
-                              model: model,
-                              item: picked,
-                            ),
+                            onOpenCourse: (picked) {
+                              if (picked.isExam && picked.exam != null) {
+                                showExamDetails(
+                                  context,
+                                  exam: picked.exam!,
+                                  termStart: model.termStart,
+                                );
+                              } else {
+                                showResolvedCourseDetails(
+                                  context,
+                                  model: model,
+                                  item: picked,
+                                );
+                              }
+                            },
                           );
                         }
                       }

@@ -159,6 +159,7 @@ internal data class WeekBlockData(
     val conflictTotal: Int,
     val colorIndex: Int,
     val rescheduled: Boolean,
+    val isExam: Boolean = false,
 ) {
     companion object {
         fun fromJson(obj: JSONObject): WeekBlockData = WeekBlockData(
@@ -173,6 +174,7 @@ internal data class WeekBlockData(
             conflictTotal = obj.optInt("conflictTotal", 1).coerceAtLeast(1),
             colorIndex = obj.optInt("colorIndex", 0),
             rescheduled = obj.optBoolean("rescheduled", false),
+            isExam = obj.optBoolean("isExam", false),
         )
     }
 }

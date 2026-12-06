@@ -42,7 +42,7 @@
 | [`lib/src/background_isolate_io.dart`](../../lib/src/background_isolate_io.dart) | `runIsolateComputation()` | VM `Isolate.run` 实现 |
 | [`lib/src/background_isolate_stub.dart`](../../lib/src/background_isolate_stub.dart) | `runIsolateComputation()` | 非 VM 环境 `Future.microtask` 降级 |
 | [`lib/src/safe_json_file.dart`](../../lib/src/safe_json_file.dart) | `SafeJsonFile`, `SafeJsonReadResult`, `isolateJsonDecodeThreshold` (16KB) | 路径串行锁 + 待写合并 + `.tmp`/`.bak` 原子自愈 + `>=16KB` Isolate 解码 |
-| [`lib/src/preferences_repository.dart`](../../lib/src/preferences_repository.dart) | `Preferences`, `preferencesSchema` (16), `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance()` | `app_prefs.json` Schema 16 持久化与迁移 |
+| [`lib/src/preferences_repository.dart`](../../lib/src/preferences_repository.dart) | `Preferences`, `preferencesSchema` (17), `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance()` | `app_prefs.json` Schema 17 持久化与迁移 |
 | [`lib/src/credentials_repository.dart`](../../lib/src/credentials_repository.dart) | `SecureCredentialStore` | Keystore / DPAPI 凭据加密存储 |
 | [`lib/src/session_repository.dart`](../../lib/src/session_repository.dart) | `SessionRepository`, `File/InMemory/LateSessionRepository` | `zf-session.json` Cookie 快照持久化 |
 | [`lib/src/app_version.dart`](../../lib/src/app_version.dart) | `appVersion`, `appVersionFull`, `loadAppVersion()` | 异步解析 `pubspec.yaml` 版本号 |
@@ -78,7 +78,7 @@
 | [`lib/src/schedule_engine/schedule_overlay.dart`](../../lib/src/schedule_engine/schedule_overlay.dart) | `ScheduleOverlay`, `CustomCourse`, `DayOverrideRule`, `DayOverrideMode`, `CoursePatch`, `LessonPatch`, `OriginAnchor`, `LessonSnapshot`, `SyncConflictRecord`, `SyncConflictKind`, `courseUidOf()` | 纯 Dart 用户变更层模型、稳定课程身份与三方合并基准快照 |
 | [`lib/src/schedule_engine/dirty_sync_guard.dart`](../../lib/src/schedule_engine/dirty_sync_guard.dart) | `DirtySyncVerdict`, `DirtySyncDecision`, `evaluateDirtySync()` | 纯 Dart 脏同步熔断器（空表/骤降保护） |
 | [`lib/src/schedule_engine/sync_reconciler.dart`](../../lib/src/schedule_engine/sync_reconciler.dart) | `SyncReconcileResult`, `reconcileScheduleSync()`, `resolveConflictKeepUser()`, `resolveConflictAcceptRemote()`, `resolveConflictConvertToCustom()`, `resolveShadowDuplicate()` | 纯 Dart 原子展开三方合并与冲突决策引擎 |
-| [`lib/src/schedule_engine/projection_engine.dart`](../../lib/src/schedule_engine/projection_engine.dart) | `ResolvedWeekView`, `ResolvedCourseItem`, `OverlapCluster`, `DayBannerInfo`, `DayPreviewSummary`, `projectScheduleWeek()`, `projectDayPreview()`, `migrateLegacyReschedules()` | 纯 Dart 5 阶段统一课表投影与统一叠卡聚类引擎 |
+| [`lib/src/schedule_engine/projection_engine.dart`](../../lib/src/schedule_engine/projection_engine.dart) | `ResolvedWeekView`, `ResolvedCourseItem`, `OverlapCluster`, `DayBannerInfo`, `DayPreviewSummary`, `ProjectedExam`, `projectScheduleWeek()`, `projectExamsForWeek()`, `projectDayPreview()`, `migrateLegacyReschedules()` | 纯 Dart 5 阶段统一课表/考试投影与叠卡聚类引擎 |
 | [`lib/src/schedule_engine/schedule_overlay_store.dart`](../../lib/src/schedule_engine/schedule_overlay_store.dart) | `ScheduleOverlayStore`, `FileScheduleOverlayStore`, `InMemoryScheduleOverlayStore`, `LateScheduleOverlayStore` | 按 `(accountKey, termId)` 分桶的 `SafeJsonFile` 变更层仓库 |
 
 ### 1.5 页面层 (`lib/pages/`，18 页)
@@ -113,7 +113,7 @@
 | [`lib/widgets/app_snack_bar.dart`](../../lib/widgets/app_snack_bar.dart) | `AppSnackBarType`, `buildAppSnackBar()`, `showAppSnackBar()` | 浅色悬浮胶囊提示条 |
 | [`lib/widgets/calibrate_sheet.dart`](../../lib/widgets/calibrate_sheet.dart) | `showCalibrateSheet()` | 学期周次校准底部抽屉（供课表页与设置页共享） |
 | [`lib/widgets/course_tile.dart`](../../lib/widgets/course_tile.dart) | `CourseBlock`, `CourseBlockLayoutSnapshot` | 课表卡片（`TextPainter` 求解器 + 512 LRU + 空闲预热 + 叠卡与同步冲突徽标） |
-| [`lib/widgets/course_detail_sheet.dart`](../../lib/widgets/course_detail_sheet.dart) | `showEntryDetails()`, `showResolvedCourseDetails()`, `resolveOfficialBase()`, `compressWeeks()` | 课程详情、教务原课基线解析与原地编辑/隐藏/还原底部抽屉 |
+| [`lib/widgets/course_detail_sheet.dart`](../../lib/widgets/course_detail_sheet.dart) | `showEntryDetails()`, `showResolvedCourseDetails()`, `showExamDetails()`, `resolveOfficialBase()`, `compressWeeks()` | 课程/考试详情、教务原课基线解析与原地编辑/隐藏/还原底部抽屉 |
 | [`lib/widgets/course_editor_sheet.dart`](../../lib/widgets/course_editor_sheet.dart) | `showOfficialCourseEditorSheet()`, `showCustomCourseEditorSheet()` | 统一课程编辑抽屉（单次/整门课切换、节次快捷胶囊、实时冲突反馈、自建课/日程） |
 | [`lib/widgets/overlap_and_conflict_sheets.dart`](../../lib/widgets/overlap_and_conflict_sheets.dart) | `showOverlapClusterSheet()`, `showDayOverrideEditorSheet()`, `showSyncConflictCenterSheet()` | 重叠叠卡选择器（支持置顶）、放假/整天调课编辑抽屉、数据同步冲突三方对照决策抽屉 |
 | [`lib/widgets/semester_calendar_picker.dart`](../../lib/widgets/semester_calendar_picker.dart) | `showSemesterDatePicker()` | 带学期周次与有课圆点的月历选择抽屉 |

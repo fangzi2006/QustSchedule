@@ -106,6 +106,7 @@ class _OverlapClusterSheet extends StatelessWidget {
           for (final item in cluster.items) ...<Widget>[
             _OverlapCourseRow(
               item: item,
+              showLocation: model.showLocation,
               isPinned: item.instanceId == cluster.pinnedItem.instanceId,
               onPin: () async {
                 await model.scheduleOverlay.pinClusterInstance(
@@ -130,12 +131,14 @@ class _OverlapClusterSheet extends StatelessWidget {
 class _OverlapCourseRow extends StatelessWidget {
   const _OverlapCourseRow({
     required this.item,
+    required this.showLocation,
     required this.isPinned,
     required this.onPin,
     required this.onTap,
   });
 
   final ResolvedCourseItem item;
+  final bool showLocation;
   final bool isPinned;
   final VoidCallback onPin;
   final VoidCallback onTap;
@@ -143,11 +146,18 @@ class _OverlapCourseRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final color = CoursePalette.of(item.name);
+    final color = item.isExam
+        ? const CourseColor(Color(0xFFFFF1E6), Color(0xFF9A3412))
+        : CoursePalette.of(item.name);
     final subtitleParts = <String>[
-      '第 ${item.startPeriod}-${item.endPeriod} 节',
-      if (item.location.isNotEmpty) item.location,
-      if (item.teacher.isNotEmpty) item.teacher,
+      if (item.isExam) ...<String>[
+        if (item.teacher.isNotEmpty) item.teacher,
+        if (showLocation && item.location.isNotEmpty) item.location,
+      ] else ...<String>[
+        '第 ${item.startPeriod}-${item.endPeriod} 节',
+        if (item.location.isNotEmpty) item.location,
+        if (item.teacher.isNotEmpty) item.teacher,
+      ],
     ];
     return Material(
       color: color.background,
@@ -183,7 +193,11 @@ class _OverlapCourseRow extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (item.source == CourseSource.custom) ...<Widget>[
+                        if (item.isExam) ...<Widget>[
+                          const SizedBox(width: 6),
+                          _MiniTag(label: '考试', color: color.foreground),
+                        ] else if (item.source ==
+                            CourseSource.custom) ...<Widget>[
                           const SizedBox(width: 6),
                           _MiniTag(
                             label: item.followDayOverride ? '补录' : '日程',
