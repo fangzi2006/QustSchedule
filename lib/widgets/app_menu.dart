@@ -10,7 +10,7 @@
 ///     Dock 翻页并同步启动菜单收起动画；同时保留 [LocalHistoryEntry] 支持系统返回键关闭。
 library;
 
-import 'dart:async' show Completer, unawaited;
+import 'dart:async' show Completer, Timer, unawaited;
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
@@ -50,7 +50,8 @@ class AppMenuItem<T> {
     this.trailing,
     this.enabled = true,
     this.selected = false,
-  }) : isDivider = false;
+  }) : isDivider = false,
+       children = null;
 
   /// 一条分隔线（点击不会有任何结果，手指滑过时会无缝吸附到上方或下方最近可用项）。
   const AppMenuItem.divider()
@@ -60,7 +61,19 @@ class AppMenuItem<T> {
       trailing = null,
       enabled = true,
       selected = false,
-      isDivider = true;
+      isDivider = true,
+      children = null;
+
+  /// 二级菜单入口：点击后保持当前菜单打开，并由该行原地升起独立的二级菜单卡片。
+  const AppMenuItem.submenu({
+    required this.label,
+    this.icon,
+    this.trailing,
+    required List<AppMenuItem<T>> this.children,
+    this.enabled = true,
+  }) : value = null,
+       selected = false,
+       isDivider = false;
 
   final T? value;
   final String label;
@@ -69,6 +82,9 @@ class AppMenuItem<T> {
   final bool enabled;
   final bool isDivider;
   final bool selected;
+  final List<AppMenuItem<T>>? children;
+
+  bool get isSubmenu => children != null && children!.isNotEmpty;
 }
 
 /// 全局当前激活的菜单会话：同一时刻最多只存在一个锚定菜单，避免叠层打架。
@@ -353,6 +369,9 @@ class _AppMenuScopeState extends State<AppMenuScope> {
     final defer = deferHostCleanup || _isInBuildPhase();
     final snapshot = List<_ActiveMenuSession>.of(_sessions);
     for (final session in snapshot) {
+      if (_tickersEnabled && session.closing && session.allowConcurrentClose) {
+        continue;
+      }
       session.dismiss(immediate: true, deferHostCleanup: defer);
       session.cleanupEntry(deferHostCleanup: defer);
     }
@@ -383,6 +402,9 @@ class _AppMenuScopeState extends State<AppMenuScope> {
         !_tickersEnabled || _isRouteCoveredByAnotherRoute(_modalRoute);
     final snapshot = List<_ActiveMenuSession>.of(_sessions);
     for (final session in snapshot) {
+      if (_tickersEnabled && session.closing && session.allowConcurrentClose) {
+        continue;
+      }
       if (!session.closing) {
         session.dismiss(immediate: forceCleanup, deferHostCleanup: defer);
       }
@@ -437,6 +459,7 @@ Future<void> showAppMenu<T>({
   double minWidth = 168.0,
   int? dragPointer,
   bool centerHorizontally = false,
+  Set<T> concurrentCloseFor = const {},
 }) async {
   void clearStaleDragStart() {
     if (dragPointer != null && activeTactileDragStart?.$1 == dragPointer) {
@@ -551,6 +574,9 @@ Future<void> showAppMenu<T>({
         dragPointer: dragPointer,
         centerHorizontally: centerHorizontally,
         onDismissed: (T? picked) {
+          if (picked != null && concurrentCloseFor.contains(picked)) {
+            session.allowConcurrentClose = true;
+          }
           if (!completer.isCompleted) {
             completer.complete(picked);
           }
@@ -635,22 +661,25 @@ class _ActiveMenuSession {
     required this.modalRoute,
     required this.onCleanupHost,
     required this.onRequestClose,
+    this.isSubmenu = false,
     this.pendingDragPointer,
     this.handoffClosingSession,
   });
 
-  final RenderObject triggerRenderObject;
+  final RenderObject? triggerRenderObject;
   final AppMenuScopeController? scope;
   final ModalRoute<dynamic>? modalRoute;
   final void Function(bool defer) onCleanupHost;
   final void Function({Object? result, bool immediate, bool deferHostCleanup})
   onRequestClose;
+  final bool isSubmenu;
   final int? pendingDragPointer;
   _ActiveMenuSession? handoffClosingSession;
 
   bool closing = false;
   bool cleaned = false;
   bool dragPointerEnded = false;
+  bool allowConcurrentClose = false;
   bool _pendingPointerAttached = false;
   bool _routeListenersAttached = false;
   ValueListenable<bool>? _userGestureNotifier;
@@ -798,6 +827,10 @@ class _ActiveMenuSession {
     detachPendingPointerListener();
     _detachFallbackRouteListeners();
     _removeHistoryEntry(defer: defer);
+    if (isSubmenu) {
+      onCleanupHost(defer);
+      return;
+    }
     final previous = handoffClosingSession;
     handoffClosingSession = null;
     if (identical(_activeSession, this)) {
@@ -852,6 +885,9 @@ class _AppMenu<T> extends StatefulWidget {
     required this.resolveHostRenderBox,
     required this.dragPointer,
     required this.centerHorizontally,
+    this.isSubmenu = false,
+    this.openedByDwell = false,
+    this.onMorphProgress,
     required this.onDismissed,
     required this.onEntryDisposeReady,
   });
@@ -868,6 +904,9 @@ class _AppMenu<T> extends StatefulWidget {
   final RenderBox? Function() resolveHostRenderBox;
   final int? dragPointer;
   final bool centerHorizontally;
+  final bool isSubmenu;
+  final bool openedByDwell;
+  final ValueNotifier<double>? onMorphProgress;
   final ValueChanged<T?> onDismissed;
   final void Function({bool deferHostCleanup}) onEntryDisposeReady;
 
@@ -985,6 +1024,34 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     _cleanedNotifier,
   ]);
 
+  static const SpringDescription _pressReleaseSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 320.0,
+    damping: 28.0,
+  );
+
+  static const double _submenuExtraWidth = 24.0;
+  static const double _submenuRecedeScale = 0.04;
+  static const double _submenuRecedeDim = 0.10;
+  static const Duration _submenuDwellDuration = Duration(milliseconds: 380);
+
+  Timer? _submenuDwellTimer;
+  _ActiveMenuSession? _childSession;
+  Widget? _childMenu;
+  int? _coveredSubmenuIndex;
+  double _coveredSubmenuTop = 0.0;
+  bool _suppressPrimaryOutsideDismiss = false;
+  late bool _openedByDwell = widget.openedByDwell;
+  final ValueNotifier<double> _childMorphProgress = ValueNotifier<double>(0.0);
+  late final Animation<double> _submenuArrowTurns = _heightMorph.drive(
+    Tween<double>(begin: 0.0, end: 0.25),
+  );
+
+  bool get _hasOpenChild =>
+      _childSession != null &&
+      !_childSession!.closing &&
+      !_childSession!.cleaned;
+
   List<Rect> _itemRects = const <Rect>[];
   Size _menuSize = Size.zero;
   Rect? _targetRect;
@@ -1009,6 +1076,10 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
   }
 
   void _syncAnchorMorph() {
+    if (widget.isSubmenu) {
+      widget.onMorphProgress?.value = _rawMorphProgress;
+      return;
+    }
     if (!mounted || !identical(_activeSession, widget.session)) return;
     activeAppMenuMorph.value = (
       widget.session.triggerRenderObject,
@@ -1033,6 +1104,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
   int? _handoffPointer;
   Offset? _handoffPosition;
   bool _suppressInitialHoverHaptic = false;
+  bool _suppressNextTileTap = false;
   int? _hoveredIndex;
   int? _pressedScrollableIndex;
   bool _committed = false;
@@ -1195,6 +1267,13 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     // 放行 Dock 栏命中后，仍需在全局指针入口同步收起菜单；非 Dock 外部区域则由底层
     // 选择性遮罩拦截并触发收起，不向底层课表/按钮穿透。
     if (event is PointerDownEvent && !widget.session.closing && !_committed) {
+      if (_hasOpenChild || _suppressPrimaryOutsideDismiss) {
+        // 子级菜单打开时，点外部区域只收起子级菜单、保留父级菜单；点 Dock 切页则级联收起。
+        if (_isDockHit(event.position)) {
+          widget.session.dismiss();
+        }
+        return;
+      }
       if (_activePointer != null || _isInsideVisualCard(event.position)) {
         return;
       }
@@ -1292,34 +1371,40 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
       widget.onDismissed(null);
     }
     _morphGeometryListenable.removeListener(_syncAnchorMorph);
-    final triggerRo = widget.session.triggerRenderObject;
-    final canClearMorph =
-        identical(_activeSession, widget.session) ||
-        identical(_activeSession?.state, this) ||
-        _activeSession == null;
-    if (canClearMorph && identical(activeAppMenuMorph.value.$1, triggerRo)) {
-      if (_isInBuildPhase()) {
-        Future<void>.microtask(() {
-          if ((identical(_activeSession, widget.session) ||
-                  _activeSession == null) &&
-              identical(activeAppMenuMorph.value.$1, triggerRo)) {
-            activeAppMenuMorph.value = (null, 0.0);
-          }
-        });
-      } else {
-        activeAppMenuMorph.value = (null, 0.0);
+    _childSession?.cleanupEntry(deferHostCleanup: true);
+    _childSession = null;
+    if (!widget.isSubmenu) {
+      final triggerRo = widget.session.triggerRenderObject;
+      final canClearMorph =
+          identical(_activeSession, widget.session) ||
+          identical(_activeSession?.state, this) ||
+          _activeSession == null;
+      if (canClearMorph && identical(activeAppMenuMorph.value.$1, triggerRo)) {
+        if (_isInBuildPhase()) {
+          Future<void>.microtask(() {
+            if ((identical(_activeSession, widget.session) ||
+                    _activeSession == null) &&
+                identical(activeAppMenuMorph.value.$1, triggerRo)) {
+              activeAppMenuMorph.value = (null, 0.0);
+            }
+          });
+        } else {
+          activeAppMenuMorph.value = (null, 0.0);
+        }
       }
-    }
-    if (identical(_activeSession?.state, this)) {
-      _activeSession?.state = null;
-      _activeSession = null;
+      if (identical(_activeSession?.state, this)) {
+        _activeSession?.state = null;
+        _activeSession = null;
+      }
     }
     if (identical(widget.session.state, this)) {
       widget.session.state = null;
     }
     _rubberAnim.removeListener(_syncRubberOffset);
+    _submenuDwellTimer?.cancel();
     _cleanedNotifier.dispose();
     _highlightedIndex.dispose();
+    _childMorphProgress.dispose();
     _rubberOffset.dispose();
     _scrollController.dispose();
     _widthMorph.dispose();
@@ -1339,6 +1424,122 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
         for (var i = 0; i < widget.items.length; i++)
           GlobalKey(debugLabel: 'menu-item-$i'),
       ]);
+  }
+
+  void _pushSubmenu(int index, AppMenuItem<T> item, {int? dwellPointer}) {
+    if (_committed || _closing || !mounted || _hasOpenChild) return;
+    final target = _targetRect;
+    if (target == null || index < 0 || index >= _itemRects.length) return;
+    final scrollY = _scrollController.hasClients
+        ? _scrollController.offset
+        : 0.0;
+    final rowRect = _itemRects[index];
+    final rowTopInCard = rowRect.top - scrollY;
+    final anchorRect = Rect.fromLTWH(
+      target.left,
+      math.max(8.0, target.top + rowTopInCard - 4.0),
+      target.width,
+      rowRect.height + 8.0,
+    );
+
+    _submenuDwellTimer?.cancel();
+    _hoveredIndex = null;
+    _pressedScrollableIndex = null;
+    _highlightedIndex.value = null;
+    _hidePill();
+
+    final childItems = <AppMenuItem<T>>[
+      item,
+      AppMenuItem<T>.divider(),
+      ...item.children!,
+    ];
+    final childKey = GlobalKey<_AppMenuState<T>>();
+    late final _ActiveMenuSession childSession;
+    childSession = _ActiveMenuSession(
+      triggerRenderObject: null,
+      scope: widget.session.scope,
+      modalRoute: widget.session.modalRoute,
+      isSubmenu: true,
+      pendingDragPointer: dwellPointer,
+      onCleanupHost: (bool defer) {
+        void clearChild() {
+          if (_disposed || !mounted) return;
+          if (!identical(_childSession, childSession)) return;
+          _childMorphProgress.value = 0.0;
+          setState(() {
+            _childSession = null;
+            _childMenu = null;
+            _coveredSubmenuIndex = null;
+          });
+        }
+
+        if (defer) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => clearChild());
+        } else {
+          clearChild();
+        }
+      },
+      onRequestClose:
+          ({
+            Object? result,
+            bool immediate = false,
+            bool deferHostCleanup = false,
+          }) {
+            if (result == null) {
+              _suppressPrimaryOutsideDismiss = true;
+              Future<void>.microtask(() {
+                _suppressPrimaryOutsideDismiss = false;
+              });
+            }
+            final state = childKey.currentState;
+            if (state != null) {
+              state.closeWithResult(
+                result as T?,
+                immediate: immediate,
+                deferHostCleanup: deferHostCleanup,
+              );
+            } else {
+              if (result != null && !widget.session.closing) {
+                widget.session.dismiss(result: result);
+              }
+              childSession.cleanupEntry(deferHostCleanup: deferHostCleanup);
+            }
+          },
+    );
+
+    final childWidget = _AppMenu<T>(
+      key: childKey,
+      session: childSession,
+      items: childItems,
+      maxHeight: widget.maxHeight,
+      anchor: anchorRect,
+      anchorRadius: 20.0,
+      minWidth: target.width + _submenuExtraWidth,
+      overlaySize: widget.overlaySize,
+      layerLink: widget.layerLink,
+      resolveHostRenderBox: widget.resolveHostRenderBox,
+      dragPointer: dwellPointer,
+      centerHorizontally: false,
+      isSubmenu: true,
+      openedByDwell: dwellPointer != null,
+      onMorphProgress: _childMorphProgress,
+      onDismissed: (T? picked) {
+        if (picked != null && !widget.session.closing) {
+          widget.session.dismiss(result: picked);
+        }
+      },
+      onEntryDisposeReady: ({bool deferHostCleanup = false}) {
+        childSession.cleanupEntry(deferHostCleanup: deferHostCleanup);
+      },
+    );
+
+    childSession.attach();
+    setState(() {
+      _childSession = childSession;
+      _childMenu = childWidget;
+      _coveredSubmenuIndex = index;
+      _coveredSubmenuTop = rowTopInCard;
+    });
   }
 
   Rect _computeTargetRect(Size menuSize) {
@@ -1558,8 +1759,11 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
       _pressLift.value = target;
       return;
     }
+    final spring = target < _pressLift.value
+        ? _pressReleaseSpring
+        : _presenceSpring;
     _pressLift.animateWith(
-      SpringSimulation(_presenceSpring, _pressLift.value, target, 0.0),
+      SpringSimulation(spring, _pressLift.value, target, 0.0),
     );
   }
 
@@ -1664,8 +1868,12 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
 
   void _updateHoverState(int? nextIndex, {required bool hapticOnSwitch}) {
     if (nextIndex == _hoveredIndex) return;
+    _submenuDwellTimer?.cancel();
     final wasNull = _hoveredIndex == null;
     _hoveredIndex = nextIndex;
+    if (nextIndex != 0) {
+      _openedByDwell = false;
+    }
     if (!_isScrollable) {
       _highlightedIndex.value = nextIndex;
     }
@@ -1674,15 +1882,54 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
       _suppressInitialHoverHaptic = false;
       if (shouldHaptic) _hapticTick();
       _showPillAt(_itemRects[nextIndex], immediate: wasNull);
+      final pointer = _activePointer;
+      final item = widget.items[nextIndex];
+      if (!widget.isSubmenu &&
+          pointer != null &&
+          item.isSubmenu &&
+          !_hasOpenChild) {
+        _submenuDwellTimer = Timer(_submenuDwellDuration, () {
+          if (_disposed ||
+              !mounted ||
+              _committed ||
+              _closing ||
+              _activePointer != pointer ||
+              _hoveredIndex != nextIndex ||
+              _hasOpenChild) {
+            return;
+          }
+          _activePointer = null;
+          _handoffPointer = null;
+          _handoffPosition = null;
+          _setPressLift(0.0);
+          _springRubberHome();
+          _pushSubmenu(nextIndex, item, dwellPointer: pointer);
+        });
+      }
     } else {
       _hidePill();
     }
   }
 
   void _commitSelection(int index) {
-    if (_committed || !mounted) return;
+    if (_committed || !mounted || index < 0 || index >= widget.items.length) {
+      return;
+    }
     final item = widget.items[index];
     if (item.isDivider || !item.enabled) return;
+    if (widget.isSubmenu && index == 0) {
+      // 长按停留刚把二级菜单展开就立刻在标题上松手：保持展开，不要瞬间又收起。
+      if (_openedByDwell) {
+        _openedByDwell = false;
+        return;
+      }
+      widget.session.dismiss();
+      return;
+    }
+    if (item.isSubmenu) {
+      _pushSubmenu(index, item);
+      return;
+    }
     if (_isScrollable && _pressedScrollableIndex != index) {
       _pressedScrollableIndex = index;
       _highlightedIndex.value = index;
@@ -1697,6 +1944,10 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     bool deferHostCleanup = false,
   }) {
     final defer = deferHostCleanup || _isInBuildPhase();
+    final child = _childSession;
+    if (child != null && !child.closing) {
+      child.dismiss(immediate: immediate, deferHostCleanup: defer);
+    }
     if (!mounted) {
       widget.onDismissed(picked);
       widget.onEntryDisposeReady(deferHostCleanup: defer);
@@ -1708,6 +1959,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     }
     _closePeakMorph = _rawMorphProgress;
     _closing = true;
+    _submenuDwellTimer?.cancel();
     _committed = true;
     _activePointer = null;
     _handoffPointer = null;
@@ -1833,12 +2085,15 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
 
   void _onPointerUp(PointerUpEvent event) {
     if (_activePointer != event.pointer) return;
+    _submenuDwellTimer?.cancel();
     _activePointer = null;
     final picked = _hoveredIndex;
     _springRubberHome();
     _setPressLift(0.0);
     if (_isScrollable) return;
     if (picked != null) {
+      _suppressNextTileTap = true;
+      Future<void>.microtask(() => _suppressNextTileTap = false);
       _commitSelection(picked);
       return;
     }
@@ -1848,6 +2103,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
 
   void _onPointerCancel(PointerCancelEvent event) {
     if (_activePointer != event.pointer) return;
+    _submenuDwellTimer?.cancel();
     _activePointer = null;
     _springRubberHome();
     _setPressLift(0.0);
@@ -1872,6 +2128,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
 
   void _dismissFromBarrier() {
     if (widget.session.closing || _committed) return;
+    if (_hasOpenChild || _suppressPrimaryOutsideDismiss) return;
     if (_activePointer != null) return;
     widget.session.dismiss();
   }
@@ -1946,7 +2203,10 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
                   for (var i = 0; i < widget.items.length; i++)
                     KeyedSubtree(
                       key: _itemKeys[i],
-                      child: _buildItemContent(divider, i),
+                      child: Opacity(
+                        opacity: _coveredSubmenuIndex == i ? 0.0 : 1.0,
+                        child: _buildItemContent(divider, i),
+                      ),
                     ),
                 ],
               ),
@@ -2062,11 +2322,49 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
         alignY: alignY,
         liftSpan: liftSpan,
         isScrollable: _isScrollable,
+        isSubmenu: widget.isSubmenu,
         cardColor: scheme.surfaceContainerLowest,
         borderColor: scheme.outlineVariant,
         child: interactiveCard,
       ),
     );
+    final hasChildMenu = _childMenu != null;
+    final Widget primaryCardVisual = !hasChildMenu
+        ? morphCard
+        : ValueListenableBuilder<double>(
+            valueListenable: _childMorphProgress,
+            builder: (context, progress, child) {
+              final t = progress.clamp(0.0, 1.0);
+              final scale = 1.0 - _submenuRecedeScale * t;
+              return Transform(
+                transform: Matrix4.diagonal3Values(scale, scale, 1.0),
+                alignment: _alignX >= 0
+                    ? Alignment.topRight
+                    : Alignment.topLeft,
+                origin: Offset(0, _coveredSubmenuTop),
+                child: Stack(
+                  children: <Widget>[
+                    child!,
+                    if (t > 0.001)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: scheme.surface.withValues(
+                                alpha: _submenuRecedeDim * t,
+                              ),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+            child: IgnorePointer(ignoring: true, child: morphCard),
+          );
+
     final layerLink = widget.layerLink;
     final Widget positionedCard = layerLink != null
         ? Positioned(
@@ -2078,7 +2376,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
               link: layerLink,
               showWhenUnlinked: false,
               offset: targetRect.topLeft,
-              child: morphCard,
+              child: primaryCardVisual,
             ),
           )
         : Positioned(
@@ -2086,7 +2384,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
             top: targetRect.top,
             width: targetRect.width,
             height: targetRect.height,
-            child: morphCard,
+            child: primaryCardVisual,
           );
 
     return Positioned.fill(
@@ -2100,6 +2398,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
             ),
           ),
           positionedCard,
+          ?_childMenu,
         ],
       ),
     );
@@ -2119,7 +2418,14 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
       index: index,
       highlightedIndex: _highlightedIndex,
       showCapsule: _isScrollable,
-      onTap: () => _commitSelection(index),
+      arrowTurns: widget.isSubmenu && index == 0 ? _submenuArrowTurns : null,
+      onTap: () {
+        if (_suppressNextTileTap) {
+          _suppressNextTileTap = false;
+          return;
+        }
+        _commitSelection(index);
+      },
       onPressChanged: (pressed) {
         if (!_isScrollable || _committed || !mounted) return;
         _pressedScrollableIndex = pressed ? index : null;
@@ -2148,6 +2454,7 @@ class _MenuMorphBox extends SingleChildRenderObjectWidget {
     required this.alignY,
     required this.liftSpan,
     required this.isScrollable,
+    this.isSubmenu = false,
     required this.cardColor,
     required this.borderColor,
     required super.child,
@@ -2169,6 +2476,7 @@ class _MenuMorphBox extends SingleChildRenderObjectWidget {
   final double alignY;
   final double liftSpan;
   final bool isScrollable;
+  final bool isSubmenu;
   final Color cardColor;
   final Color borderColor;
 
@@ -2190,6 +2498,7 @@ class _MenuMorphBox extends SingleChildRenderObjectWidget {
     alignY: alignY,
     liftSpan: liftSpan,
     isScrollable: isScrollable,
+    isSubmenu: isSubmenu,
     cardColor: cardColor,
     borderColor: borderColor,
   );
@@ -2216,6 +2525,7 @@ class _MenuMorphBox extends SingleChildRenderObjectWidget {
       alignY: alignY,
       liftSpan: liftSpan,
       isScrollable: isScrollable,
+      isSubmenu: isSubmenu,
       cardColor: cardColor,
       borderColor: borderColor,
     );
@@ -2277,6 +2587,7 @@ class RenderMenuMorphBox extends RenderProxyBox {
     required this._alignY,
     required this._liftSpan,
     required this._isScrollable,
+    this._isSubmenu = false,
     required this._cardColor,
     required this._borderColor,
   });
@@ -2297,6 +2608,7 @@ class RenderMenuMorphBox extends RenderProxyBox {
   double _alignY;
   double _liftSpan;
   bool _isScrollable;
+  bool _isSubmenu;
   Color _cardColor;
   Color _borderColor;
 
@@ -2377,6 +2689,7 @@ class RenderMenuMorphBox extends RenderProxyBox {
     required double alignY,
     required double liftSpan,
     required bool isScrollable,
+    bool isSubmenu = false,
     required Color cardColor,
     required Color borderColor,
   }) {
@@ -2403,6 +2716,7 @@ class RenderMenuMorphBox extends RenderProxyBox {
         _alignY != alignY ||
         _liftSpan != liftSpan ||
         _isScrollable != isScrollable ||
+        _isSubmenu != isSubmenu ||
         _cardColor != cardColor ||
         _borderColor != borderColor;
 
@@ -2421,6 +2735,7 @@ class RenderMenuMorphBox extends RenderProxyBox {
     _alignY = alignY;
     _liftSpan = liftSpan;
     _isScrollable = isScrollable;
+    _isSubmenu = isSubmenu;
     _cardColor = cardColor;
     _borderColor = borderColor;
 
@@ -2482,11 +2797,17 @@ class RenderMenuMorphBox extends RenderProxyBox {
 
     final cleaned = _isCleaned();
     final shellU = (fadeMorph / 0.18).clamp(0.0, 1.0);
-    final shellAlpha = cleaned ? 0.0 : Curves.easeOut.transform(shellU);
+    final shellAlpha = cleaned
+        ? 0.0
+        : _isSubmenu
+        ? 1.0
+        : Curves.easeOut.transform(shellU);
 
     final contentU = ((fadeMorph - 0.06) / 0.42).clamp(0.0, 1.0);
     final contentAlpha = cleaned
         ? 0.0
+        : _isSubmenu
+        ? 1.0
         : Curves.easeOutCubic.transform(contentU);
 
     final targetSize = _targetRect.size;
@@ -2546,7 +2867,9 @@ class RenderMenuMorphBox extends RenderProxyBox {
                 0.58)
             .clamp(0.60, 0.86);
     final scaleMorph = rawAvg.clamp(-0.04, 1.15);
-    final openScale = lerpDouble(startContentScale, 1.0, scaleMorph) ?? 1.0;
+    final openScale = _isSubmenu
+        ? 1.0
+        : (lerpDouble(startContentScale, 1.0, scaleMorph) ?? 1.0);
     final contentScale = math.max(0.1, openScale * interactiveScale);
 
     final childAnchor = Offset(targetSize.width * ax, targetSize.height * ay);
@@ -2554,8 +2877,14 @@ class RenderMenuMorphBox extends RenderProxyBox {
       lerpDouble(finalLocalRect.left, finalLocalRect.right, ax)!,
       lerpDouble(finalLocalRect.top, finalLocalRect.bottom, ay)!,
     );
-    final dx = rectAnchor.dx - contentScale * childAnchor.dx;
-    final dy = rectAnchor.dy - contentScale * childAnchor.dy;
+    final dx = _isSubmenu
+        ? finalLocalRect.left
+        : rectAnchor.dx - contentScale * childAnchor.dx;
+    final dy = _isSubmenu
+        ? (_alignY < 0
+              ? finalLocalRect.top
+              : finalLocalRect.bottom - contentScale * targetSize.height)
+        : rectAnchor.dy - contentScale * childAnchor.dy;
     final childTransform = Matrix4.identity()
       ..translateByDouble(dx, dy, 0.0, 1.0)
       ..scaleByDouble(contentScale, contentScale, 1.0, 1.0);
@@ -2786,6 +3115,7 @@ class _MenuTile<T> extends StatefulWidget {
     required this.index,
     required this.highlightedIndex,
     required this.showCapsule,
+    this.arrowTurns,
     required this.onTap,
     required this.onPressChanged,
   });
@@ -2797,6 +3127,7 @@ class _MenuTile<T> extends StatefulWidget {
   /// 长菜单不可滑动切换，按住/选中条目时直接在条目内绘制与短菜单同源的选择胶囊；
   /// 已选中的常态条目保持自身高亮与对勾指示，无需常驻胶囊。
   final bool showCapsule;
+  final Animation<double>? arrowTurns;
   final VoidCallback onTap;
   final ValueChanged<bool> onPressChanged;
 
@@ -2853,42 +3184,69 @@ class _MenuTileState<T> extends State<_MenuTile<T>> {
         ? (highlighted ? scheme.primary : scheme.onSurfaceVariant)
         : theme.hintColor;
     final fontWeight = highlighted ? FontWeight.w600 : FontWeight.normal;
-    final tileBody = Align(
-      alignment: Alignment.centerLeft,
-      widthFactor: 1.0,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: 18 - _kMenuPillHorizontalInset,
-          vertical: 12 - _kMenuPillVerticalInset,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            if (item.icon != null) ...<Widget>[
-              Transform.scale(
-                scale: _hovered ? 1.08 : 1.0,
-                child: Icon(item.icon, size: 18, color: iconColor),
-              ),
-              const SizedBox(width: 12),
-            ],
-            Flexible(
-              child: Text(
-                item.label,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 14,
-                  color: color,
-                  fontWeight: fontWeight,
-                ),
+    final showChevron = item.isSubmenu || widget.arrowTurns != null;
+    final Widget? chevronIcon = showChevron
+        ? Icon(Icons.chevron_right_rounded, size: 18, color: iconColor)
+        : null;
+    final row = Row(
+      mainAxisSize: showChevron ? MainAxisSize.max : MainAxisSize.min,
+      children: <Widget>[
+        if (item.icon != null) ...<Widget>[
+          Transform.scale(
+            scale: _hovered ? 1.08 : 1.0,
+            child: Icon(item.icon, size: 18, color: iconColor),
+          ),
+          const SizedBox(width: 12),
+        ],
+        if (showChevron)
+          Expanded(
+            child: Text(
+              item.label,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 14,
+                color: color,
+                fontWeight: fontWeight,
               ),
             ),
-            if (item.trailing != null) ...<Widget>[
-              const SizedBox(width: 16),
-              item.trailing!,
-            ],
-          ],
-        ),
+          )
+        else
+          Flexible(
+            child: Text(
+              item.label,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 14,
+                color: color,
+                fontWeight: fontWeight,
+              ),
+            ),
+          ),
+        if (item.trailing != null) ...<Widget>[
+          const SizedBox(width: 12),
+          item.trailing!,
+        ],
+        if (chevronIcon != null) ...<Widget>[
+          const SizedBox(width: 10),
+          if (widget.arrowTurns != null)
+            RotationTransition(turns: widget.arrowTurns!, child: chevronIcon)
+          else
+            chevronIcon,
+        ],
+      ],
+    );
+    final tileBody = Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: 18 - _kMenuPillHorizontalInset,
+        vertical: 12 - _kMenuPillVerticalInset,
       ),
+      child: showChevron
+          ? row
+          : Align(
+              alignment: Alignment.centerLeft,
+              widthFactor: 1.0,
+              child: row,
+            ),
     );
     return InkWell(
       // 彻底屏蔽旧版 Material 水波纹与灰底阴影，仅留无障碍与可测试句柄，高亮全权交给滑动/选择胶囊。

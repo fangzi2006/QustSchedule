@@ -20,6 +20,7 @@ import 'package:qustschedule/pages/settings_page.dart';
 import 'package:qustschedule/pages/timetable_edit_page.dart';
 import 'package:qustschedule/pages/timetable_list_page.dart';
 import 'package:qustschedule/pages/update_proxy_page.dart';
+import 'package:qustschedule/src/schedule_engine/schedule_overlay.dart';
 import 'package:qustschedule/src/timetable.dart';
 import 'package:qustschedule/theme/app_theme.dart';
 import 'package:qustschedule/widgets/app_bottom_sheet.dart';
@@ -705,11 +706,10 @@ void main() {
         // 2. 调课页右侧删除按钮直接删除，不弹出修改底部弹窗。
         final rescheduleModel = buildModel();
         rescheduleModel.hydrateForTest(schedule: sparseSchedule(), week: 1);
-        await rescheduleModel.addReschedule(
-          fromMonth: 10,
-          fromDay: 1,
-          toMonth: 10,
-          toDay: 8,
+        await rescheduleModel.scheduleOverlay.addDayOverride(
+          mode: DayOverrideMode.moveDate,
+          startDateIso: '2026-10-01',
+          targetDateIso: '2026-10-08',
         );
         await tester.pumpWidget(
           MaterialApp(
@@ -721,7 +721,7 @@ void main() {
 
         await tester.tap(find.byIcon(Icons.delete_outline_rounded).first);
         await tester.pumpAndSettle();
-        expect(rescheduleModel.reschedules, isEmpty);
+        expect(rescheduleModel.scheduleOverlay.overlay.dayOverrides, isEmpty);
         expect(find.byType(BottomSheet), findsNothing);
 
         // 3. 教务地址页内置默认地址无删除按钮；自定义地址右侧删除按钮只弹「删除教务地址」，不触发「切换教务地址」。
