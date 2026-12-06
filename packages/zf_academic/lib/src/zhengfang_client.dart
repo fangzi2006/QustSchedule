@@ -661,7 +661,8 @@ class ZhengfangClient {
     lastScheduleRows = rows;
     final entries = jsonSchedule(rows);
     // 备注：实践课程 / 其他课程（sjkList，可能没有——取不到就是空，不影响主流程）。
-    final remarkRows = listRowsOrEmpty(page.body, const ['sjkList', 'data']);
+    final remarkRows =
+        listRowsOrEmpty(page.body, const ['sjkList', 'sjk_list']);
     lastScheduleRemarkRows = remarkRows;
     final remarks = jsonScheduleRemarks(remarkRows);
     _debug('schedule:parsed', <String, Object?>{

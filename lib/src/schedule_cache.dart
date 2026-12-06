@@ -114,44 +114,55 @@ class FileScheduleCache implements ScheduleCache {
   // Schedule ↔ JSON（zf_academic 的模型没有自带 toJson，序列化收敛在这里）
   // -------------------------------------------------------------------------
 
-  static Map<String, Object?> _scheduleToJson(Schedule schedule) =>
-      <String, Object?>{
-        'termId': schedule.termId,
-        'maxWeeks': schedule.maxWeeks,
-        'entries': <Object?>[
-          for (final entry in schedule.entries)
-            <String, Object?>{
-              'id': entry.id,
-              'name': entry.name,
-              'teacher': entry.teacher,
-              'location': entry.location,
-              'day': entry.day,
-              'startPeriod': entry.startPeriod,
-              'endPeriod': entry.endPeriod,
-              'weeks': entry.weeks,
-              if (entry.details != null)
-                'details': <Object?>[
-                  for (final detail in entry.details!)
-                    <String, Object?>{
-                      'id': detail.id,
-                      'label': detail.label,
-                      'value': detail.value,
-                    },
-                ],
-            },
-        ],
-        'remarks': <Object?>[
-          for (final remark in schedule.remarks)
-            <String, Object?>{
-              'practical': remark.practical,
-              'content': remark.content,
-              'courseName': remark.courseName,
-              'teacher': remark.teacher,
-              'weeks': remark.weeks,
-              'location': remark.location,
-            },
-        ],
-      };
+  static Map<String, Object?> _scheduleToJson(
+    Schedule schedule,
+  ) => <String, Object?>{
+    'termId': schedule.termId,
+    'maxWeeks': schedule.maxWeeks,
+    'entries': <Object?>[
+      for (final entry in schedule.entries)
+        <String, Object?>{
+          'id': entry.id,
+          'name': entry.name,
+          'teacher': entry.teacher,
+          'location': entry.location,
+          'day': entry.day,
+          'startPeriod': entry.startPeriod,
+          'endPeriod': entry.endPeriod,
+          'weeks': entry.weeks,
+          if (entry.courseKey != null) 'courseKey': entry.courseKey,
+          if (entry.courseCode != null) 'courseCode': entry.courseCode,
+          if (entry.classSectionId != null)
+            'classSectionId': entry.classSectionId,
+          if (entry.campus != null) 'campus': entry.campus,
+          if (entry.room != null) 'room': entry.room,
+          if (entry.rawWeeks != null) 'rawWeeks': entry.rawWeeks,
+          if (entry.teacherId != null) 'teacherId': entry.teacherId,
+          if (entry.courseNature != null) 'courseNature': entry.courseNature,
+          if (entry.examMethod != null) 'examMethod': entry.examMethod,
+          if (entry.details != null)
+            'details': <Object?>[
+              for (final detail in entry.details!)
+                <String, Object?>{
+                  'id': detail.id,
+                  'label': detail.label,
+                  'value': detail.value,
+                },
+            ],
+        },
+    ],
+    'remarks': <Object?>[
+      for (final remark in schedule.remarks)
+        <String, Object?>{
+          'practical': remark.practical,
+          'content': remark.content,
+          'courseName': remark.courseName,
+          'teacher': remark.teacher,
+          'weeks': remark.weeks,
+          'location': remark.location,
+        },
+    ],
+  };
 
   static Schedule? _scheduleFromJson(Object? raw) {
     if (raw is! Map<String, dynamic>) return null;
@@ -208,6 +219,15 @@ class FileScheduleCache implements ScheduleCache {
           endPeriod: endPeriod,
           weeks: weeks,
           details: details,
+          courseKey: _nullIfEmpty(item['courseKey']),
+          courseCode: _nullIfEmpty(item['courseCode']),
+          classSectionId: _nullIfEmpty(item['classSectionId']),
+          campus: _nullIfEmpty(item['campus']),
+          room: _nullIfEmpty(item['room']),
+          rawWeeks: _nullIfEmpty(item['rawWeeks']),
+          teacherId: _nullIfEmpty(item['teacherId']),
+          courseNature: _nullIfEmpty(item['courseNature']),
+          examMethod: _nullIfEmpty(item['examMethod']),
         ),
       );
     }

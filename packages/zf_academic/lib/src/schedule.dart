@@ -240,7 +240,8 @@ List<ScheduleEntry> jsonSchedule(List<Map<String, dynamic>> rows) {
     }
     final details = _scheduleDetails(row);
     final teacher = field(row, const ['xm', 'XM', 'jsxm']);
-    final campus = field(row, const ['xqmc', 'cdxqmc']);
+    final teacherId = field(row, const ['jgh_id', 'JGH_ID', 'jgh', 'JGH']);
+    final campus = field(row, const ['xqmc', 'cdxqmc', 'XQMC']);
     final room = field(row, const ['cdmc', 'CDMC', 'jxcdmc']);
     final location = [campus, room].where((part) => part.isNotEmpty).join(' ');
     final rawWeeks = field(row, const ['zcd', 'ZCD', 'weeks']);
@@ -252,13 +253,20 @@ List<ScheduleEntry> jsonSchedule(List<Map<String, dynamic>> rows) {
         value: rawWeeks.trim(),
       ));
     }
+    final classSectionId = field(row, const ['jxb_id', 'JXB_ID']);
+    final courseCode = field(row, const ['kch', 'KCH', 'kch_id', 'KCH_ID']);
+    final courseNature =
+        field(row, const ['kcxzmc', 'kcxz', 'KCXZ', 'kclbmc', 'kclb']);
+    final examMethod = field(row, const ['khfsmc', 'KHFSMC', 'khfs']);
     final courseKey = field(row, const [
-      'schedule_source_id',
+      'jxb_id',
+      'JXB_ID',
+      'jx0404id',
       'kcb_id',
       'kb_id',
-      'jxb_id',
-      'jx0404id',
+      'schedule_source_id',
       'kch_id',
+      'KCH_ID',
     ]);
     for (final (startPeriod, endPeriod) in spans) {
       result.add(ScheduleEntry(
@@ -269,6 +277,8 @@ List<ScheduleEntry> jsonSchedule(List<Map<String, dynamic>> rows) {
           '$startPeriod',
           '$endPeriod',
           rawWeeks,
+          teacher,
+          room,
         ]),
         name: name,
         details: details.isEmpty ? null : details,
@@ -278,6 +288,15 @@ List<ScheduleEntry> jsonSchedule(List<Map<String, dynamic>> rows) {
         startPeriod: startPeriod,
         endPeriod: endPeriod,
         weeks: weekList,
+        courseKey: courseKey.isEmpty ? null : courseKey,
+        courseCode: courseCode.isEmpty ? null : courseCode,
+        classSectionId: classSectionId.isEmpty ? null : classSectionId,
+        campus: campus.isEmpty ? null : campus,
+        room: room.isEmpty ? null : room,
+        rawWeeks: rawWeeks.isEmpty ? null : rawWeeks,
+        teacherId: teacherId.isEmpty ? null : teacherId,
+        courseNature: courseNature.isEmpty ? null : courseNature,
+        examMethod: examMethod.isEmpty ? null : examMethod,
       ));
     }
   }

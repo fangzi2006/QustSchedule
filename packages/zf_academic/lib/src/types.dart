@@ -116,6 +116,17 @@ final class ScheduleEntry {
   final int endPeriod;
   final List<int> weeks;
 
+  /// 教学班/课程级稳定键（优先 `jxb_id` > `jx0404id` > `kcb_id` > `kb_id` > `kch_id`）。
+  final String? courseKey;
+  final String? courseCode;
+  final String? classSectionId;
+  final String? campus;
+  final String? room;
+  final String? rawWeeks;
+  final String? teacherId;
+  final String? courseNature;
+  final String? examMethod;
+
   const ScheduleEntry({
     this.details,
     required this.id,
@@ -126,6 +137,15 @@ final class ScheduleEntry {
     required this.startPeriod,
     required this.endPeriod,
     required this.weeks,
+    this.courseKey,
+    this.courseCode,
+    this.classSectionId,
+    this.campus,
+    this.room,
+    this.rawWeeks,
+    this.teacherId,
+    this.courseNature,
+    this.examMethod,
   });
 }
 
