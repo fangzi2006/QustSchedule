@@ -109,15 +109,16 @@ class ScheduleController extends ChangeNotifier {
 
   void _onOverlayChanged() {
     if (_disposed) return;
-    _recomputeMaxWeekFromOverlay();
+    _maxWeek = _computeEffectiveMaxWeek(_schedule);
+    if (_week > _maxWeek) _setWeek(_maxWeek);
     _invalidateWeekCaches();
     notifyListeners();
   }
 
-  void _recomputeMaxWeekFromOverlay() {
-    var maxW = _schedule == null
+  int _computeEffectiveMaxWeek(Schedule? schedule) {
+    var maxW = schedule == null
         ? defaultMaxWeeks
-        : maxWeeksOf(_schedule!.entries);
+        : maxWeeksOf(schedule.entries);
     for (final c in _overlay.overlay.customCourses) {
       for (final w in c.weeks) {
         if (w > maxW) maxW = w;
@@ -127,7 +128,7 @@ class ScheduleController extends ChangeNotifier {
       final tw = lp.targetWeek;
       if (tw != null && tw > maxW) maxW = tw;
     }
-    if (maxW > _maxWeek) _maxWeek = maxW;
+    return maxW;
   }
 
   void setBlockedSync(DirtySyncDecision decision, Schedule fetched) {
@@ -419,7 +420,7 @@ class ScheduleController extends ChangeNotifier {
 
   void applyCalendar(Schedule schedule, {bool resetToToday = true}) {
     final DateTime? previousStart = _termStart;
-    _maxWeek = maxWeeksOf(schedule.entries);
+    _maxWeek = _computeEffectiveMaxWeek(schedule);
 
     final saved = _prefs.raw.termStartOf(schedule.termId);
     if (saved != null) {

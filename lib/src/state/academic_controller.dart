@@ -255,13 +255,17 @@ class AcademicController extends ChangeNotifier {
     final int resetEpoch = _resetEpoch;
     if (silentAutoSync) _activeQuietSyncTerm = target;
 
-    bool isStillValid() =>
+    bool canCache() =>
+        !_disposed && resetEpoch == _resetEpoch && !_isNeedLoginReader();
+
+    bool canDriveUi() =>
         !_disposed &&
         resetEpoch == _resetEpoch &&
         (!silentAutoSync || !_isNeedLoginReader()) &&
-        (!drivesUi || seq == _academicLoadSeq);
+        seq == _academicLoadSeq &&
+        (!silentAutoSync || academicTermId == target);
 
-    bool canCache() => isStillValid() && !_isNeedLoginReader();
+    bool isStillValid() => silentAutoSync ? canCache() : canDriveUi();
 
     bool startedUiLoading = false;
     try {
@@ -349,7 +353,6 @@ class AcademicController extends ChangeNotifier {
       }
 
       final bool isDebugCleared = _academicDataClearedForDebug;
-      _academicDataClearedForDebug = false;
 
       final outcome = await _fetchTermBundle(
         target,
@@ -359,8 +362,13 @@ class AcademicController extends ChangeNotifier {
         silentAutoSync: silentAutoSync,
       );
       if (!isStillValid()) return;
+      if (outcome.exams != null ||
+          outcome.grades != null ||
+          outcome.notEvaluated) {
+        _academicDataClearedForDebug = false;
+      }
 
-      final bool viewingNow = !silentAutoSync || academicTermId == target;
+      final bool viewingNow = canDriveUi();
       if (viewingNow &&
           (outcome.exams != null ||
               outcome.grades != null ||

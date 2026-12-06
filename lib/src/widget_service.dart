@@ -14,6 +14,7 @@ import 'package:zf_academic/zf_academic.dart';
 import 'app_model.dart';
 import 'diagnostics/diagnostic_models.dart';
 import 'reschedule.dart';
+import 'route_settled.dart';
 import 'schedule_engine/schedule_overlay.dart';
 import 'timetable.dart';
 import 'widget_gateway.dart';
@@ -93,7 +94,8 @@ class DesktopWidgetService {
        // ignore: prefer_initializing_formals
        _debounce = debounce,
        _nowOverride = now {
-    model.addListener(_onChanged);
+    model.scheduleState.addListener(_onChanged);
+    model.routeNotifier.addListener(_onChanged);
     model.academicNotifier.addListener(_onChanged);
     model.prefsNotifier.addListener(_onChanged);
     model.scheduleOverlay.addListener(_onChanged);
@@ -170,19 +172,37 @@ class DesktopWidgetService {
   Future<bool> _syncOnce({required bool force}) async {
     if (_disposed || !model.preferencesLoaded) return false;
     final epoch = _syncEpoch;
-    final snapshot = buildSnapshot();
-    if (snapshot == null) return false;
+    final prevFingerprint = _lastFingerprint;
+    final prevPayloadJson = _lastPayloadJson;
 
-    final sameFingerprint = snapshot.fingerprint == _lastFingerprint;
-    if (!force && sameFingerprint) {
-      return true;
+    // 生产环境将 18-20 周投影与 ~50KB JSON 编码卸载至后台 Isolate；测试替身直调 buildSnapshot 保持可观测。
+    final ({WidgetSnapshot snapshot, String? payloadJson}) computed;
+    if (_ownsGateway) {
+      final input = captureSnapshotInput();
+      if (input == null) return false;
+      computed = await runInBackground(
+        () => _buildWidgetPayload(
+          input.compute(),
+          force: force,
+          prevFingerprint: prevFingerprint,
+          prevPayloadJson: prevPayloadJson,
+        ),
+      );
+      if (_disposed || epoch != _syncEpoch) return false;
+    } else {
+      final snap = buildSnapshot();
+      if (snap == null) return false;
+      computed = _buildWidgetPayload(
+        snap,
+        force: force,
+        prevFingerprint: prevFingerprint,
+        prevPayloadJson: prevPayloadJson,
+      );
     }
 
-    // force=true 且指纹未变时直接复用上次已编码的 JSON 字符串，
-    // 既省去 UI 线程 ~50KB 二次 jsonEncode，又使原生 WidgetStore 命中 O(1) 原文缓存跳过解析与写盘。
-    final payloadJson = (sameFingerprint && _lastPayloadJson != null)
-        ? _lastPayloadJson!
-        : snapshot.toPayloadJson();
+    final payloadJson = computed.payloadJson;
+    if (payloadJson == null) return true;
+    final snapshot = computed.snapshot;
     final ok = await _gateway.syncSnapshot(payloadJson);
     if (_disposed || epoch != _syncEpoch) return ok;
     _lastSnapshot = snapshot;
@@ -260,6 +280,7 @@ class DesktopWidgetService {
         await active;
       } catch (_) {}
     }
+    if (_disposed) return;
     await _gateway.clearSnapshot();
   }
 
@@ -279,9 +300,11 @@ class DesktopWidgetService {
 
   void dispose() {
     _disposed = true;
+    _syncEpoch++;
     _timer?.cancel();
     _timer = null;
-    model.removeListener(_onChanged);
+    model.scheduleState.removeListener(_onChanged);
+    model.routeNotifier.removeListener(_onChanged);
     model.academicNotifier.removeListener(_onChanged);
     model.prefsNotifier.removeListener(_onChanged);
     model.scheduleOverlay.removeListener(_onChanged);
@@ -292,4 +315,20 @@ class DesktopWidgetService {
       }
     }
   }
+}
+
+({WidgetSnapshot snapshot, String? payloadJson}) _buildWidgetPayload(
+  WidgetSnapshot snapshot, {
+  required bool force,
+  required String? prevFingerprint,
+  required String? prevPayloadJson,
+}) {
+  final same = snapshot.fingerprint == prevFingerprint;
+  if (!force && same) return (snapshot: snapshot, payloadJson: null);
+  return (
+    snapshot: snapshot,
+    payloadJson: (same && prevPayloadJson != null)
+        ? prevPayloadJson
+        : snapshot.toPayloadJson(),
+  );
 }

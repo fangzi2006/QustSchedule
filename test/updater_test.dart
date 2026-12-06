@@ -283,55 +283,6 @@ void main() {
       await model.setAutoCheckUpdate(false);
       expect(model.autoCheckUpdate, isFalse);
     });
-
-    test('checkForUpdatesWithRetry：首次成功不重试、网络错误重试恢复与达上限返回错误', () async {
-      final okService = _MockRetryUpdateService(
-        results: const [UpdateCheckResult(status: UpdateStatus.hasUpdate)],
-      );
-      int delayCalls = 0;
-      final okResult = await okService.checkForUpdatesWithRetry(
-        currentVersion: '1.0.0',
-        selectedProxy: '',
-        delayFn: (_) async => delayCalls++,
-      );
-      expect(okResult.status, UpdateStatus.hasUpdate);
-      expect(okService.calls, 1);
-      expect(delayCalls, 0);
-
-      final recoverService = _MockRetryUpdateService(
-        results: const [
-          UpdateCheckResult(status: UpdateStatus.networkError),
-          UpdateCheckResult(status: UpdateStatus.hasUpdate),
-        ],
-      );
-      delayCalls = 0;
-      final recoverResult = await recoverService.checkForUpdatesWithRetry(
-        currentVersion: '1.0.0',
-        selectedProxy: '',
-        delayFn: (_) async => delayCalls++,
-      );
-      expect(recoverResult.status, UpdateStatus.hasUpdate);
-      expect(recoverService.calls, 2);
-      expect(delayCalls, 1);
-
-      final failService = _MockRetryUpdateService(
-        results: const [
-          UpdateCheckResult(status: UpdateStatus.networkError),
-          UpdateCheckResult(status: UpdateStatus.networkError),
-          UpdateCheckResult(status: UpdateStatus.networkError),
-        ],
-      );
-      delayCalls = 0;
-      final failResult = await failService.checkForUpdatesWithRetry(
-        currentVersion: '1.0.0',
-        selectedProxy: '',
-        maxRetries: 2,
-        delayFn: (_) async => delayCalls++,
-      );
-      expect(failResult.status, UpdateStatus.networkError);
-      expect(failService.calls, 3);
-      expect(delayCalls, 2);
-    });
   });
 
   group('更新界面交互 (Update UI Widgets)', () {
@@ -2362,23 +2313,6 @@ class _StagedUpdaterGateway extends FakeUpdaterGateway {
       return;
     }
     await super.install(file);
-  }
-}
-
-class _MockRetryUpdateService extends UpdateService {
-  _MockRetryUpdateService({required this.results});
-  final List<UpdateCheckResult> results;
-  int calls = 0;
-
-  @override
-  Future<UpdateCheckResult> checkForUpdatesWithFallback({
-    required String currentVersion,
-    required String selectedProxy,
-    List<String> backupProxies = const <String>[],
-  }) async {
-    final result = results[calls];
-    calls++;
-    return result;
   }
 }
 

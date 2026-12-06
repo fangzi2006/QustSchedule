@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../preferences_repository.dart';
 import '../safe_json_file.dart';
@@ -34,6 +35,7 @@ class DiagnosticController extends ChangeNotifier {
   Directory? _supportDir;
   SafeJsonFile? _logFile;
   Timer? _flushTimer;
+  bool _notifyScheduled = false;
   bool _disposed = false;
 
   static String _defaultSessionId() =>
@@ -51,6 +53,7 @@ class DiagnosticController extends ChangeNotifier {
     _supportDir = dir;
     final file = SafeJsonFile(
       File('${dir.path}${Platform.pathSeparator}debug-events.json'),
+      keepBackup: false,
     );
     await _loadPreviousSession(file);
     if (_disposed) return;
@@ -105,8 +108,27 @@ class DiagnosticController extends ChangeNotifier {
     if (_events.length > maxMemoryEvents) {
       _events.removeRange(0, _events.length - maxMemoryEvents);
     }
-    notifyListeners();
+    _notifySafely();
     _scheduleFlush();
+  }
+
+  void _notifySafely() {
+    if (_disposed || !hasListeners) return;
+    try {
+      if (SchedulerBinding.instance.schedulerPhase ==
+          SchedulerPhase.persistentCallbacks) {
+        if (_notifyScheduled) return;
+        _notifyScheduled = true;
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          _notifyScheduled = false;
+          if (!_disposed && hasListeners) notifyListeners();
+        });
+        return;
+      }
+    } on Error {
+      // 纯 Dart 单测未初始化 SchedulerBinding，直接同步通知。
+    }
+    notifyListeners();
   }
 
   void recordError(
@@ -231,6 +253,25 @@ class DiagnosticController extends ChangeNotifier {
           'hasBackup': hasBak,
         });
       }
+      final overlaysDir = Directory(
+        '${dir.path}${Platform.pathSeparator}schedule_overlays',
+      );
+      try {
+        if (await overlaysDir.exists()) {
+          await for (final entity in overlaysDir.list()) {
+            if (entity is! File || !entity.path.endsWith('.json')) continue;
+            final baseName = entity.uri.pathSegments.last;
+            final bytes = await entity.length();
+            final hasBak = await File('${entity.path}.bak').exists();
+            files.add(<String, Object?>{
+              'file': 'schedule_overlays/$baseName',
+              'exists': true,
+              'bytes': bytes,
+              'hasBackup': hasBak,
+            });
+          }
+        }
+      } catch (_) {}
     }
 
     var matched = 'none';

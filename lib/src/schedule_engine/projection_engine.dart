@@ -435,6 +435,17 @@ ResolvedWeekView projectScheduleWeek({
     final itemDateIso = formatIsoDate(itemDateUtc);
     final movedRule = moveOutByDateIso[itemDateIso];
 
+    final lp = item.originAnchor == null
+        ? null
+        : lessonPatchByOrigin[item.originAnchor!.key];
+    // 显式单次调课优先于整天调课，避免跨周单次补丁被原日期的整天调课吞掉。
+    if (lp != null && lp.hasTimeChange) {
+      if ((lp.targetWeek ?? item.week) == week) {
+        afterDayOverrides.add(item);
+      }
+      continue;
+    }
+
     if (movedRule != null) {
       // 该日被整天挪走：仅当目标日落在本周时投影进来
       final dstUtc = _parseIsoDateUtc(movedRule.targetDateIso ?? '');
@@ -457,16 +468,8 @@ ResolvedWeekView projectScheduleWeek({
     }
 
     // 未被挪走：仅保留原本就在本周、且当天未放假，或有跨周单次补丁指向本周的课
-    final lp = item.originAnchor == null
-        ? null
-        : lessonPatchByOrigin[item.originAnchor!.key];
     if (item.week == week) {
-      if (holidayDays.containsKey(item.day) && lp == null) continue;
-      if (holidayDays.containsKey(item.day) &&
-          lp != null &&
-          !lp.hasTimeChange) {
-        continue;
-      }
+      if (holidayDays.containsKey(item.day)) continue;
       afterDayOverrides.add(item);
     } else if (lp != null && lp.targetWeek == week) {
       afterDayOverrides.add(item);

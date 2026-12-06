@@ -142,28 +142,4 @@ class AcademicService {
       rethrow;
     }
   }
-
-  /// 随静默同步触发的非阻塞异步后台同步流水线。
-  ///
-  /// 全程静默（`reportReloginStage: false`）且独立捕获异常，绝不向上抛出阻碍主流程。
-  Future<void> syncCurrentTermAsync({
-    required String termId,
-    void Function()? onDataUpdated,
-    bool Function()? shouldCache,
-  }) async {
-    if (termId.isEmpty) return;
-    await Future.wait(<Future<dynamic>>[
-      fetchExams(
-        termId,
-        shouldCache: shouldCache,
-        reportReloginStage: false,
-      ).catchError((_) => const <ExamItem>[]),
-      fetchGrades(
-        termId,
-        shouldCache: shouldCache,
-        reportReloginStage: false,
-      ).catchError((_) => const <GradeItem>[]),
-    ]);
-    onDataUpdated?.call();
-  }
 }

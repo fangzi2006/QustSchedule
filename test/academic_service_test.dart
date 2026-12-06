@@ -160,59 +160,7 @@ void main() {
       },
     );
 
-    test(
-      'syncCurrentTermAsync updates in background and invokes callback',
-      () async {
-        var callbackCalled = false;
-
-        await academicService.syncCurrentTermAsync(
-          termId: '2026-2027-1',
-          onDataUpdated: () {
-            callbackCalled = true;
-          },
-        );
-
-        expect(callbackCalled, isTrue);
-        expect(backend.examsCount, equals(1));
-        expect(backend.gradesCount, equals(1));
-      },
-    );
-
-    test('syncCurrentTermAsync handles backend failures gracefully and calls callback', () async {
-      backend.examsBehavior = (_, _) =>
-          throw const AcademicError(ErrorCode.networkRetryable, 'net err');
-      backend.gradesBehavior = (_, _) =>
-          throw const AcademicError(ErrorCode.networkRetryable, 'net err');
-
-      var callbackCalled = false;
-      await academicService.syncCurrentTermAsync(
-        termId: '2026-2027-1',
-        onDataUpdated: () {
-          callbackCalled = true;
-        },
-      );
-
-      expect(callbackCalled, isTrue);
-    });
-
-    test(
-      'syncCurrentTermAsync with empty termId does not query backend',
-      () async {
-        var callbackCalled = false;
-        await academicService.syncCurrentTermAsync(
-          termId: '',
-          onDataUpdated: () {
-            callbackCalled = true;
-          },
-        );
-
-        expect(callbackCalled, isFalse);
-        expect(backend.examsCount, equals(0));
-        expect(backend.gradesCount, equals(0));
-      },
-    );
-
-    test('syncCurrentTermAsync handles session expired by auto relogin and updates cache', () async {
+    test('并发 fetchExams/fetchGrades 会话过期时合并为 1 次自动重登并更新缓存', () async {
       final creds = scheduleService.credentials;
       await creds.save(
         '${scheduleService.baseUrl.toLowerCase()}|20240001',
@@ -233,15 +181,11 @@ void main() {
         return sampleGrades();
       };
 
-      var callbackCalled = false;
-      await academicService.syncCurrentTermAsync(
-        termId: '2026-2027-1',
-        onDataUpdated: () {
-          callbackCalled = true;
-        },
-      );
+      await Future.wait(<Future<dynamic>>[
+        academicService.fetchExams('2026-2027-1', reportReloginStage: false),
+        academicService.fetchGrades('2026-2027-1', reportReloginStage: false),
+      ]);
 
-      expect(callbackCalled, isTrue);
       expect(backend.loginCount, equals(1), reason: '并发查询失效合并为 1 次重登');
       expect(backend.examsCount, equals(2));
       expect(backend.gradesCount, equals(2));

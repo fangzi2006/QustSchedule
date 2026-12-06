@@ -434,4 +434,24 @@ void main() {
     Navigator.of(tester.element(sliders.first)).pop();
     await tester.pumpAndSettle();
   });
+
+  test('外观滑块草稿仅通知 appearanceNotifier，不唤醒 prefsNotifier 与根 AppModel', () {
+    final model = _buildReadyModel();
+    addTearDown(model.dispose);
+
+    var rootNotifies = 0;
+    var prefsNotifies = 0;
+    var appearanceNotifies = 0;
+    model.addListener(() => rootNotifies++);
+    model.prefsNotifier.addListener(() => prefsNotifies++);
+    model.prefs.appearanceNotifier.addListener(() => appearanceNotifies++);
+
+    model.setCellHeight(72);
+    model.setCourseTextScale(1.15);
+    model.prefs.setAutoFitCellHeight(true);
+
+    expect(appearanceNotifies, 3);
+    expect(prefsNotifies, 0);
+    expect(rootNotifies, 0);
+  });
 }

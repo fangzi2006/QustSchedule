@@ -60,7 +60,8 @@ class FileScheduleOverlayStore implements ScheduleOverlayStore {
     }
     try {
       final res = await _fileFor(accountKey, termId).readJson(
-        isValid: (decoded) => ScheduleOverlay.fromJson(decoded) != null,
+        isValid: (decoded) =>
+            decoded is Map<String, dynamic> && decoded['termId'] is String,
       );
       final parsed = ScheduleOverlay.fromJson(res.data);
       if (parsed != null) return parsed;
@@ -71,9 +72,6 @@ class FileScheduleOverlayStore implements ScheduleOverlayStore {
   @override
   Future<void> save(ScheduleOverlay overlay) async {
     if (overlay.termId.isEmpty) return;
-    if (!_directory.existsSync()) {
-      await _directory.create(recursive: true);
-    }
     await _fileFor(
       overlay.accountKey,
       overlay.termId,

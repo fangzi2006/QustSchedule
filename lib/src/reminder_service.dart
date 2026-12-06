@@ -9,10 +9,16 @@ library;
 
 import 'dart:async';
 
+import 'package:zf_academic/zf_academic.dart';
+
 import 'app_model.dart';
 import 'diagnostics/diagnostic_models.dart';
 import 'reminder_gateway.dart';
 import 'reminder_planner.dart';
+import 'reschedule.dart';
+import 'route_settled.dart';
+import 'schedule_engine/schedule_overlay.dart';
+import 'timetable.dart';
 
 class ReminderService {
   ReminderService({
@@ -20,17 +26,20 @@ class ReminderService {
     ReminderGateway? gateway,
     Duration debounce = const Duration(milliseconds: 300),
     DateTime Function()? now,
-  }) : _gateway = gateway ?? const MethodChannelReminderGateway(),
+  }) : _ownsGateway = gateway == null,
+       _gateway = gateway ?? const MethodChannelReminderGateway(),
        // 命名参数不能以下划线开头，只能显式赋值（不是能写成 this._debounce）。
        // ignore: prefer_initializing_formals
        _debounce = debounce,
        _now = now ?? DateTime.now {
-    model.addListener(_onModelChanged);
+    model.scheduleState.addListener(_onModelChanged);
+    model.routeNotifier.addListener(_onModelChanged);
     model.prefsNotifier.addListener(_onModelChanged);
     model.scheduleOverlay.addListener(_onModelChanged);
   }
 
   final AppModel model;
+  final bool _ownsGateway;
   final ReminderGateway _gateway;
   final Duration _debounce;
   final DateTime Function() _now;
@@ -189,17 +198,35 @@ class ReminderService {
     if (!model.preferencesLoaded) return null;
 
     final epoch = _syncEpoch;
-    final plan = buildPlan();
-    if (plan == null) {
+    final input = _capturePlanInput();
+    if (input == null) {
       await _cancelIfNeeded();
       return null;
     }
 
-    if (!force && plan.fingerprint == _lastFingerprint) {
-      return _lastResult;
+    final prevFingerprint = _lastFingerprint;
+    final ({ReminderPlan plan, String? payloadJson}) computed;
+    if (_ownsGateway) {
+      computed = await runInBackground(
+        () => _buildReminderPayload(
+          input.compute(),
+          force: force,
+          prevFingerprint: prevFingerprint,
+        ),
+      );
+      if (_disposed || epoch != _syncEpoch) return null;
+    } else {
+      computed = _buildReminderPayload(
+        input.compute(),
+        force: force,
+        prevFingerprint: prevFingerprint,
+      );
     }
 
-    final result = await _gateway.sync(plan.toPayloadJson());
+    final payloadJson = computed.payloadJson;
+    if (payloadJson == null) return _lastResult;
+    final plan = computed.plan;
+    final result = await _gateway.sync(payloadJson);
     if (_disposed || epoch != _syncEpoch) return result;
     _cancelled = false;
     _lastResult = result;
@@ -222,21 +249,17 @@ class ReminderService {
     return result;
   }
 
-  /// 按当前课表与设置规划一次；条件不足时返回 null（表示应当取消）。
-  ///
-  /// 抽成公开方法是为了让单测能只验规划、不碰平台通道。
-  ReminderPlan? buildPlan() {
-    if (!model.preferencesLoaded) return null;
-    if (!model.reminderEnabled) return null;
+  _ReminderPlanInput? _capturePlanInput() {
+    if (!model.preferencesLoaded || !model.reminderEnabled) return null;
     final schedule = model.schedule;
     final termStart = model.termStart;
     if (schedule == null || termStart == null) return null;
-    return planCourseReminders(
-      entries: schedule.entries,
-      reschedules: model.reschedules,
+    return _ReminderPlanInput(
+      entries: List<ScheduleEntry>.unmodifiable(schedule.entries),
+      reschedules: List<RescheduleRule>.unmodifiable(model.reschedules),
       termStart: termStart,
-      timetables: model.timetables,
-      sectionCounts: model.sectionCounts,
+      timetables: List<Timetable>.unmodifiable(model.timetables),
+      sectionCounts: Map<PeriodGroup, int>.unmodifiable(model.sectionCounts),
       now: _now(),
       leadMinutes: model.reminderLeadMinutes,
       maxWeek: model.maxWeek,
@@ -246,6 +269,11 @@ class ReminderService {
       fluidUntilEnd: model.reminderFluidUntilEnd,
     );
   }
+
+  /// 按当前课表与设置规划一次；条件不足时返回 null（表示应当取消）。
+  ///
+  /// 抽成公开方法是为了让单测能只验规划、不碰平台通道。
+  ReminderPlan? buildPlan() => _capturePlanInput()?.compute();
 
   Future<void> _cancelIfNeeded() async {
     if (_cancelled) return;
@@ -378,7 +406,8 @@ class ReminderService {
     _syncEpoch++;
     _timer?.cancel();
     _timer = null;
-    model.removeListener(_onModelChanged);
+    model.scheduleState.removeListener(_onModelChanged);
+    model.routeNotifier.removeListener(_onModelChanged);
     model.prefsNotifier.removeListener(_onModelChanged);
     model.scheduleOverlay.removeListener(_onModelChanged);
     final queued = _queuedSyncCompleter;
@@ -394,4 +423,60 @@ class ReminderService {
       postCancel.complete(null);
     }
   }
+}
+
+class _ReminderPlanInput {
+  const _ReminderPlanInput({
+    required this.entries,
+    required this.reschedules,
+    required this.termStart,
+    required this.timetables,
+    required this.sectionCounts,
+    required this.now,
+    required this.leadMinutes,
+    required this.maxWeek,
+    required this.overlay,
+    required this.termId,
+    required this.style,
+    required this.fluidUntilEnd,
+  });
+
+  final List<ScheduleEntry> entries;
+  final List<RescheduleRule> reschedules;
+  final DateTime termStart;
+  final List<Timetable> timetables;
+  final Map<PeriodGroup, int> sectionCounts;
+  final DateTime now;
+  final int leadMinutes;
+  final int maxWeek;
+  final ScheduleOverlay overlay;
+  final String termId;
+  final ReminderStyle style;
+  final bool fluidUntilEnd;
+
+  ReminderPlan compute() => planCourseReminders(
+    entries: entries,
+    reschedules: reschedules,
+    termStart: termStart,
+    timetables: timetables,
+    sectionCounts: sectionCounts,
+    now: now,
+    leadMinutes: leadMinutes,
+    maxWeek: maxWeek,
+    overlay: overlay,
+    termId: termId,
+    style: style,
+    fluidUntilEnd: fluidUntilEnd,
+  );
+}
+
+({ReminderPlan plan, String? payloadJson}) _buildReminderPayload(
+  ReminderPlan plan, {
+  required bool force,
+  required String? prevFingerprint,
+}) {
+  if (!force && plan.fingerprint == prevFingerprint) {
+    return (plan: plan, payloadJson: null);
+  }
+  return (plan: plan, payloadJson: plan.toPayloadJson());
 }

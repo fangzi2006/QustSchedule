@@ -510,7 +510,8 @@ class AppModel extends ChangeNotifier {
           !_preferencesReady ||
           !_cacheReady ||
           !_examCacheReady ||
-          !_gradesCacheReady;
+          !_gradesCacheReady ||
+          (!_overlayStoreReady && supportDirectoryLoader != null);
       final supportDir = needsSupportDir
           ? await (supportDirectoryLoader ?? getApplicationSupportDirectory)()
           : null;
@@ -599,10 +600,11 @@ class AppModel extends ChangeNotifier {
             'hasCookies': snapshot != null,
           },
         );
-        _restoreCachedSchedule(
+        await _restoreCachedSchedule(
           cached,
           scheduleIdleAcademicRestore: !willSilentSync,
         );
+        if (_disposed) return;
         if (snapshot != null && (studentName.isEmpty || studentId.isEmpty)) {
           unawaited(session.syncIdentityQuietly());
         }
@@ -629,12 +631,13 @@ class AppModel extends ChangeNotifier {
     }
   }
 
-  void _restoreCachedSchedule(
+  Future<void> _restoreCachedSchedule(
     CachedSchedule cached, {
     bool scheduleIdleAcademicRestore = true,
-  }) {
+  }) async {
     scheduleState.applyCachedSchedule(cached);
-    unawaited(_syncOverlayBucket(cached.schedule.termId));
+    await _syncOverlayBucket(cached.schedule.termId);
+    if (_disposed) return;
     _setStatus(AppStatus.ready);
     if (scheduleIdleAcademicRestore) {
       _scheduleIdleAcademicRestore(cached.schedule.termId);
@@ -657,9 +660,7 @@ class AppModel extends ChangeNotifier {
         termStart: termStart,
       );
       await scheduleOverlay.importMigratedDayOverrides(migrated);
-      for (final old in List<RescheduleRule>.of(legacy)) {
-        await prefs.removeReschedule(old.id);
-      }
+      await prefs.clearLegacyReschedules();
     }
   }
 
@@ -768,6 +769,7 @@ class AppModel extends ChangeNotifier {
   Future<void> applyBlockedSync() async {
     final blocked = scheduleState.blockedSyncSchedule;
     if (_disposed || blocked == null) return;
+    final epoch = _authEpoch;
     final prevSchedule = scheduleState.schedule;
     scheduleState.clearBlockedSync();
     scheduleState.applyFetchedSchedule(
@@ -776,12 +778,13 @@ class AppModel extends ChangeNotifier {
       resetToTodayIfNeeded: scheduleState.termId != blocked.termId,
     );
     await _syncOverlayBucket(blocked.termId);
+    if (_disposed || epoch != _authEpoch) return;
     await scheduleOverlay.reconcileSync(
       previous: prevSchedule,
       fetched: blocked,
       maxWeek: scheduleState.maxWeek,
     );
-    if (_disposed) return;
+    if (_disposed || epoch != _authEpoch) return;
     hints.showHint(
       '已强制应用教务课表',
       clearAfter: const Duration(milliseconds: 1800),
@@ -815,6 +818,7 @@ class AppModel extends ChangeNotifier {
       hints.showHint(loadingText, scope: HintScope.schedule);
     }
 
+    final epoch = _authEpoch;
     final loadFuture = session.service.getSchedule(
       termId: termId,
       reportReloginStage: !silentAutoSync,
@@ -822,7 +826,11 @@ class AppModel extends ChangeNotifier {
     scheduleState.scheduleLoad = loadFuture;
     try {
       final fetched = await loadFuture;
-      if (_disposed || scheduleState.scheduleLoad != loadFuture) return false;
+      if (_disposed ||
+          epoch != _authEpoch ||
+          scheduleState.scheduleLoad != loadFuture) {
+        return false;
+      }
       _reloginCaptchaFromSilentSync = false;
       _silentSyncCaptchaCanceled = false;
       session.setCaptcha(null);
@@ -848,12 +856,21 @@ class AppModel extends ChangeNotifier {
             !hasData || scheduleState.termId != fetched.termId,
       );
       await _syncOverlayBucket(fetched.termId);
+      if (_disposed ||
+          epoch != _authEpoch ||
+          scheduleState.scheduleLoad != loadFuture) {
+        return false;
+      }
       final reconcile = await scheduleOverlay.reconcileSync(
         previous: prevSchedule,
         fetched: fetched,
         maxWeek: scheduleState.maxWeek,
       );
-      if (_disposed) return false;
+      if (_disposed ||
+          epoch != _authEpoch ||
+          scheduleState.scheduleLoad != loadFuture) {
+        return false;
+      }
       scheduleState.setRefreshing(false);
       _setStatus(AppStatus.ready);
       if (reconcile.newConflicts.isNotEmpty) {
@@ -946,11 +963,12 @@ class AppModel extends ChangeNotifier {
   }
 
   Future<void> _loadTermsQuietly() async {
+    final epoch = _authEpoch;
     try {
       final fetched = await session.service.fetchTerms(
         reportReloginStage: false,
       );
-      if (_disposed) return;
+      if (_disposed || epoch != _authEpoch) return;
       scheduleState.setTerms(fetched);
       _notifyStateChanged();
     } catch (_) {}
@@ -1397,6 +1415,7 @@ class AppModel extends ChangeNotifier {
   }
 
   Future<void> changePassword(String newPassword) async {
+    final epoch = _authEpoch;
     final account = _resolveAccountForPasswordChange();
     if (account.isEmpty) {
       throw AcademicError(ErrorCode.validationFailed, '还不知道账号，请先退出后重新登录一次');
@@ -1407,6 +1426,7 @@ class AppModel extends ChangeNotifier {
       remember: true,
       restoreSessionOnFailure: true,
     );
+    if (_disposed || epoch != _authEpoch) return;
     if (state is CaptchaState) {
       throw AcademicError(
         ErrorCode.captchaRequired,
@@ -1489,7 +1509,7 @@ class AppModel extends ChangeNotifier {
   String? get rawScheduleBody => session.rawScheduleBody;
   List<Map<String, dynamic>> get rawScheduleRows => session.rawScheduleRows;
   List<String> get cookieNames => session.cookieNames;
-  int get weekEntryCount => weekEntries.length;
+  int get weekEntryCount => scheduleState.resolvedWeekFor(week).items.length;
   int get authEpochForDebug => _authEpoch;
 
   @visibleForTesting

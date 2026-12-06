@@ -46,6 +46,11 @@ class PreferencesController {
   /// 偏好设置独立通知源，仅供设置页/课表网格/提醒服务按需监听。
   final ValueNotifier<int> prefsNotifier = ValueNotifier<int>(0);
 
+  /// 课表外观（格高/自动铺满/字号/字段开关）专用细粒度通知源。
+  ///
+  /// 与 [prefsNotifier] 解耦，避免拖动外观滑块时触发离屏设置页、提醒与小组件重算。
+  final ValueNotifier<int> appearanceNotifier = ValueNotifier<int>(0);
+
   bool _reportedWriteFailure = false;
   bool _disposed = false;
 
@@ -62,6 +67,11 @@ class PreferencesController {
   void notifyPrefs() {
     if (_disposed) return;
     prefsNotifier.value++;
+  }
+
+  void notifyAppearance() {
+    if (_disposed) return;
+    appearanceNotifier.value++;
   }
 
   void attachStorageMonitor() {
@@ -178,16 +188,19 @@ class PreferencesController {
   Future<void> setShowTeacher(bool value) async {
     if (_preferences.showTeacher == value) return;
     await _commitPref(() => _preferences.setShowTeacher(value));
+    notifyAppearance();
   }
 
   Future<void> setShowLocation(bool value) async {
     if (_preferences.showLocation == value) return;
     await _commitPref(() => _preferences.setShowLocation(value));
+    notifyAppearance();
   }
 
   Future<void> setShowScheduleRemarks(bool value) async {
     if (_preferences.showScheduleRemarks == value) return;
     await _commitPref(() => _preferences.setShowScheduleRemarks(value));
+    notifyAppearance();
   }
 
   Future<void> setAutoRefresh(bool value) async {
@@ -287,6 +300,12 @@ class PreferencesController {
     await _commitPref(() => _preferences.saveReschedules(rest));
   }
 
+  /// 一次性清空已迁移至变更层的旧调课规则（单次原子落盘）。
+  Future<void> clearLegacyReschedules() async {
+    if (_preferences.reschedules.isEmpty) return;
+    await _commitPref(() => _preferences.saveReschedules(const []));
+  }
+
   Future<void> updateReschedule(
     String id, {
     required int fromMonth,
@@ -331,8 +350,7 @@ class PreferencesController {
     final safe = clampCellHeight(value);
     if (safe == cellHeight) return;
     _cellHeightDraft = safe;
-    _onStateChanged();
-    notifyPrefs();
+    notifyAppearance();
     _flushAppearanceSoon();
   }
 
@@ -340,8 +358,7 @@ class PreferencesController {
     if (_disposed) return;
     if (value == autoFitCellHeight) return;
     _autoFitCellHeightDraft = value;
-    _onStateChanged();
-    notifyPrefs();
+    notifyAppearance();
     _flushAppearanceSoon();
   }
 
@@ -350,8 +367,7 @@ class PreferencesController {
     final safe = clampCourseTextScale(value);
     if (safe == courseTextScale) return;
     _courseTextScaleDraft = safe;
-    _onStateChanged();
-    notifyPrefs();
+    notifyAppearance();
     _flushAppearanceSoon();
   }
 
@@ -533,5 +549,6 @@ class PreferencesController {
     _courseTextScaleDraft = null;
     _detachStorageMonitor(_preferences);
     prefsNotifier.dispose();
+    appearanceNotifier.dispose();
   }
 }

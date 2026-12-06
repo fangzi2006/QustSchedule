@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -430,52 +431,6 @@ class UpdateService {
     );
   }
 
-  /// 带弱网重试机制的更新检测（纯网络策略：遇到网络错误退避重试）。
-  Future<UpdateCheckResult> checkForUpdatesWithRetry({
-    required String currentVersion,
-    required String selectedProxy,
-    List<String> backupProxies = const <String>[],
-    int maxRetries = 2,
-    Duration retryDelay = const Duration(seconds: 2),
-    Future<void> Function(Duration delay)? delayFn,
-  }) async {
-    int retries = 0;
-    while (true) {
-      try {
-        final result = await checkForUpdatesWithFallback(
-          currentVersion: currentVersion,
-          selectedProxy: selectedProxy,
-          backupProxies: backupProxies,
-        );
-        if (result.status == UpdateStatus.networkError &&
-            retries < maxRetries) {
-          retries++;
-          if (delayFn != null) {
-            await delayFn(retryDelay);
-          } else {
-            await Future<void>.delayed(retryDelay);
-          }
-          continue;
-        }
-        return result;
-      } catch (e) {
-        if (retries < maxRetries) {
-          retries++;
-          if (delayFn != null) {
-            await delayFn(retryDelay);
-          } else {
-            await Future<void>.delayed(retryDelay);
-          }
-          continue;
-        }
-        return UpdateCheckResult(
-          status: UpdateStatus.networkError,
-          errorMessage: '检查更新网络异常: $e',
-        );
-      }
-    }
-  }
-
   List<String> _buildCandidates(
     String selectedProxy,
     List<String> backupProxies,
@@ -612,10 +567,8 @@ class UpdateService {
         if (localLen == asset.size && asset.size > 0) {
           bool valid = true;
           if (expectedSha256 != null && expectedSha256.isNotEmpty) {
-            final digest = await sha256.bind(file.openRead()).first;
-            valid =
-                digest.toString().toLowerCase() ==
-                expectedSha256.trim().toLowerCase();
+            final digestHex = await _computeFileSha256(file.path);
+            valid = digestHex == expectedSha256.trim().toLowerCase();
           }
           if (valid) {
             onProgress(
@@ -763,11 +716,10 @@ class UpdateService {
           continue;
         }
 
-        // SHA256 校验
+        // SHA256 校验（卸载至后台 Isolate 避免大安装包哈希阻塞 UI 线程）
         if (expectedSha256 != null && expectedSha256.isNotEmpty) {
-          final digest = await sha256.bind(file.openRead()).first;
-          if (digest.toString().toLowerCase() !=
-              expectedSha256.trim().toLowerCase()) {
+          final digestHex = await _computeFileSha256(file.path);
+          if (digestHex != expectedSha256.trim().toLowerCase()) {
             await file.delete();
             throw StateError('文件校验不匹配，安装包可能已损坏或被篡改');
           }
@@ -1316,4 +1268,11 @@ class UpdateService {
       }
     }
   }
+}
+
+Future<String> _computeFileSha256(String filePath) {
+  return Isolate.run(() async {
+    final digest = await sha256.bind(File(filePath).openRead()).first;
+    return digest.toString().toLowerCase();
+  });
 }

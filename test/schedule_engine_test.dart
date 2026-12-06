@@ -869,5 +869,157 @@ void main() {
       ]);
       expect(snap.days[1].items, isEmpty);
     });
+
+    test('远端回滚消除旧冲突时 hasChanges 为 true 且 removedConflictCount 递增', () {
+      final baseEntry = _entry(
+        id: 'e1',
+        jxbId: 'J1',
+        name: '高数',
+        location: 'A101',
+        day: 1,
+        start: 1,
+        end: 2,
+        weeks: const <int>[1],
+      );
+      final changedEntry = _entry(
+        id: 'e1',
+        jxbId: 'J1',
+        name: '高数',
+        location: 'B202',
+        day: 1,
+        start: 1,
+        end: 2,
+        weeks: const <int>[1],
+      );
+      final uid = courseUidOf(baseEntry, termId);
+      final anchor = OriginAnchor(
+        courseUid: uid,
+        week: 1,
+        day: 1,
+        startPeriod: 1,
+        endPeriod: 2,
+      );
+      final initialOverlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: termId,
+        lessonPatches: <LessonPatch>[
+          LessonPatch(
+            id: 'lp1',
+            origin: anchor,
+            location: 'C303',
+            baseSnapshot: const LessonSnapshot(
+              week: 1,
+              day: 1,
+              startPeriod: 1,
+              endPeriod: 2,
+              name: '高数',
+              teacher: '张老师',
+              location: 'A101',
+            ),
+          ),
+        ],
+      );
+
+      final step1 = reconcileScheduleSync(
+        previous: Schedule(
+          termId: termId,
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[baseEntry],
+        ),
+        fetched: Schedule(
+          termId: termId,
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[changedEntry],
+        ),
+        overlay: initialOverlay,
+        maxWeek: 18,
+      );
+      expect(step1.newConflicts.length, 1);
+      expect(step1.overlay.unresolvedConflicts.length, 1);
+
+      // 远端回滚为原值 A101：旧冲突应被清除且 hasChanges 为 true
+      final step2 = reconcileScheduleSync(
+        previous: Schedule(
+          termId: termId,
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[changedEntry],
+        ),
+        fetched: Schedule(
+          termId: termId,
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[baseEntry],
+        ),
+        overlay: step1.overlay,
+        maxWeek: 18,
+      );
+      expect(step2.removedConflictCount, 1);
+      expect(step2.hasChanges, isTrue);
+      expect(step2.overlay.unresolvedConflicts, isEmpty);
+    });
+
+    test('整天调课（moveDate）不吞掉同日显式跨周单次课补丁（LessonPatch）', () {
+      // termStart = 2026-08-31 (W1 Mon) -> W1 Thu = 2026-09-03
+      final entry = _entry(
+        id: 'e1',
+        jxbId: 'J1',
+        name: '高数',
+        day: 4,
+        start: 1,
+        end: 2,
+        weeks: const <int>[1],
+      );
+      final uid = courseUidOf(entry, termId);
+      final anchor = OriginAnchor(
+        courseUid: uid,
+        week: 1,
+        day: 4,
+        startPeriod: 1,
+        endPeriod: 2,
+      );
+      final overlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: termId,
+        dayOverrides: const <DayOverrideRule>[
+          DayOverrideRule(
+            id: 'd1',
+            mode: DayOverrideMode.moveDate,
+            startDateIso: '2026-09-03',
+            targetDateIso: '2026-09-06',
+          ),
+        ],
+        lessonPatches: <LessonPatch>[
+          LessonPatch(
+            id: 'lp1',
+            origin: anchor,
+            targetWeek: 2,
+            targetDay: 2,
+            baseSnapshot: const LessonSnapshot(
+              week: 1,
+              day: 4,
+              startPeriod: 1,
+              endPeriod: 2,
+              name: '高数',
+              teacher: '张老师',
+              location: 'J1-101',
+            ),
+          ),
+        ],
+      );
+
+      final week2 = projectScheduleWeek(
+        schedule: Schedule(
+          termId: termId,
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[entry],
+        ),
+        overlay: overlay,
+        termStart: termStart,
+        week: 2,
+        maxWeek: 18,
+      );
+      expect(week2.items.length, 1);
+      expect(week2.items.single.day, 2);
+      expect(week2.items.single.name, '高数');
+    });
   });
 }

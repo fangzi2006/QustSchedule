@@ -19,16 +19,21 @@ class SyncReconcileResult {
     required this.overlay,
     this.convergedCount = 0,
     this.autoMergedCount = 0,
+    this.removedConflictCount = 0,
     this.newConflicts = const <SyncConflictRecord>[],
   });
 
   final ScheduleOverlay overlay;
   final int convergedCount;
   final int autoMergedCount;
+  final int removedConflictCount;
   final List<SyncConflictRecord> newConflicts;
 
   bool get hasChanges =>
-      convergedCount > 0 || autoMergedCount > 0 || newConflicts.isNotEmpty;
+      convergedCount > 0 ||
+      autoMergedCount > 0 ||
+      removedConflictCount > 0 ||
+      newConflicts.isNotEmpty;
 }
 
 class _AtomicOfficial {
@@ -130,7 +135,6 @@ SyncReconcileResult reconcileScheduleSync({
 
   final nextLessonPatches = <LessonPatch>[];
   final newConflicts = <SyncConflictRecord>[];
-  final activeConflictIds = <String>{};
   final claimedMovedKeys = <String>{};
   var convergedCount = 0;
   var autoMergedCount = 0;
@@ -156,12 +160,22 @@ SyncReconcileResult reconcileScheduleSync({
     final rName = sample.name;
     final rTeacher = sample.teacher?.trim() ?? '';
     final rLoc = sample.location?.trim() ?? '';
+    final allNamesMatch = remoteList.every((e) => e.name == rName);
+    final allTeachersMatch = remoteList.every(
+      (e) => (e.teacher?.trim() ?? '') == rTeacher,
+    );
+    final allLocsMatch = remoteList.every(
+      (e) => (e.location?.trim() ?? '') == rLoc,
+    );
     final rFp = fnv1a32Hex('$rName|$rTeacher|$rLoc');
 
-    // 检查教务是否已收敛为用户修改的整门课属性
-    final nameConverged = cp.name == null || cp.name == rName;
-    final teacherConverged = cp.teacher == null || cp.teacher == rTeacher;
-    final locConverged = cp.location == null || cp.location == rLoc;
+    // 检查教务是否已收敛为用户修改的整门课属性（多时段课程需全部时段一致）
+    final nameConverged =
+        cp.name == null || (allNamesMatch && cp.name == rName);
+    final teacherConverged =
+        cp.teacher == null || (allTeachersMatch && cp.teacher == rTeacher);
+    final locConverged =
+        cp.location == null || (allLocsMatch && cp.location == rLoc);
     if (!cp.hidden &&
         (cp.note == null || cp.note!.isEmpty) &&
         nameConverged &&
@@ -192,7 +206,6 @@ SyncReconcileResult reconcileScheduleSync({
       nextCoursePatches.add(cp);
       if (rFp == cp.acknowledgedRemoteFingerprint) continue;
       final cid = _conflictId('cp', '${cp.id}|$rFp');
-      activeConflictIds.add(cid);
       newConflicts.add(
         SyncConflictRecord(
           id: cid,
@@ -267,7 +280,6 @@ SyncReconcileResult reconcileScheduleSync({
       nextLessonPatches.add(patch);
       if (!patch.remoteDeletedAcknowledged) {
         final cid = _conflictId('del', patch.id);
-        activeConflictIds.add(cid);
         newConflicts.add(
           SyncConflictRecord(
             id: cid,
@@ -328,7 +340,6 @@ SyncReconcileResult reconcileScheduleSync({
       continue;
     }
     final cid = _conflictId('fld', '${patch.id}|${r.fingerprint}');
-    activeConflictIds.add(cid);
     newConflicts.add(
       SyncConflictRecord(
         id: cid,
@@ -384,7 +395,6 @@ SyncReconcileResult reconcileScheduleSync({
         '${custom.id}|${matchedRemote.fingerprint}',
       );
       if (ignoredShadowIds.contains(cid)) continue;
-      activeConflictIds.add(cid);
       newConflicts.add(
         SyncConflictRecord(
           id: cid,
@@ -409,11 +419,19 @@ SyncReconcileResult reconcileScheduleSync({
       if (c.resolved) c,
   ];
   final trulyNew = <SyncConflictRecord>[];
+  final retainedUnresolvedIds = <String>{};
   for (final c in newConflicts) {
     final existing = existingById[c.id];
     if (existing != null && existing.resolved) continue;
     mergedConflicts.add(c);
+    retainedUnresolvedIds.add(c.id);
     if (existing == null) trulyNew.add(c);
+  }
+  var removedConflictCount = 0;
+  for (final c in overlay.syncConflicts) {
+    if (!c.resolved && !retainedUnresolvedIds.contains(c.id)) {
+      removedConflictCount++;
+    }
   }
 
   return SyncReconcileResult(
@@ -424,6 +442,7 @@ SyncReconcileResult reconcileScheduleSync({
     ),
     convergedCount: convergedCount,
     autoMergedCount: autoMergedCount,
+    removedConflictCount: removedConflictCount,
     newConflicts: trulyNew,
   );
 }

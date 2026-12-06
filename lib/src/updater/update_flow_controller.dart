@@ -284,7 +284,8 @@ class UpdateFlowController extends ChangeNotifier {
 
     // 若已下载完成且本地包仍存在，直接进入安装环节避免重复下载。
     final existingFile = _downloadedFile;
-    if (existingFile != null && existingFile.existsSync()) {
+    if (existingFile != null && await existingFile.exists()) {
+      if (_disposed || epoch != _downloadEpoch) return;
       _stage = UpdateFlowStage.readyToInstall;
       _errorMessage = null;
       notifyListeners();

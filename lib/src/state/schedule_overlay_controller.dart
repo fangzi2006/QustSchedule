@@ -21,6 +21,7 @@ class ScheduleOverlayController extends ChangeNotifier {
   ScheduleOverlay? _lastUndoSnapshot;
   int _revision = 0;
   int _idSeq = 0;
+  int _bucketSeq = 0;
   bool _disposed = false;
 
   ScheduleOverlay get overlay => _overlay;
@@ -48,8 +49,9 @@ class ScheduleOverlayController extends ChangeNotifier {
     if (_overlay.accountKey == accountKey && _overlay.termId == termId) {
       return;
     }
+    final seq = ++_bucketSeq;
     final loaded = await _store.load(accountKey: accountKey, termId: termId);
-    if (_disposed) return;
+    if (_disposed || seq != _bucketSeq) return;
     _overlay = loaded;
     _lastUndoSnapshot = null;
     _revision++;
@@ -58,6 +60,7 @@ class ScheduleOverlayController extends ChangeNotifier {
 
   /// 退出登录时仅重置内存视图，保留磁盘上按账号分桶的变更层。
   void resetMemoryOnly() {
+    _bucketSeq++;
     _overlay = ScheduleOverlay.empty(accountKey: '', termId: '');
     _lastUndoSnapshot = null;
     _revision++;

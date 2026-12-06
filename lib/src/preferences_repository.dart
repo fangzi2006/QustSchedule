@@ -12,7 +12,7 @@
 /// 为什么不复用 Cookie 快照文件：那个是会话资产（可清可重建），
 /// 这里是用户资产（清 Cookie 不该丢），分开存。
 ///
-/// 版本迁移（当前 schema 15）：读到旧版的单个 `sectionCount` 整数时按 4/4/其余
+/// 版本迁移（当前 schema 16）：读到旧版的单个 `sectionCount` 整数时按 4/4/其余
 /// 拆成三段，避免升级后节数被重置；教务地址采用覆盖式模型（仅持久化
 /// `customSchools` / `customSchool`，空值动态跟随 `defaultSchool.baseUrl`）；
 /// 任何缺失字段一律回落到默认值。
@@ -257,6 +257,7 @@ class Preferences {
     showTeacher: showTeacher,
     showLocation: showLocation,
     cellHeight: cellHeight,
+    autoFitCellHeight: autoFitCellHeight,
     courseTextScale: courseTextScale,
     autoRefresh: autoRefresh,
     autoRefreshIntervalMinutes: autoRefreshIntervalMinutes,
