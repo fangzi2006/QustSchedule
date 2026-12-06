@@ -53,9 +53,15 @@ class _AcademicPageState extends State<AcademicPage> {
 
   DateTime _now() => widget.nowProvider?.call() ?? DateTime.now();
 
+  late Listenable _pageListenable;
+
   @override
   void initState() {
     super.initState();
+    _pageListenable = Listenable.merge(<Listenable>[
+      model.academicNotifier,
+      model.scheduleState,
+    ]);
     _lifecycle = AppLifecycleListener(
       onShow: _onAppForeground,
       onResume: _onAppForeground,
@@ -68,6 +74,12 @@ class _AcademicPageState extends State<AcademicPage> {
   @override
   void didUpdateWidget(covariant AcademicPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.model != widget.model) {
+      _pageListenable = Listenable.merge(<Listenable>[
+        model.academicNotifier,
+        model.scheduleState,
+      ]);
+    }
     if (!oldWidget.isActive && widget.isActive) {
       _scheduleInitialLoadCheck();
       _onAppForeground();
@@ -145,10 +157,7 @@ class _AcademicPageState extends State<AcademicPage> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge(<Listenable>[
-        model.academicNotifier,
-        model.scheduleState,
-      ]),
+      listenable: _pageListenable,
       builder: (context, _) {
         final currentTermId = model.academicTermId;
         final terms = model.terms?.items ?? const <Term>[];
@@ -1111,15 +1120,15 @@ class _LazyCardSegment extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: color,
-      elevation: 0,
-      clipBehavior: Clip.antiAlias,
-      shape: _CardSegmentShape(
-        isFirst: isFirst,
-        isLast: isLast,
-        radius: 20,
-        side: side,
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: color,
+        shape: _CardSegmentShape(
+          isFirst: isFirst,
+          isLast: isLast,
+          radius: 20,
+          side: side,
+        ),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,

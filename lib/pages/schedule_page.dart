@@ -26,7 +26,6 @@ import 'package:zf_academic/zf_academic.dart';
 
 import '../src/app_model.dart';
 import '../src/preferences_repository.dart' show minCellHeight;
-import '../src/reschedule.dart';
 import '../src/schedule_engine/projection_engine.dart';
 import '../src/term_calendar.dart';
 import '../src/updater/update_flow_controller.dart';
@@ -80,6 +79,32 @@ class _SchedulePageState extends State<SchedulePage> {
 
   bool _effectiveHeightUpdateScheduled = false;
   double? _pendingEffectiveCellHeight;
+  late Listenable _titleListenable;
+  late Listenable _refreshListenable;
+  late Listenable _bodyListenable;
+  late Listenable _popupListenable;
+
+  void _initListenables() {
+    _titleListenable = Listenable.merge(<Listenable>[
+      model.scheduleState,
+      model.routeNotifier,
+    ]);
+    _refreshListenable = Listenable.merge(<Listenable>[
+      model.routeNotifier,
+      model.refreshingNotifier,
+    ]);
+    _bodyListenable = Listenable.merge(<Listenable>[
+      model.routeNotifier,
+      model.scheduleState,
+      model.prefsNotifier,
+      model.prefs.appearanceNotifier,
+    ]);
+    _popupListenable = Listenable.merge(<Listenable>[
+      model.hints,
+      model.routeNotifier,
+      model.refreshingNotifier,
+    ]);
+  }
 
   void _reportEffectiveCellHeight(double height) {
     if ((_effectiveCellHeight.value - height).abs() < 0.05) return;
@@ -100,6 +125,7 @@ class _SchedulePageState extends State<SchedulePage> {
   @override
   void initState() {
     super.initState();
+    _initListenables();
     _shownWeek.value = model.week;
     // 只听周次通知：换周不该让整张课表重建（内容没变）。
     model.weekNotifier.addListener(_syncShownWeek);
@@ -111,6 +137,17 @@ class _SchedulePageState extends State<SchedulePage> {
         },
       );
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant SchedulePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.model != widget.model) {
+      oldWidget.model.weekNotifier.removeListener(_syncShownWeek);
+      _initListenables();
+      _shownWeek.value = model.week;
+      model.weekNotifier.addListener(_syncShownWeek);
+    }
   }
 
   @override
@@ -136,10 +173,7 @@ class _SchedulePageState extends State<SchedulePage> {
       appBar: TactileAppBar(
         titleSpacing: 4,
         title: ListenableBuilder(
-          listenable: Listenable.merge(<Listenable>[
-            model.scheduleState,
-            model.routeNotifier,
-          ]),
+          listenable: _titleListenable,
           builder: (BuildContext context, _) => model.schedule == null
               ? const SizedBox.shrink()
               : _WeekBar(model: model, week: _shownWeek),
@@ -147,10 +181,7 @@ class _SchedulePageState extends State<SchedulePage> {
         actions: <Widget>[
           _UpdateStatusButton(model: model),
           ListenableBuilder(
-            listenable: Listenable.merge(<Listenable>[
-              model.routeNotifier,
-              model.refreshingNotifier,
-            ]),
+            listenable: _refreshListenable,
             builder: (BuildContext context, _) {
               final canRefresh =
                   model.status == AppStatus.ready && !model.refreshing;
@@ -178,11 +209,7 @@ class _SchedulePageState extends State<SchedulePage> {
         children: <Widget>[
           Positioned.fill(
             child: ListenableBuilder(
-              listenable: Listenable.merge(<Listenable>[
-                model.routeNotifier,
-                model.scheduleState,
-                model.prefsNotifier,
-              ]),
+              listenable: _bodyListenable,
               builder: (BuildContext context, _) => _body(context),
             ),
           ),
@@ -193,11 +220,7 @@ class _SchedulePageState extends State<SchedulePage> {
             top: 6,
             right: 10,
             child: ListenableBuilder(
-              listenable: Listenable.merge(<Listenable>[
-                model.hints,
-                model.routeNotifier,
-                model.refreshingNotifier,
-              ]),
+              listenable: _popupListenable,
               builder: (BuildContext context, _) =>
                   StatusPopup(model: model, scope: HintScope.schedule),
             ),
@@ -1075,16 +1098,23 @@ class _WeekPagerState extends State<_WeekPager> {
         dragStartBehavior: DragStartBehavior.down,
         itemCount: model.maxWeek,
         onPageChanged: _onPageChanged,
-        itemBuilder: (context, index) => _WeekView(
-          model: model,
-          week: index + 1,
-          onLayoutSnapshot: (index + 1) == widget.shownWeek.value
-              ? _onLayoutSnapshot
-              : null,
-          onEffectiveCellHeightChanged: (index + 1) == widget.shownWeek.value
-              ? widget.onEffectiveCellHeightChanged
-              : null,
-        ),
+        itemBuilder: (context, index) {
+          final week = index + 1;
+          return _WeekView(
+            model: model,
+            week: week,
+            onLayoutSnapshot: (snapshot) {
+              if (week == widget.shownWeek.value || _layoutSnapshot == null) {
+                _onLayoutSnapshot(snapshot);
+              }
+            },
+            onEffectiveCellHeightChanged: (height) {
+              if (week == widget.shownWeek.value) {
+                widget.onEffectiveCellHeightChanged(height);
+              }
+            },
+          );
+        },
       ),
     );
   }
@@ -1342,28 +1372,30 @@ class _WeekView extends StatelessWidget {
       final left = timeColumnWidth + 2 + (day - 1) * dayWidth;
 
       for (final cluster in clusters) {
-        // 将与置顶课互不重叠的课程自动提升到顶层，避免链式交错（如 C:1-2、B:2-5、A:3-5
-        // 置顶 A 时）把完全没被 A 遮挡的 C 误藏到阴影底卡里。
-        final topLayer = <ResolvedCourseItem>[cluster.pinnedItem];
-        final lowerLayer = <ResolvedCourseItem>[];
-        for (final item in cluster.items) {
-          if (item.instanceId == cluster.pinnedItem.instanceId) continue;
-          final hitsTop = topLayer.any(
-            (t) =>
-                item.startPeriod <= t.endPeriod &&
-                item.endPeriod >= t.startPeriod,
-          );
-          if (!hitsTop) {
-            topLayer.add(item);
-          } else {
-            lowerLayer.add(item);
+        final List<ResolvedCourseItem> ordered;
+        if (cluster.items.length == 1) {
+          ordered = cluster.items;
+        } else {
+          // 将与置顶课互不重叠的课程自动提升到顶层，避免链式交错（如 C:1-2、B:2-5、A:3-5
+          // 置顶 A 时）把完全没被 A 遮挡的 C 误藏到阴影底卡里。
+          final topLayer = <ResolvedCourseItem>[cluster.pinnedItem];
+          final lowerLayer = <ResolvedCourseItem>[];
+          for (final item in cluster.items) {
+            if (item.instanceId == cluster.pinnedItem.instanceId) continue;
+            final hitsTop = topLayer.any(
+              (t) =>
+                  item.startPeriod <= t.endPeriod &&
+                  item.endPeriod >= t.startPeriod,
+            );
+            if (!hitsTop) {
+              topLayer.add(item);
+            } else {
+              lowerLayer.add(item);
+            }
           }
+          // Z 序自底向上绘制：底层先画，顶层最后画并自然盖在底层上方。
+          ordered = <ResolvedCourseItem>[...lowerLayer.reversed, ...topLayer];
         }
-        // Z 序自底向上绘制：底层先画，顶层最后画并自然盖在底层上方。
-        final ordered = <ResolvedCourseItem>[
-          ...lowerLayer.reversed,
-          ...topLayer,
-        ];
 
         for (var z = 0; z < ordered.length; z++) {
           final item = ordered[z];
@@ -1372,18 +1404,32 @@ class _WeekView extends StatelessWidget {
           final end = item.endPeriod > rows ? rows : item.endPeriod;
           if (end < start) continue;
 
-          final above = ordered.sublist(z + 1);
-          final below = ordered.sublist(0, z);
-          final exposedPeriods = <int>[
-            for (var p = start; p <= end; p++)
-              if (!above.any((a) => p >= a.startPeriod && p <= a.endPeriod)) p,
-          ];
-          if (exposedPeriods.isEmpty) continue;
-
-          final isPartiallyCovered = exposedPeriods.length < (end - start + 1);
-          final (visStart, visEnd) = isPartiallyCovered
-              ? _largestContiguousSpan(exposedPeriods)
-              : (start, end);
+          final single = ordered.length == 1;
+          final above = single
+              ? const <ResolvedCourseItem>[]
+              : ordered.sublist(z + 1);
+          final below = single
+              ? const <ResolvedCourseItem>[]
+              : ordered.sublist(0, z);
+          final int visStart;
+          final int visEnd;
+          final bool isPartiallyCovered;
+          if (above.isEmpty) {
+            isPartiallyCovered = false;
+            visStart = start;
+            visEnd = end;
+          } else {
+            final exposedPeriods = <int>[
+              for (var p = start; p <= end; p++)
+                if (!above.any((a) => p >= a.startPeriod && p <= a.endPeriod))
+                  p,
+            ];
+            if (exposedPeriods.isEmpty) continue;
+            isPartiallyCovered = exposedPeriods.length < (end - start + 1);
+            (visStart, visEnd) = isPartiallyCovered
+                ? _largestContiguousSpan(exposedPeriods)
+                : (start, end);
+          }
 
           // 部分被盖住的底层课：以课程本身真实色彩渲染在露出节次里，
           // 被遮挡一侧向盖住它的卡片下方探入 14dp（越过上方卡片 8dp 圆角）并展平圆角，
@@ -1845,126 +1891,6 @@ class _DayHeader extends StatelessWidget {
 
   static bool _isSameDay(DateTime a, DateTime b) =>
       a.year == b.year && a.month == b.month && a.day == b.day;
-}
-
-/// 表头冲突详情：列出因调课被顶掉、本周不显示的课，以及是谁占了位置。
-void showDayConflicts(
-  BuildContext context,
-  int day,
-  List<RescheduleConflict> conflicts,
-) {
-  showAppModalBottomSheet<void>(
-    context: context,
-    builder: (_) => _DayConflictSheet(day: day, conflicts: conflicts),
-  );
-}
-
-class _DayConflictSheet extends StatelessWidget {
-  const _DayConflictSheet({required this.day, required this.conflicts});
-
-  final int day;
-  final List<RescheduleConflict> conflicts;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return ScrollableBottomSheetFrame(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Icon(
-                Icons.warning_amber_rounded,
-                size: 20,
-                color: AppColors.of(context).conflictDot,
-              ),
-              const SizedBox(width: 8),
-              Text(
-                '周${kDayLabels[day - 1]} · 调课冲突',
-                style: theme.textTheme.titleMedium,
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '调课与原课时间冲突，已优先显示调课；'
-            '下面这些课本周不显示。',
-            style: theme.textTheme.bodySmall?.copyWith(color: theme.hintColor),
-          ),
-          const SizedBox(height: 12),
-          for (final conflict in conflicts) _ConflictCard(conflict: conflict),
-        ],
-      ),
-    );
-  }
-}
-
-class _ConflictCard extends StatelessWidget {
-  const _ConflictCard({required this.conflict});
-
-  final RescheduleConflict conflict;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final displaced = conflict.displaced;
-    final winner = conflict.winner;
-    return Card(
-      margin: const EdgeInsets.only(bottom: 10),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    displaced.name,
-                    style: theme.textTheme.titleSmall,
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.of(context).conflictCardBg,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    '未显示',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.onSurface,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '周${kDayLabels[displaced.day - 1]} '
-              '第 ${displaced.startPeriod}-${displaced.endPeriod} 节'
-              '${displaced.teacher != null ? ' · ${displaced.teacher}' : ''}'
-              '${displaced.location != null ? ' · ${displaced.location}' : ''}',
-              style: theme.textTheme.bodySmall,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '该时段显示了调课「${winner.name}」'
-              '（第 ${winner.startPeriod}-${winner.endPeriod} 节）。',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.hintColor,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 class _GridPainter extends CustomPainter {

@@ -80,10 +80,15 @@ class _HomeShellState extends State<HomeShell> {
   Timer? _prebuildSettingsTimer;
   final ValueNotifier<bool> _academicBuiltNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _settingsBuiltNotifier = ValueNotifier<bool>(false);
+  late Listenable _statusPopupListenable;
 
   @override
   void initState() {
     super.initState();
+    _statusPopupListenable = Listenable.merge(<Listenable>[
+      widget.model.hints,
+      widget.model.routeNotifier,
+    ]);
     final flow = widget.model.updateFlow;
     _lastUpdateReadyEvent = flow.backgroundReadyEvent;
     _lastUpdateErrorEvent = flow.backgroundErrorEvent;
@@ -104,6 +109,12 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void didUpdateWidget(covariant HomeShell oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.model != widget.model) {
+      _statusPopupListenable = Listenable.merge(<Listenable>[
+        widget.model.hints,
+        widget.model.routeNotifier,
+      ]);
+    }
     if (oldWidget.model.updateFlow != widget.model.updateFlow) {
       oldWidget.model.updateFlow.removeListener(_onUpdateFlowChanged);
       final flow = widget.model.updateFlow;
@@ -252,18 +263,20 @@ class _HomeShellState extends State<HomeShell> {
             left: 0,
             right: 0,
             bottom: 0,
-            child: FloatingDock(
-              key: _dockKey,
-              index: _index,
-              items: _items,
-              onPillProgress: _onPillProgress,
-              // 按下或滑动到哪一页只懒建对应目标页，避免首触同帧双页并发构建。
-              onTargetIndexHint: _ensurePageForIndex,
-              // 确定目标页即刻解锁目标页、锁住离场页，无需苦等弹簧完全停稳。
-              onIndexSelected: _onPageChanged,
-              // 按住/拖动 Dock 预览期间暂锁页面内容区，松手即放行。
-              onPointerActiveChanged: _onDockPointerActiveChanged,
-              onOccupiedHeightChanged: _onDockOccupiedHeightChanged,
+            child: RepaintBoundary(
+              child: FloatingDock(
+                key: _dockKey,
+                index: _index,
+                items: _items,
+                onPillProgress: _onPillProgress,
+                // 按下或滑动到哪一页只懒建对应目标页，避免首触同帧双页并发构建。
+                onTargetIndexHint: _ensurePageForIndex,
+                // 确定目标页即刻解锁目标页、锁住离场页，无需苦等弹簧完全停稳。
+                onIndexSelected: _onPageChanged,
+                // 按住/拖动 Dock 预览期间暂锁页面内容区，松手即放行。
+                onPointerActiveChanged: _onDockPointerActiveChanged,
+                onOccupiedHeightChanged: _onDockOccupiedHeightChanged,
+              ),
             ),
           ),
           // 全局系统状态弹窗挂在外壳顶层：登录中 / 重新登录 / 连接中 / 报错都在这里出。
@@ -274,10 +287,7 @@ class _HomeShellState extends State<HomeShell> {
             top: topInset + 6,
             right: 10,
             child: ListenableBuilder(
-              listenable: Listenable.merge(<Listenable>[
-                widget.model.hints,
-                widget.model.routeNotifier,
-              ]),
+              listenable: _statusPopupListenable,
               builder: (context, _) => StatusPopup(
                 model: widget.model,
                 scope: HintScope.global,

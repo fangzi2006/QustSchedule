@@ -332,9 +332,9 @@ class CourseBlock extends StatelessWidget {
       );
     }
 
-    const chromeInsetX = _paddingX * 2 + 2.0;
+    final chromeInsetX = _paddingX * 2 + borderWidth * 2;
     final chromeInsetY =
-        _paddingY * 2 + 2.0 + coveredTopInset + coveredBottomInset;
+        _paddingY * 2 + borderWidth * 2 + coveredTopInset + coveredBottomInset;
     final knownWidth = width;
     final knownHeight = height;
     final cardRadius = BorderRadius.vertical(

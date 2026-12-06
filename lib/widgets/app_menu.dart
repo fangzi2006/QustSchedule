@@ -36,9 +36,10 @@ import 'package:flutter/rendering.dart'
         PipelineOwner,
         RenderProxyBox,
         TransformLayer;
-import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart' show HapticFeedback;
 
+import '../src/route_settled.dart'
+    show RouteActivitySubscription, isRouteInteractive, isWidgetInBuildPhase;
 import 'floating_dock.dart' show FloatingDock;
 
 /// 一项菜单。
@@ -98,26 +99,8 @@ final ValueNotifier<(RenderObject?, double)> activeAppMenuMorph =
 (int, Offset)? activeTactileDragStart;
 
 /// 判断 [route] 当前是否处于允许展开/保持锚定菜单的前台活跃状态。
-///
-/// 当路由已被新页面/弹窗覆盖（`!isCurrent`）、正在退场（`reverse`/`dismissed`）、
-/// 处于用户交互式返回手势（`userGestureInProgress`）或顶层新路由已开始推入
-/// （`secondaryAnimation` 为 `forward`/`completed`）时返回 false。
-bool isRouteActiveForAppMenu(ModalRoute<dynamic>? route) {
-  if (route == null) return true;
-  if (!route.isCurrent || !route.isActive) return false;
-  if (route.navigator?.userGestureInProgress == true) return false;
-  final animStatus = route.animation?.status;
-  if (animStatus == AnimationStatus.reverse ||
-      animStatus == AnimationStatus.dismissed) {
-    return false;
-  }
-  final secondaryStatus = route.secondaryAnimation?.status;
-  if (secondaryStatus == AnimationStatus.forward ||
-      secondaryStatus == AnimationStatus.completed) {
-    return false;
-  }
-  return true;
-}
+bool isRouteActiveForAppMenu(ModalRoute<dynamic>? route) =>
+    isRouteInteractive(route);
 
 /// 判断 [route] 是否正被上层新推入的路由/弹窗覆盖（而非自身退场）。
 ///
@@ -138,18 +121,7 @@ bool _isRouteCoveredByAnotherRoute(ModalRoute<dynamic>? route) {
   return !route.isCurrent && route.isActive;
 }
 
-bool _isInBuildPhase() {
-  if (SchedulerBinding.instance.schedulerPhase ==
-      SchedulerPhase.persistentCallbacks) {
-    return true;
-  }
-  var debugBuilding = false;
-  assert(() {
-    debugBuilding = WidgetsBinding.instance.buildOwner?.debugBuilding ?? false;
-    return true;
-  }());
-  return debugBuilding;
-}
+bool _isInBuildPhase() => isWidgetInBuildPhase();
 
 /// 页面级菜单作用域控制器：通过稳定的 [ValueListenable] 广播页面活跃状态，
 /// 避免活跃度切换触发子树无关控件（如菜单按钮）重建，并承载当前页面本地坐标参考系与 [LayerLink]。
@@ -268,10 +240,9 @@ class _AppMenuScopeState extends State<AppMenuScope> {
   final Set<_ActiveMenuSession> _sessions = <_ActiveMenuSession>{};
 
   AppMenuScopeController? _parentController;
-  ModalRoute<dynamic>? _modalRoute;
-  Animation<double>? _routeAnim;
-  Animation<double>? _routeSecondaryAnim;
-  ValueListenable<bool>? _userGestureNotifier;
+  late final RouteActivitySubscription _routeActivity =
+      RouteActivitySubscription(_syncEffectiveActive);
+  ModalRoute<dynamic>? get _modalRoute => _routeActivity.route;
   ValueListenable<TickerModeData>? _tickerModeNotifier;
   bool _tickersEnabled = true;
   bool _disposed = false;
@@ -310,12 +281,7 @@ class _AppMenuScopeState extends State<AppMenuScope> {
       _parentController?.activeListenable.addListener(_syncEffectiveActive);
     }
 
-    final nextRoute = ModalRoute.of(context);
-    if (!identical(nextRoute, _modalRoute)) {
-      _detachRouteListeners();
-      _modalRoute = nextRoute;
-      _attachRouteListeners();
-    }
+    _routeActivity.bind(ModalRoute.of(context));
     _syncEffectiveActive(deferHostCleanup: true);
     if (!_tickersEnabled) {
       _cleanupHostedSessionsImmediately(deferHostCleanup: true);
@@ -330,30 +296,6 @@ class _AppMenuScopeState extends State<AppMenuScope> {
       widget.activeListenable?.addListener(_syncEffectiveActive);
     }
     _syncEffectiveActive(deferHostCleanup: true);
-  }
-
-  void _attachRouteListeners() {
-    final route = _modalRoute;
-    if (route == null) return;
-    _routeAnim = route.animation;
-    _routeAnim?.addStatusListener(_onRouteStatusChanged);
-    _routeSecondaryAnim = route.secondaryAnimation;
-    _routeSecondaryAnim?.addStatusListener(_onRouteStatusChanged);
-    _userGestureNotifier = route.navigator?.userGestureInProgressNotifier;
-    _userGestureNotifier?.addListener(_syncEffectiveActive);
-  }
-
-  void _detachRouteListeners() {
-    _routeAnim?.removeStatusListener(_onRouteStatusChanged);
-    _routeAnim = null;
-    _routeSecondaryAnim?.removeStatusListener(_onRouteStatusChanged);
-    _routeSecondaryAnim = null;
-    _userGestureNotifier?.removeListener(_syncEffectiveActive);
-    _userGestureNotifier = null;
-  }
-
-  void _onRouteStatusChanged(AnimationStatus _) {
-    _syncEffectiveActive();
   }
 
   void _onTickerModeChanged() {
@@ -420,7 +362,7 @@ class _AppMenuScopeState extends State<AppMenuScope> {
     widget.activeListenable?.removeListener(_syncEffectiveActive);
     _parentController?.activeListenable.removeListener(_syncEffectiveActive);
     _tickerModeNotifier?.removeListener(_onTickerModeChanged);
-    _detachRouteListeners();
+    _routeActivity.detach();
     final snapshot = List<_ActiveMenuSession>.of(_sessions);
     _sessions.clear();
     for (final session in snapshot) {
@@ -681,8 +623,8 @@ class _ActiveMenuSession {
   bool dragPointerEnded = false;
   bool allowConcurrentClose = false;
   bool _pendingPointerAttached = false;
-  bool _routeListenersAttached = false;
-  ValueListenable<bool>? _userGestureNotifier;
+  late final RouteActivitySubscription _fallbackRouteActivity =
+      RouteActivitySubscription(_onFallbackRouteActivityChanged);
   LocalHistoryEntry? _historyEntry;
   bool _removingHistory = false;
   _AppMenuState<dynamic>? state;
@@ -701,15 +643,8 @@ class _ActiveMenuSession {
         _handlePendingGlobalPointer,
       );
     }
-    if (scope == null && modalRoute != null && !_routeListenersAttached) {
-      _routeListenersAttached = true;
-      modalRoute!.animation?.addStatusListener(_onFallbackRouteStatusChanged);
-      modalRoute!.secondaryAnimation?.addStatusListener(
-        _onFallbackRouteStatusChanged,
-      );
-      _userGestureNotifier =
-          modalRoute!.navigator?.userGestureInProgressNotifier;
-      _userGestureNotifier?.addListener(_onFallbackRouteActivityChanged);
+    if (scope == null && modalRoute != null) {
+      _fallbackRouteActivity.bind(modalRoute);
     }
     if (modalRoute != null && modalRoute!.isActive) {
       // impliesAppBarDismissal: false —— 只让系统返回键能收起菜单，
@@ -727,9 +662,6 @@ class _ActiveMenuSession {
     }
   }
 
-  void _onFallbackRouteStatusChanged(AnimationStatus _) =>
-      _onFallbackRouteActivityChanged();
-
   void _onFallbackRouteActivityChanged() {
     if (cleaned) return;
     final defer = _isInBuildPhase();
@@ -742,16 +674,7 @@ class _ActiveMenuSession {
     }
   }
 
-  void _detachFallbackRouteListeners() {
-    if (!_routeListenersAttached) return;
-    _routeListenersAttached = false;
-    modalRoute?.animation?.removeStatusListener(_onFallbackRouteStatusChanged);
-    modalRoute?.secondaryAnimation?.removeStatusListener(
-      _onFallbackRouteStatusChanged,
-    );
-    _userGestureNotifier?.removeListener(_onFallbackRouteActivityChanged);
-    _userGestureNotifier = null;
-  }
+  void _detachFallbackRouteListeners() => _fallbackRouteActivity.detach();
 
   /// 在 [_AppMenuState.initState] 接管全局指针前的首帧窗口内，
   /// 同步追踪待交接手指松手/取消，并在外部按下（如立即点击 Dock）时取消展开。
@@ -1249,12 +1172,16 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     if (_handoffPointer != null && event.pointer == _handoffPointer) {
       if (event is PointerMoveEvent) {
         _handoffPosition = event.position;
-        _measure();
+        if (_targetRect == null || _itemRects.length != widget.items.length) {
+          _measure();
+        }
         _onPointerMove(event);
       } else if (event is PointerUpEvent) {
         _handoffPointer = null;
         _handoffPosition = null;
-        _measure();
+        if (_targetRect == null || _itemRects.length != widget.items.length) {
+          _measure();
+        }
         _onPointerUp(event);
       } else if (event is PointerCancelEvent) {
         _handoffPointer = null;
@@ -2112,7 +2039,9 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
 
   void _onMouseHover(PointerEvent event) {
     if (_activePointer != null || _isScrollable || _committed) return;
-    _measure();
+    if (_targetRect == null || _itemRects.length != widget.items.length) {
+      _measure();
+    }
     if (_isScrollable || _itemRects.length != widget.items.length) return;
     final local = _toMenuLocal(event.position);
     if (local == null) return;
@@ -2971,10 +2900,14 @@ class RenderMenuMorphBox extends RenderProxyBox {
         : frame.rrectLocal.shift(offset);
 
     if (frame.shadowAlpha > 0.001) {
-      final sigma = Shadow.convertRadiusToSigma(frame.shadowBlurRadius);
-      if ((sigma - _lastShadowSigma).abs() > 0.1) {
-        _lastShadowSigma = sigma;
-        _shadowPaint.maskFilter = MaskFilter.blur(BlurStyle.normal, sigma);
+      // 固定高斯模糊半径，仅插值透明度与偏移，避免展开/收起期间每帧重建 MaskFilter 重光栅化。
+      const fixedSigma = 9.75; // Shadow.convertRadiusToSigma(16.0)
+      if (_lastShadowSigma != fixedSigma) {
+        _lastShadowSigma = fixedSigma;
+        _shadowPaint.maskFilter = const MaskFilter.blur(
+          BlurStyle.normal,
+          fixedSigma,
+        );
       }
       _shadowPaint.color = Colors.black.withValues(alpha: frame.shadowAlpha);
       context.canvas.drawRRect(

@@ -22,13 +22,14 @@ import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 
+import '../src/route_settled.dart'
+    show RouteActivitySubscription, isRouteInteractive;
 import 'app_menu.dart'
     show
         AppMenuScope,
         AppMenuScopeController,
         activeAppMenuMorph,
-        activeTactileDragStart,
-        isRouteActiveForAppMenu;
+        activeTactileDragStart;
 
 /// 当菜单触发按钮被点击或按住下拉展开时的回调。
 ///
@@ -160,10 +161,8 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
   bool _elementActive = true;
   double _touchSlop = kTouchSlop;
   AppMenuScopeController? _menuScope;
-  ModalRoute<dynamic>? _fallbackRoute;
-  Animation<double>? _fallbackRouteAnim;
-  Animation<double>? _fallbackRouteSecondaryAnim;
-  ValueListenable<bool>? _fallbackUserGestureNotifier;
+  late final RouteActivitySubscription _fallbackRouteActivity =
+      RouteActivitySubscription(_onFallbackRouteActivityChanged);
   ValueListenable<TickerModeData>? _tickerModeNotifier;
 
   bool get _interactive => widget.enabled;
@@ -172,7 +171,7 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     if (!_interactive) return false;
     final scope = _menuScope;
     if (scope != null) return scope.isActive;
-    return isRouteActiveForAppMenu(_fallbackRoute);
+    return isRouteInteractive(_fallbackRouteActivity.route);
   }
 
   @override
@@ -207,57 +206,21 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     }
 
     if (_menuScope == null && widget.onMenuOpen != null) {
-      final nextRoute = ModalRoute.of(context);
-      if (!identical(nextRoute, _fallbackRoute)) {
-        _detachFallbackRouteListeners();
-        _fallbackRoute = nextRoute;
-        _attachFallbackRouteListeners();
-      }
-      if (!isRouteActiveForAppMenu(_fallbackRoute)) {
+      _fallbackRouteActivity.bind(ModalRoute.of(context));
+      if (!isRouteInteractive(_fallbackRouteActivity.route)) {
         _cancelPendingInteraction();
       }
     } else {
-      _detachFallbackRouteListeners();
-      _fallbackRoute = null;
+      _fallbackRouteActivity.detach();
       if (_menuScope?.isActive == false) {
         _cancelPendingInteraction();
       }
     }
   }
 
-  void _attachFallbackRouteListeners() {
-    final route = _fallbackRoute;
-    if (route == null) return;
-    _fallbackRouteAnim = route.animation;
-    _fallbackRouteAnim?.addStatusListener(_onFallbackRouteStatusChanged);
-    _fallbackRouteSecondaryAnim = route.secondaryAnimation;
-    _fallbackRouteSecondaryAnim?.addStatusListener(
-      _onFallbackRouteStatusChanged,
-    );
-    _fallbackUserGestureNotifier =
-        route.navigator?.userGestureInProgressNotifier;
-    _fallbackUserGestureNotifier?.addListener(_onFallbackRouteActivityChanged);
-  }
-
-  void _detachFallbackRouteListeners() {
-    _fallbackRouteAnim?.removeStatusListener(_onFallbackRouteStatusChanged);
-    _fallbackRouteAnim = null;
-    _fallbackRouteSecondaryAnim?.removeStatusListener(
-      _onFallbackRouteStatusChanged,
-    );
-    _fallbackRouteSecondaryAnim = null;
-    _fallbackUserGestureNotifier?.removeListener(
-      _onFallbackRouteActivityChanged,
-    );
-    _fallbackUserGestureNotifier = null;
-  }
-
-  void _onFallbackRouteStatusChanged(AnimationStatus _) =>
-      _onFallbackRouteActivityChanged();
-
   void _onFallbackRouteActivityChanged() {
     if (!mounted || !_elementActive) return;
-    if (!isRouteActiveForAppMenu(_fallbackRoute)) {
+    if (!isRouteInteractive(_fallbackRouteActivity.route)) {
       _cancelPendingInteraction();
     }
   }
@@ -365,14 +328,12 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
         activeAppMenuMorph.addListener(_onGlobalMenuMorphChanged);
         _onGlobalMenuMorphChanged();
         if (_menuScope == null) {
-          _fallbackRoute = ModalRoute.of(context);
-          _attachFallbackRouteListeners();
+          _fallbackRouteActivity.bind(ModalRoute.of(context));
         }
       } else {
         activeAppMenuMorph.removeListener(_onGlobalMenuMorphChanged);
         _morphProgress.value = 0.0;
-        _detachFallbackRouteListeners();
-        _fallbackRoute = null;
+        _fallbackRouteActivity.detach();
       }
       _motionListenable = _buildMotionListenable();
     }
@@ -389,7 +350,7 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
   void dispose() {
     _holdTimer?.cancel();
     _menuScope?.activeListenable.removeListener(_onMenuScopeActiveChanged);
-    _detachFallbackRouteListeners();
+    _fallbackRouteActivity.detach();
     _tickerModeNotifier?.removeListener(_onTickerModeChanged);
     if (widget.onMenuOpen != null) {
       activeAppMenuMorph.removeListener(_onGlobalMenuMorphChanged);
@@ -1100,17 +1061,19 @@ class TactileAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   @override
   Widget build(BuildContext context) {
-    return TactileSurfaceScope(
-      child: AppBar(
-        leading: leading,
-        title: title,
-        titleSpacing: titleSpacing,
-        actions: actions,
-        bottom: bottom,
-        toolbarHeight: toolbarHeight,
-        automaticallyImplyLeading: automaticallyImplyLeading,
-        backgroundColor: backgroundColor,
-        clipBehavior: clipBehavior,
+    return RepaintBoundary(
+      child: TactileSurfaceScope(
+        child: AppBar(
+          leading: leading,
+          title: title,
+          titleSpacing: titleSpacing,
+          actions: actions,
+          bottom: bottom,
+          toolbarHeight: toolbarHeight,
+          automaticallyImplyLeading: automaticallyImplyLeading,
+          backgroundColor: backgroundColor,
+          clipBehavior: clipBehavior,
+        ),
       ),
     );
   }
@@ -1404,5 +1367,78 @@ class _RenderTactileSurfaceSlot extends RenderProxyBox {
 
   void paintForeground(PaintingContext context, Offset offset) {
     super.paint(context, offset);
+  }
+}
+
+/// 统一轻量选项胶囊（供提醒提前量与桌面小组件配置页复用）。
+class TactileOptionPill extends StatelessWidget {
+  const TactileOptionPill({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.selectedBackgroundColor,
+    this.unselectedBackgroundColor,
+    this.selectedForegroundColor,
+    this.unselectedForegroundColor,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final Color? selectedBackgroundColor;
+  final Color? unselectedBackgroundColor;
+  final Color? selectedForegroundColor;
+  final Color? unselectedForegroundColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final bgColor = selected
+        ? (selectedBackgroundColor ?? scheme.primaryContainer)
+        : (unselectedBackgroundColor ??
+              scheme.surfaceContainerHighest.withValues(alpha: 0.45));
+    final fgColor = selected
+        ? (selectedForegroundColor ?? scheme.onPrimaryContainer)
+        : (unselectedForegroundColor ?? scheme.onSurface);
+
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: TactileSurfaceButton(
+        minSize: const Size(0, 34),
+        borderRadius: BorderRadius.circular(17),
+        filled: false,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(17),
+          ),
+          child: Center(
+            widthFactor: 1.0,
+            heightFactor: 1.0,
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              textHeightBehavior: const TextHeightBehavior(
+                applyHeightToFirstAscent: false,
+                applyHeightToLastDescent: false,
+              ),
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.15,
+                leadingDistribution: TextLeadingDistribution.even,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                color: fgColor,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

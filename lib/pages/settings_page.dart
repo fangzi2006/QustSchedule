@@ -484,7 +484,9 @@ class _ReminderAndWidgetCardState extends State<_ReminderAndWidgetCard>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (widget.reminders != null) {
-      unawaited(_refreshStatus());
+      // 设置页在 HomeShell 中常驻预建：延迟到首次可见（didChangeDependencies）再查原生权限，
+      // 避免冷启动仍停留在课表页时在后台提前触发 Android Binder IPC。
+      _pendingResumeRefresh = true;
     }
   }
 

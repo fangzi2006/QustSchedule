@@ -12,7 +12,7 @@ library;
 
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show ValueListenable, kIsWeb;
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
@@ -317,43 +317,6 @@ mixin RouteSettledStateMixin<T extends StatefulWidget> on State<T> {
   }
 }
 
-/// 路由落稳延迟挂载容器：用于无状态重页面在 260ms 入场动画期间展示轻量占位，
-/// 动画落稳瞬间挂载真实内容，退场期间保持已挂载内容不闪烁。
-class RouteSettledGate extends StatefulWidget {
-  const RouteSettledGate({
-    super.key,
-    required this.builder,
-    required this.placeholder,
-  });
-
-  final WidgetBuilder builder;
-  final Widget placeholder;
-
-  @override
-  State<RouteSettledGate> createState() => _RouteSettledGateState();
-}
-
-class _RouteSettledGateState extends State<RouteSettledGate>
-    with RouteSettledStateMixin<RouteSettledGate> {
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 160),
-      switchInCurve: Curves.easeOut,
-      switchOutCurve: Curves.easeIn,
-      child: isRouteSettled
-          ? KeyedSubtree(
-              key: const ValueKey<String>('route-settled-content'),
-              child: widget.builder(context),
-            )
-          : KeyedSubtree(
-              key: const ValueKey<String>('route-settled-placeholder'),
-              child: widget.placeholder,
-            ),
-    );
-  }
-}
-
 /// 路由入场期仅按可视视口渲染（`ScrollCacheExtent.pixels(0.0)`），动画落稳后恢复默认预缓存区（`null` / 250dp）。
 ///
 /// 不隐藏任何首屏内容、不展示骨架屏，仅消除首帧在屏幕外预建与光栅化不可见条目的开销。
@@ -380,5 +343,75 @@ class _TransitionCacheExtentBuilderState
       context,
       isRouteSettled ? null : const ScrollCacheExtent.pixels(0.0),
     );
+  }
+}
+
+/// 判断 [route] 当前是否处于允许交互与展开锚定浮层的前台活跃状态。
+bool isRouteInteractive(ModalRoute<dynamic>? route) {
+  if (route == null) return true;
+  if (!route.isCurrent || !route.isActive) return false;
+  if (route.navigator?.userGestureInProgress == true) return false;
+  final animStatus = route.animation?.status;
+  if (animStatus == AnimationStatus.reverse ||
+      animStatus == AnimationStatus.dismissed) {
+    return false;
+  }
+  final secondaryStatus = route.secondaryAnimation?.status;
+  if (secondaryStatus == AnimationStatus.forward ||
+      secondaryStatus == AnimationStatus.completed) {
+    return false;
+  }
+  return true;
+}
+
+/// 当前是否正处于框架构建/持久回调阶段（避免在 build 期同步修改 Overlay 或状态）。
+bool isWidgetInBuildPhase() {
+  if (SchedulerBinding.instance.schedulerPhase ==
+      SchedulerPhase.persistentCallbacks) {
+    return true;
+  }
+  var debugBuilding = false;
+  assert(() {
+    debugBuilding = WidgetsBinding.instance.buildOwner?.debugBuilding ?? false;
+    return true;
+  }());
+  return debugBuilding;
+}
+
+/// 统一订阅单个 [ModalRoute] 的三路活跃度信号（主动画、次动画、交互返回手势）。
+class RouteActivitySubscription {
+  RouteActivitySubscription(this._onChanged);
+
+  final VoidCallback _onChanged;
+  ModalRoute<dynamic>? _route;
+  Animation<double>? _anim;
+  Animation<double>? _secondaryAnim;
+  ValueListenable<bool>? _userGestureNotifier;
+
+  ModalRoute<dynamic>? get route => _route;
+
+  void bind(ModalRoute<dynamic>? next) {
+    if (identical(next, _route)) return;
+    detach();
+    _route = next;
+    if (next == null) return;
+    _anim = next.animation;
+    _anim?.addStatusListener(_onStatus);
+    _secondaryAnim = next.secondaryAnimation;
+    _secondaryAnim?.addStatusListener(_onStatus);
+    _userGestureNotifier = next.navigator?.userGestureInProgressNotifier;
+    _userGestureNotifier?.addListener(_onChanged);
+  }
+
+  void _onStatus(AnimationStatus _) => _onChanged();
+
+  void detach() {
+    _anim?.removeStatusListener(_onStatus);
+    _anim = null;
+    _secondaryAnim?.removeStatusListener(_onStatus);
+    _secondaryAnim = null;
+    _userGestureNotifier?.removeListener(_onChanged);
+    _userGestureNotifier = null;
+    _route = null;
   }
 }

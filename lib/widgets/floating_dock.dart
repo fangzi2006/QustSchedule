@@ -34,9 +34,11 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart'
     show SpringDescription, SpringSimulation, Tolerance;
-import 'package:flutter/scheduler.dart'
-    show SchedulerBinding, SchedulerPhase, Ticker;
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart' show HapticFeedback;
+
+import '../src/route_settled.dart'
+    show RouteActivitySubscription, isRouteInteractive, isWidgetInBuildPhase;
 
 class FloatingDockItem {
   final IconData icon;
@@ -157,13 +159,18 @@ class FloatingDockState extends State<FloatingDock>
   final GlobalKey _capsuleKey = GlobalKey(debugLabel: 'floating-dock-capsule');
   final GlobalKey _stackKey = GlobalKey();
   final List<GlobalKey> _itemKeys = <GlobalKey>[];
-  ModalRoute<dynamic>? _modalRoute;
+  late final RouteActivitySubscription _routeActivity =
+      RouteActivitySubscription(_onRouteActivityChanged);
+  ModalRoute<dynamic>? get _modalRoute => _routeActivity.route;
   List<Rect> _rects = const <Rect>[];
   List<_LensGlyphEntry> _cachedGlyphs = const <_LensGlyphEntry>[];
   final List<_LensGlyphEntry> _pendingDisposeGlyphs = <_LensGlyphEntry>[];
   Color? _cachedGlyphPrimaryColor;
   List<FloatingDockItem>? _cachedGlyphItems;
   List<Rect>? _cachedGlyphRects;
+  TextScaler? _cachedGlyphTextScaler;
+  bool? _cachedGlyphBoldText;
+  String? _cachedGlyphFontFamily;
 
   /// 拖动中的即时高亮项（指针还没松，index 还没真切过去）。
   late int _preview;
@@ -262,6 +269,16 @@ class FloatingDockState extends State<FloatingDock>
 
   /// 每个物理帧 +1，驱动透镜与按钮重绘（不走 setState，避免整条重建）。
   final ValueNotifier<int> _physicsFrame = ValueNotifier<int>(0);
+  late final Listenable _shellAnimation = Listenable.merge(<Listenable>[
+    _lift,
+    _edge,
+  ]);
+  late final Listenable _lensAnimation = Listenable.merge(<Listenable>[
+    _slide,
+    _lift,
+    _physicsFrame,
+  ]);
+  bool _measureScheduled = false;
 
   Rect _from = Rect.zero;
   Rect _to = Rect.zero;
@@ -273,27 +290,8 @@ class FloatingDockState extends State<FloatingDock>
   bool _disabledTickerSettleScheduled = false;
   bool _abortPointerScheduled = false;
   bool _reportPillProgressScheduled = false;
-  Animation<double>? _routeAnim;
-  Animation<double>? _routeSecondaryAnim;
-  ValueListenable<bool>? _userGestureNotifier;
 
-  bool get _isRouteInteractive {
-    final route = _modalRoute;
-    if (route == null) return true;
-    if (!route.isCurrent || !route.isActive) return false;
-    if (route.navigator?.userGestureInProgress == true) return false;
-    final animStatus = route.animation?.status;
-    if (animStatus == AnimationStatus.reverse ||
-        animStatus == AnimationStatus.dismissed) {
-      return false;
-    }
-    final secondaryStatus = route.secondaryAnimation?.status;
-    if (secondaryStatus == AnimationStatus.forward ||
-        secondaryStatus == AnimationStatus.completed) {
-      return false;
-    }
-    return true;
-  }
+  bool get _isRouteInteractive => isRouteInteractive(_modalRoute);
 
   // ───────────────────────── 生命周期 ─────────────────────────
 
@@ -310,12 +308,7 @@ class FloatingDockState extends State<FloatingDock>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final nextRoute = ModalRoute.of(context);
-    if (!identical(nextRoute, _modalRoute)) {
-      _detachRouteListeners();
-      _modalRoute = nextRoute;
-      _attachRouteListeners();
-    }
+    _routeActivity.bind(ModalRoute.of(context));
     final bool tickersEnabled = TickerMode.valuesOf(context).enabled;
     _tickersEnabled = tickersEnabled;
     if (!_isRouteInteractive && (_pressed || _dragging)) {
@@ -326,28 +319,6 @@ class FloatingDockState extends State<FloatingDock>
     }
   }
 
-  void _attachRouteListeners() {
-    final route = _modalRoute;
-    if (route == null) return;
-    _routeAnim = route.animation;
-    _routeAnim?.addStatusListener(_onRouteStatusChanged);
-    _routeSecondaryAnim = route.secondaryAnimation;
-    _routeSecondaryAnim?.addStatusListener(_onRouteStatusChanged);
-    _userGestureNotifier = route.navigator?.userGestureInProgressNotifier;
-    _userGestureNotifier?.addListener(_onRouteActivityChanged);
-  }
-
-  void _detachRouteListeners() {
-    _routeAnim?.removeStatusListener(_onRouteStatusChanged);
-    _routeAnim = null;
-    _routeSecondaryAnim?.removeStatusListener(_onRouteStatusChanged);
-    _routeSecondaryAnim = null;
-    _userGestureNotifier?.removeListener(_onRouteActivityChanged);
-    _userGestureNotifier = null;
-  }
-
-  void _onRouteStatusChanged(AnimationStatus _) => _onRouteActivityChanged();
-
   void _onRouteActivityChanged() {
     if (!mounted) return;
     if (!_isRouteInteractive && (_pressed || _dragging)) {
@@ -355,19 +326,7 @@ class FloatingDockState extends State<FloatingDock>
     }
   }
 
-  bool get _isInBuildPhase {
-    if (SchedulerBinding.instance.schedulerPhase ==
-        SchedulerPhase.persistentCallbacks) {
-      return true;
-    }
-    var debugBuilding = false;
-    assert(() {
-      debugBuilding =
-          WidgetsBinding.instance.buildOwner?.debugBuilding ?? false;
-      return true;
-    }());
-    return debugBuilding;
-  }
+  bool get _isInBuildPhase => isWidgetInBuildPhase();
 
   void _scheduleAbortUncommittedPointer() {
     _activePointer = null;
@@ -382,6 +341,19 @@ class FloatingDockState extends State<FloatingDock>
         _abortUncommittedPointer();
       }
     });
+  }
+
+  void _resetMotionImmediately() {
+    _lift.stop();
+    _lift.value = 0.0;
+    _edge.stop();
+    _edge.value = 0.0;
+    _stretch = 0.0;
+    _stretchVel = 0.0;
+    _lastCenterVelPx = 0.0;
+    if (_physics.isActive) {
+      _physics.stop();
+    }
   }
 
   void _abortUncommittedPointer() {
@@ -414,16 +386,7 @@ class FloatingDockState extends State<FloatingDock>
       _releaseEdge();
       _syncLift();
     } else {
-      _lift.stop();
-      _lift.value = 0.0;
-      _edge.stop();
-      _edge.value = 0.0;
-      _stretch = 0.0;
-      _stretchVel = 0.0;
-      _lastCenterVelPx = 0.0;
-      if (_physics.isActive) {
-        _physics.stop();
-      }
+      _resetMotionImmediately();
     }
     _reportPillProgress();
   }
@@ -477,16 +440,7 @@ class FloatingDockState extends State<FloatingDock>
       _slide.value = 1.0;
     }
 
-    _lift.stop();
-    _lift.value = 0.0;
-    _edge.stop();
-    _edge.value = 0.0;
-    _stretch = 0.0;
-    _stretchVel = 0.0;
-    _lastCenterVelPx = 0.0;
-    if (_physics.isActive) {
-      _physics.stop();
-    }
+    _resetMotionImmediately();
     if (stateChanged && mounted) {
       setState(() {});
     }
@@ -529,7 +483,7 @@ class FloatingDockState extends State<FloatingDock>
   @override
   void dispose() {
     _activeInstances.remove(this);
-    _detachRouteListeners();
+    _routeActivity.detach();
     _disposeGlyphCache();
     _slide.removeListener(_reportPillProgress);
     _physics.dispose();
@@ -572,13 +526,24 @@ class FloatingDockState extends State<FloatingDock>
     _cachedGlyphPrimaryColor = null;
     _cachedGlyphItems = null;
     _cachedGlyphRects = null;
+    _cachedGlyphTextScaler = null;
+    _cachedGlyphBoldText = null;
+    _cachedGlyphFontFamily = null;
   }
 
-  List<_LensGlyphEntry> _resolveGlyphs(Color primaryColor) {
+  List<_LensGlyphEntry> _resolveGlyphs(
+    Color primaryColor, {
+    required TextScaler textScaler,
+    required bool boldText,
+    required String? fontFamily,
+  }) {
     final count = math.min(widget.items.length, _rects.length);
     if (_cachedGlyphPrimaryColor == primaryColor &&
         listEquals(_cachedGlyphItems, widget.items) &&
         identical(_cachedGlyphRects, _rects) &&
+        _cachedGlyphTextScaler == textScaler &&
+        _cachedGlyphBoldText == boldText &&
+        _cachedGlyphFontFamily == fontFamily &&
         _cachedGlyphs.length == count) {
       return _cachedGlyphs;
     }
@@ -599,6 +564,9 @@ class FloatingDockState extends State<FloatingDock>
           item: widget.items[i],
           itemRect: _rects[i],
           primaryColor: primaryColor,
+          textScaler: textScaler,
+          boldText: boldText,
+          fontFamily: fontFamily,
         ),
     ];
     _cachedGlyphs = entries;
@@ -608,6 +576,9 @@ class FloatingDockState extends State<FloatingDock>
       growable: false,
     );
     _cachedGlyphRects = _rects;
+    _cachedGlyphTextScaler = textScaler;
+    _cachedGlyphBoldText = boldText;
+    _cachedGlyphFontFamily = fontFamily;
     return entries;
   }
 
@@ -648,16 +619,7 @@ class FloatingDockState extends State<FloatingDock>
         _preview = target;
         _placePill(_rects[target]);
       });
-      _lift.stop();
-      _lift.value = 0.0;
-      _edge.stop();
-      _edge.value = 0.0;
-      _stretch = 0.0;
-      _stretchVel = 0.0;
-      _lastCenterVelPx = 0.0;
-      if (_physics.isActive) {
-        _physics.stop();
-      }
+      _resetMotionImmediately();
       _commitIndex(target);
       _syncPointerActive();
       _reportPillProgress();
@@ -720,7 +682,8 @@ class FloatingDockState extends State<FloatingDock>
 
     _physicsFrame.value++;
 
-    // 3. 全部静止后停帧（pumpAndSettle / 省电都依赖这一点）。
+    // 3. 全部静止后停帧（即使手指仍按在 Dock 上静止不动也暂停空转；
+    // 拖动恢复时 `_onDragUpdate` 会立即 `_ensurePhysics()` 唤醒）。
     final bool chasing = _dragging && (_dragX - _followX).abs() > 0.05;
     final bool settled =
         !chasing &&
@@ -728,7 +691,7 @@ class FloatingDockState extends State<FloatingDock>
         target.abs() < 1e-3 &&
         _stretch.abs() < 2e-3 &&
         _stretchVel.abs() < 1e-2;
-    if (settled && !_dragging) {
+    if (settled) {
       _stretch = 0;
       _stretchVel = 0;
       _lastCenterVelPx = 0;
@@ -1223,8 +1186,14 @@ class FloatingDockState extends State<FloatingDock>
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    // 布局完成才知道按钮在哪：每帧补一次测量，量到就不再来。
-    WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
+    // 布局完成才知道按钮在哪：同帧仅排一次 post-frame 测量。
+    if (!_measureScheduled) {
+      _measureScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _measureScheduled = false;
+        _measure();
+      });
+    }
 
     final bottomSafeInset = math.max(
       MediaQuery.paddingOf(context).bottom,
@@ -1284,7 +1253,7 @@ class FloatingDockState extends State<FloatingDock>
                   onPointerUp: _onDockPointerUp,
                   onPointerCancel: _onDockPointerCancel,
                   child: AnimatedBuilder(
-                    animation: Listenable.merge(<Listenable>[_lift, _edge]),
+                    animation: _shellAnimation,
                     builder: (context, child) {
                       final double t = _lift.value.clamp(0.0, 1.2);
                       return Transform.translate(
@@ -1333,14 +1302,17 @@ class FloatingDockState extends State<FloatingDock>
                           scheme.surfaceContainerLowest,
                         ).withValues(alpha: 0.92);
                         final rimColor = scheme.primary.withValues(alpha: 0.22);
-                        final glyphs = _resolveGlyphs(scheme.primary);
+                        final glyphs = _resolveGlyphs(
+                          scheme.primary,
+                          textScaler: MediaQuery.textScalerOf(context),
+                          boldText: MediaQuery.boldTextOf(context),
+                          fontFamily: DefaultTextStyle.of(context)
+                              .style
+                              .fontFamily,
+                        );
 
                         return AnimatedBuilder(
-                          animation: Listenable.merge(<Listenable>[
-                            _slide,
-                            _lift,
-                            _physicsFrame,
-                          ]),
+                          animation: _lensAnimation,
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: <Widget>[
@@ -1524,6 +1496,9 @@ class _LensGlyphEntry {
     required FloatingDockItem item,
     required Rect itemRect,
     required Color primaryColor,
+    required TextScaler textScaler,
+    required bool boldText,
+    required String? fontFamily,
   }) {
     final iconPainter = TextPainter(
       text: TextSpan(
@@ -1542,13 +1517,15 @@ class _LensGlyphEntry {
       text: TextSpan(
         text: item.label,
         style: TextStyle(
+          fontFamily: fontFamily,
           fontSize: 11,
           height: 1.15,
           color: primaryColor,
-          fontWeight: FontWeight.w600,
+          fontWeight: boldText ? FontWeight.w700 : FontWeight.w600,
         ),
       ),
       textDirection: TextDirection.ltr,
+      textScaler: textScaler,
       maxLines: 1,
     )..layout();
 
