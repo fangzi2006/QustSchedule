@@ -106,6 +106,50 @@ void main() {
       await client.get('$_root/xtgl/index_initMenu.html');
       expect(cookies.cookieHeaderFor(Uri.parse(_root)), 'a=1; b=2');
     });
+
+    test('会话 invalidate 后，已在途旧请求的 Set-Cookie 与 302 不污染新会话', () async {
+      final cookies = CookieStore(baseUrl: _root);
+      cookies.setCookie(Uri.parse(_root), 'JSESSIONID=old; Path=/');
+
+      final gate = Completer<RawHttpResponse>();
+      var calls = 0;
+      final client = AcademicHttpClient(AcademicHttpOptions(
+        cookies: cookies,
+        allowedHosts: const <String>['jw.example.edu.cn'],
+        protocol: SchoolProtocol.https,
+        transport: (_) {
+          calls += 1;
+          return gate.future;
+        },
+      ));
+
+      final staleRequest = client.get('$_root/kwgl/kscx_cxXsksxxIndex.html');
+      await Future<void>.delayed(Duration.zero);
+      expect(calls, 1);
+
+      // 模拟并发重登：作废旧会话并写入新登录会话的 JSESSIONID
+      cookies.invalidate();
+      cookies.setCookie(Uri.parse(_root), 'JSESSIONID=fresh_login; Path=/');
+
+      // 旧请求此时才收到 302 + Set-Cookie，既不能覆盖新 Cookie，也不能继续跟随重定向
+      gate.complete(_response(
+        302,
+        location: '/jwglxt/xtgl/login_slogin.html',
+        setCookie: const <String>['JSESSIONID=stale_poison; Path=/'],
+        url: '$_root/kwgl/kscx_cxXsksxxIndex.html',
+      ));
+
+      await expectLater(
+        staleRequest,
+        throwsA(isA<AcademicError>()
+            .having((e) => e.code, 'code', ErrorCode.sessionExpired)),
+      );
+      expect(
+        cookies.cookieHeaderFor(Uri.parse(_root)),
+        'JSESSIONID=fresh_login',
+      );
+      expect(calls, 1, reason: '过期世代的旧请求不得继续跟随重定向');
+    });
   });
 
   group('表单提交', () {

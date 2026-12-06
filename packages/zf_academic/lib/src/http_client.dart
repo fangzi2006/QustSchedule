@@ -308,17 +308,24 @@ class AcademicHttpClient {
     HttpRequestOptions options,
   ) async {
     final write = options.write;
+    final startGeneration = options.useCookies ? _cookies.generation : null;
     var url = initialUrl;
     var currentMethod = method;
     var body = form == null ? null : encodeForm(form);
     var redirects = 0;
     var retries = 0;
 
+    bool isSessionStale() =>
+        startGeneration != null && _cookies.generation != startGeneration;
+
     for (;;) {
       _assertActive();
       _ensureAllowed(url);
       await _pace(url);
       _assertActive();
+      if (isSessionStale()) {
+        throw const AcademicError(ErrorCode.sessionExpired, '会话已重置，请重新请求');
+      }
       final headers = _buildHeaders(url, options, currentMethod);
       // 必须显式声明表单类型：否则服务端解析不到任何表单参数
       // （登录会变成"空账号空密码"——TS 版实测过的 bug）。
@@ -355,6 +362,9 @@ class AcademicHttpClient {
       } catch (error) {
         stopwatch.stop();
         _assertActive();
+        if (isSessionStale()) {
+          throw const AcademicError(ErrorCode.sessionExpired, '会话已重置，请重新请求');
+        }
         if (!write && retries++ < 1) {
           await delay(250);
           _assertActive();
@@ -397,7 +407,9 @@ class AcademicHttpClient {
       }
 
       // Set-Cookie 收集放在客户端（对应 TS 版 collect() 的职责），传输层只负责搬字节。
-      if (options.useCookies) {
+      // 会话世代已变化时，绝不把旧会话在途响应的 Set-Cookie 写回当前新会话。
+      final stale = isSessionStale();
+      if (options.useCookies && !stale) {
         final setCookie = raw.headers['set-cookie'];
         if (setCookie != null && setCookie.isNotEmpty) {
           _cookies.setCookies(Uri.parse(raw.url), setCookie);
@@ -445,6 +457,10 @@ class AcademicHttpClient {
           issue: issue,
           errorCode: hopErrorCode,
         );
+      }
+
+      if (stale) {
+        throw const AcademicError(ErrorCode.sessionExpired, '会话已重置，忽略过期响应');
       }
 
       if (raw.status >= 300 && raw.status <= 399) {

@@ -1057,5 +1057,65 @@ void main() {
         ScheduleService.stageFetchingSchedule,
       ]);
     });
+
+    test('同批次并发慢请求在重登失败后不重复触发二次重登或覆盖原错，新批次仍可重试', () async {
+      final h = _Harness();
+      await h.credentials.save(
+        _Harness.accountKey,
+        const Credentials('20240001', 'pw'),
+      );
+
+      final slowExamsGate = Completer<void>();
+      h.backend.fetchBehavior = (_, _) async => throw expired();
+      h.backend.examsBehavior = (_, _) async {
+        await slowExamsGate.future;
+        throw expired();
+      };
+      h.backend.loginBehavior = (_, _) async =>
+          throw const AcademicError(ErrorCode.networkRetryable, '网络抖动');
+
+      final scheduleFuture = h.service.getSchedule();
+      final examsFuture = h.service.fetchExams();
+
+      await expectLater(
+        scheduleFuture,
+        throwsA(
+          isA<AcademicError>().having(
+            (e) => e.code,
+            'code',
+            ErrorCode.networkRetryable,
+          ),
+        ),
+      );
+      expect(h.backend.loginCount, 1);
+
+      // 慢半拍的同批次请求此时才返回 sessionExpired：直接复用同批次失败结果，不二次重登
+      slowExamsGate.complete();
+      await expectLater(
+        examsFuture,
+        throwsA(
+          isA<AcademicError>().having(
+            (e) => e.code,
+            'code',
+            ErrorCode.networkRetryable,
+          ),
+        ),
+      );
+      expect(h.backend.loginCount, 1);
+
+      // 后续新发起的请求属于新批次，仍允许正常尝试自动重登
+      h.backend.fetchBehavior = (call, _) async {
+        if (call == 2) throw expired();
+        return sampleSchedule();
+      };
+      h.backend.loginBehavior = (_, _) async {
+        h.backend.cookies = snapshotOf(_baseUrl, value: 'fresh-next');
+        return const AuthenticatedState(studentId: '1', studentName: 'n');
+      };
+
+      final recovered = await h.service.getSchedule();
+      expect(recovered.entries, isNotEmpty);
+      expect(h.backend.loginCount, 2);
+    });
   });
 }

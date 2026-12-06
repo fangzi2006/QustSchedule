@@ -103,6 +103,12 @@ class ScheduleService {
   /// 慢半拍并发请求返回 sessionExpired 时若检测到版本号已前进，直接复用新凭证重试而不再发起二次重登。
   int _sessionVersion = 0;
 
+  /// 同批次自动重登失败防重入记录：防止慢半拍并发请求在 `_reloginFlight` 刚失败后
+  /// 对同一旧会话再发起二次重登（或把原错误覆盖为熔断报错）。
+  int _reloginAttemptSeq = 0;
+  int _lastFailedReloginVersion = -1;
+  Object? _lastFailedReloginError;
+
   /// 当前在途自动重登是否已向 UI 广播过 `stageRelogin`。
   bool _reloginStageNotified = false;
 
@@ -282,6 +288,7 @@ class ScheduleService {
       onAfterReloginBeforeRetry?.call();
     }
     final versionAtStart = _sessionVersion;
+    final reloginAttemptAtStart = _reloginAttemptSeq;
     final client = await _ensureClient();
     try {
       return await run(client);
@@ -295,6 +302,12 @@ class ScheduleService {
       // 直接等待可能存在的新一轮重登后拿现成新凭证重试 1 次，绝不发起二次重登。
       await _waitForRelogin(reportReloginStage: reportReloginStage);
       reloginEpoch = _reloginEpoch;
+    } else if (_reloginFlight == null &&
+        _reloginAttemptSeq != reloginAttemptAtStart &&
+        _lastFailedReloginVersion == versionAtStart &&
+        _lastFailedReloginError != null) {
+      // 同批次已有并发请求触发过自动重登并失败，直接沿用该次失败结果，不重复发起重登。
+      throw _lastFailedReloginError!;
     } else {
       reloginEpoch = await _reloginWithSavedCredentials(
         reportReloginStage: reportReloginStage,
@@ -349,7 +362,20 @@ class ScheduleService {
     }
     _reloginStageNotified = false;
     _promoteReloginStageIfNeeded(reportReloginStage);
-    final task = _loginWithSavedCredentials();
+    _reloginAttemptSeq++;
+    final attemptVersion = _sessionVersion;
+    final task = () async {
+      try {
+        final epoch = await _loginWithSavedCredentials();
+        _lastFailedReloginVersion = -1;
+        _lastFailedReloginError = null;
+        return epoch;
+      } catch (error) {
+        _lastFailedReloginVersion = attemptVersion;
+        _lastFailedReloginError = error;
+        rethrow;
+      }
+    }();
     _reloginFlight = task;
     return task.whenComplete(() {
       if (_reloginFlight == task) {
@@ -795,5 +821,7 @@ class ScheduleService {
     _breakerOpen = false;
     _autoLoginFailures.clear();
     _lastFailureRecordedReloginEpoch = -1;
+    _lastFailedReloginVersion = -1;
+    _lastFailedReloginError = null;
   }
 }
