@@ -26,7 +26,7 @@
 | 地点短名 | `lib/src/course_text.dart` | `roomOnly` | 取空白分隔末段并剥离 `^.*?校区` 前缀 |
 | 轻量分词 | `lib/src/formatted_text.dart` | `FormattedSegmentKind`, `FormattedSegment`, `parseFormattedSegments` | 纯 Dart 解析 `**加粗**` 与 `` `行内代码` ``（供 Isolate 与 `widgets/formatted_text_span.dart` 消费） |
 | 稳定哈希 | `lib/src/stable_hash.dart` | `coursePaletteColorCount`, `fnv1a32`, `fnv1a32Hex`, `courseColorIndex` | 纯 Dart FNV-1a 32 位哈希与 9 色板索引（供主题/提醒/小组件共享） |
-| 路由落稳 | `lib/src/route_settled.dart` | `runInBackground`, `RouteSettledHandle`, `scheduleAfterRouteSettled`, `RouteSettledStateMixin`, `RouteSettledGate` | 入场与后台 Isolate 并行；重子树在非 `offstage` 且 `completed` 时粘性挂载 |
+| 路由落稳 | `lib/src/route_settled.dart` | `runInBackground`, `RouteSettledHandle`, `scheduleAfterRouteSettled`, `RouteSettledStateMixin`, `TransitionCacheExtentBuilder`, `isRouteInteractive`, `isWidgetInBuildPhase`, `RouteActivitySubscription` | 入场与后台 Isolate 并行；重子树在非 `offstage` 且 `completed` 时粘性挂载；统一三路路由活跃度订阅源 |
 | 动态版本 | `lib/src/app_version.dart` | `appVersion`, `appVersionFull`, `loadAppVersion` | 从 `pubspec.yaml` 资产解析版本 |
 | 偏好存储 | `lib/src/preferences_repository.dart` | `Preferences`, `preferencesSchema` (16), `defaultAutoFitCellHeight`, `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance` | `app_prefs.json` Schema 16 读写、迁移、合并外观落盘、`didResetFromCorruption` |
 | 安全凭据 | `lib/src/credentials_repository.dart` | `SecureCredentialStore` | `flutter_secure_storage` v11 (Keystore/DPAPI)，SHA-256 键名存账密 |
@@ -144,7 +144,7 @@ class AppModel extends ChangeNotifier {
   - `syncQuietly(termId)`：单飞防重入，与 `loadAcademicData()` 共享 `_academicLoadSeq`（停在目标学期时置 `_academicLoading = true` 并在 `HintScope.academic` 走 `更新中... → 已更新 (1.5s)` / `更新失败：... (3s)`，避免切入空页重复发请求；停在历史学期时仅后台刷当前学期缓存与全局喜报，不污染历史学期 UI；遇真实错误仅空页时同步记 `_academicError` 且不置 `_academicNeedsRelogin`；重登保持 `reportReloginStage: false`）。
   - `_diffChangeMessage`：原有缓存 (`hasOldExams || hasOldGrades`) 或 `_academicDataClearedForDebug` 且 `!listEquals` 时弹 3s 全局喜报（`isAcademicUpdate: true`，点击切回当前课表学期并跳转学业页）。
 - **`PreferencesController` (`preferences_controller.dart`)**：
-  - 300ms 防抖草稿：`setCellHeight` / `setCourseTextScale` 仅更 `_cellHeightDraft` / `_courseTextScaleDraft` 并重置 `_appearanceTimer`，到期或 `flushAppearance()` 合并调 `Preferences.setAppearance()` 落盘；`dispose()` 置 `_disposed = true`、取消定时器并清空草稿（**不触发落盘**）。
+  - 300ms 防抖草稿与细粒度通道：`setCellHeight` / `setAutoFitCellHeight` / `setCourseTextScale` 仅更草稿并通知独立 `appearanceNotifier`（不触发根 `AppModel` 与宽泛 `prefsNotifier`，切断对离屏 `SettingsPage` 及后台提醒/小组件的波及），到期或 `flushAppearance()` 合并调 `Preferences.setAppearance()` 落盘；`dispose()` 置 `_disposed = true`、取消定时器并清空草稿（**不触发落盘**）。
   - `checkAutoUpdate`：`!_hasCheckedAutoUpdate && autoCheckUpdate && !_disposed` 时延迟 `initialDelay = 1s` 执行（`updateService == null` 时委托 `_updateFlow.checkForUpdates`）；遇 `UpdateStatus.networkError`/异常重试 2 次（间隔 2s）；`hasUpdate` 调 `_updateFlow.setAvailableUpdate` + `onHasUpdate`。
 - **`HintNoticeController` (`hint_notice_controller.dart`)**：
   - 四槽独立隔离与显示优先级：`systemGlobalHint` > `academicUpdateHint` > `scheduleHint` > `academicHint`；`clearGlobalHint()` 仅清系统全局槽、绝不误清 `academicUpdateHint`；`setSystemStatusBusy()` 联动系统忙碌/错误态，使跨页喜报在被系统层遮挡时延后至真正露面才启动 3s 倒计时；`isGlobalPopupActive`：`AppStatus` 为 `booting`/`loading`/`signingIn`/`failed` 或 `_globalHint`/`_academicUpdateHint` 非空。
@@ -253,7 +253,7 @@ class AppModel extends ChangeNotifier {
 ### 4.4 路由落稳与后台计算 (`lib/src/route_settled.dart`)
 
 - `runInBackground<T>`：生产 (`WidgetsFlutterBinding`) 与纯 Dart 单测用 `Isolate.run`；Web (`kIsWeb`) 或 `flutter_test` (`is! WidgetsFlutterBinding`) 降级 `Future.microtask`。
-- `RouteSettledStateMixin` / `RouteSettledGate` / `scheduleAfterRouteSettled`：条件 `!(route?.offstage ?? false) && (animation == null || animation.status == AnimationStatus.completed)`；粘性落稳（pop 不卸载，手势取消返回不提前作废）；`SchedulerPhase.persistentCallbacks` 下延至 `addPostFrameCallback`。
+- `RouteSettledStateMixin` / `TransitionCacheExtentBuilder` / `scheduleAfterRouteSettled`：条件 `!(route?.offstage ?? false) && (animation == null || animation.status == AnimationStatus.completed)`；粘性落稳（pop 不卸载，手势取消返回不提前作废）；`SchedulerPhase.persistentCallbacks` 下延至 `addPostFrameCallback`；`RouteActivitySubscription` + `isRouteInteractive()` + `isWidgetInBuildPhase()` 供 `FloatingDock`/`TactileSurfaceButton`/`AppMenuScope` 共用。
 
 ---
 

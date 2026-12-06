@@ -19,7 +19,7 @@
 | [`lib/src/state/schedule_controller.dart`](../../lib/src/state/schedule_controller.dart) | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`maxWeek`/`termStart`、调课与冲突缓存；`weekNotifier`、`refreshingNotifier` |
 | [`lib/src/state/schedule_overlay_controller.dart`](../../lib/src/state/schedule_overlay_controller.dart) | `ScheduleOverlayController` | 按 `(accountKey, termId)` 分桶的用户变更层控制器（放假/整天调课/单课与整课补丁/自建课/置顶/同步冲突决策/撤销） |
 | [`lib/src/state/academic_controller.dart`](../../lib/src/state/academic_controller.dart) | `AcademicController` | `academicNotifier`：考试/成绩/记忆化 `gradeStats`/未评教/`_academicLoadSeq`/静默差量 |
-| [`lib/src/state/preferences_controller.dart`](../../lib/src/state/preferences_controller.dart) | `PreferencesController` | `prefsNotifier`：`Preferences`、外观 300ms 草稿（`dispose()` 清理不落盘）、`preferencesLoaded` 门控、更新延时检测 |
+| [`lib/src/state/preferences_controller.dart`](../../lib/src/state/preferences_controller.dart) | `PreferencesController` | `prefsNotifier` + `appearanceNotifier`：`Preferences`、外观 300ms 草稿（`dispose()` 清理不落盘）、`preferencesLoaded` 门控、更新延时检测 |
 | [`lib/src/state/hint_notice_controller.dart`](../../lib/src/state/hint_notice_controller.dart) | `HintNoticeController`, `HintScope` | `hints`：三通道气泡 (`global`/`schedule`/`academic`)、存储告警与 `humanizeError` |
 
 ### 1.3 服务、领域模型与原生桥接 (`lib/src/`)
@@ -38,11 +38,11 @@
 | [`lib/src/course_text.dart`](../../lib/src/course_text.dart) | `roomOnly()` | 地点短名清洗（剥离校区前缀） |
 | [`lib/src/formatted_text.dart`](../../lib/src/formatted_text.dart) | `FormattedSegmentKind`, `FormattedSegment`, `parseFormattedSegments()` | 纯 Dart 行内富文本分词（支持 Isolate） |
 | [`lib/src/stable_hash.dart`](../../lib/src/stable_hash.dart) | `coursePaletteColorCount`, `fnv1a32()`, `fnv1a32Hex()`, `courseColorIndex()` | 纯 Dart FNV-1a 32 位哈希与 9 色板索引 |
-| [`lib/src/route_settled.dart`](../../lib/src/route_settled.dart) | `runInBackground()`, `scheduleAfterRouteSettled()`, `RouteSettledHandle`, `RouteSettledStateMixin`, `RouteSettledGate`, `TransitionCacheExtentBuilder` | 路由落稳协调、入场视口 `cacheExtent` 门控与后台 Isolate 卸载 |
+| [`lib/src/route_settled.dart`](../../lib/src/route_settled.dart) | `runInBackground()`, `scheduleAfterRouteSettled()`, `RouteSettledHandle`, `RouteSettledStateMixin`, `TransitionCacheExtentBuilder`, `isRouteInteractive()`, `isWidgetInBuildPhase()`, `RouteActivitySubscription` | 路由落稳协调、路由活跃度唯一订阅源、入场视口 `cacheExtent` 门控与后台 Isolate 卸载 |
 | [`lib/src/background_isolate_io.dart`](../../lib/src/background_isolate_io.dart) | `runIsolateComputation()` | VM `Isolate.run` 实现 |
 | [`lib/src/background_isolate_stub.dart`](../../lib/src/background_isolate_stub.dart) | `runIsolateComputation()` | 非 VM 环境 `Future.microtask` 降级 |
 | [`lib/src/safe_json_file.dart`](../../lib/src/safe_json_file.dart) | `SafeJsonFile`, `SafeJsonReadResult`, `isolateJsonDecodeThreshold` (16KB) | 路径串行锁 + 待写合并 + `.tmp`/`.bak` 原子自愈 + `>=16KB` Isolate 解码 |
-| [`lib/src/preferences_repository.dart`](../../lib/src/preferences_repository.dart) | `Preferences`, `preferencesSchema` (15), `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance()` | `app_prefs.json` Schema 15 持久化与迁移 |
+| [`lib/src/preferences_repository.dart`](../../lib/src/preferences_repository.dart) | `Preferences`, `preferencesSchema` (16), `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance()` | `app_prefs.json` Schema 16 持久化与迁移 |
 | [`lib/src/credentials_repository.dart`](../../lib/src/credentials_repository.dart) | `SecureCredentialStore` | Keystore / DPAPI 凭据加密存储 |
 | [`lib/src/session_repository.dart`](../../lib/src/session_repository.dart) | `SessionRepository`, `File/InMemory/LateSessionRepository` | `zf-session.json` Cookie 快照持久化 |
 | [`lib/src/app_version.dart`](../../lib/src/app_version.dart) | `appVersion`, `appVersionFull`, `loadAppVersion()` | 异步解析 `pubspec.yaml` 版本号 |
@@ -103,17 +103,17 @@
 | [`lib/pages/update_dialog.dart`](../../lib/pages/update_dialog.dart) | `UpdateDialog`, `showUpdateDialog()`, `showDownloadProgressDialog()` | 单弹窗更新全流程 |
 | [`lib/pages/update_proxy_page.dart`](../../lib/pages/update_proxy_page.dart) | `UpdateProxyPage` | 加速代理选择、自定义与并发测速 |
 
-### 1.6 通用组件 (`lib/widgets/`，20 个)
+### 1.6 通用组件 (`lib/widgets/`，21 个)
 | 文件 | 核心导出 | 职责 |
 |---|---|---|
 | [`lib/widgets/floating_dock.dart`](../../lib/widgets/floating_dock.dart) | `FloatingDock`, `FloatingDockState`, `FloatingDockItem` | 底部悬浮导航栏（唯一运动源、可打断拖拽、按下懒建） |
-| [`lib/widgets/tactile_button.dart`](../../lib/widgets/tactile_button.dart) | `TactileAppBar`, `TactileSurfaceScope`, `Tactile*Button` | 按压放大触感体系与四层合绘顶栏 |
+| [`lib/widgets/tactile_button.dart`](../../lib/widgets/tactile_button.dart) | `TactileAppBar`, `TactileSurfaceScope`, `Tactile*Button`, `TactileOptionPill` | 按压放大触感体系、统一选项胶囊与四层合绘顶栏 |
 | [`lib/widgets/app_menu.dart`](../../lib/widgets/app_menu.dart) | `AppMenuScope`, `AppMenuScopeController`, `AppMenuItem`, `showAppMenu()`, `RenderMenuMorphBox` | 原地弹性展开菜单与页级空间作用域 |
 | [`lib/widgets/app_bottom_sheet.dart`](../../lib/widgets/app_bottom_sheet.dart) | `showAppModalBottomSheet()`, `ScrollableBottomSheetFrame` | 统一圆角底部弹窗容器 |
 | [`lib/widgets/app_snack_bar.dart`](../../lib/widgets/app_snack_bar.dart) | `AppSnackBarType`, `buildAppSnackBar()`, `showAppSnackBar()` | 浅色悬浮胶囊提示条 |
 | [`lib/widgets/calibrate_sheet.dart`](../../lib/widgets/calibrate_sheet.dart) | `showCalibrateSheet()` | 学期周次校准底部抽屉（供课表页与设置页共享） |
 | [`lib/widgets/course_tile.dart`](../../lib/widgets/course_tile.dart) | `CourseBlock`, `CourseBlockLayoutSnapshot` | 课表卡片（`TextPainter` 求解器 + 512 LRU + 空闲预热 + 叠卡与同步冲突徽标） |
-| [`lib/widgets/course_detail_sheet.dart`](../../lib/widgets/course_detail_sheet.dart) | `showEntryDetails()`, `showResolvedCourseDetails()`, `compressWeeks()` | 课程详情与原地编辑/隐藏/还原底部抽屉 |
+| [`lib/widgets/course_detail_sheet.dart`](../../lib/widgets/course_detail_sheet.dart) | `showEntryDetails()`, `showResolvedCourseDetails()`, `resolveOfficialBase()`, `compressWeeks()` | 课程详情、教务原课基线解析与原地编辑/隐藏/还原底部抽屉 |
 | [`lib/widgets/course_editor_sheet.dart`](../../lib/widgets/course_editor_sheet.dart) | `showOfficialCourseEditorSheet()`, `showCustomCourseEditorSheet()` | 统一课程编辑抽屉（单次/整门课切换、节次快捷胶囊、实时冲突反馈、自建课/日程） |
 | [`lib/widgets/overlap_and_conflict_sheets.dart`](../../lib/widgets/overlap_and_conflict_sheets.dart) | `showOverlapClusterSheet()`, `showDayOverrideEditorSheet()`, `showSyncConflictCenterSheet()` | 重叠叠卡选择器（支持置顶）、放假/整天调课编辑抽屉、数据同步冲突三方对照决策抽屉 |
 | [`lib/widgets/semester_calendar_picker.dart`](../../lib/widgets/semester_calendar_picker.dart) | `showSemesterDatePicker()` | 带学期周次与有课圆点的月历选择抽屉 |
@@ -125,6 +125,7 @@
 | [`lib/widgets/section_title.dart`](../../lib/widgets/section_title.dart) | `SectionTitle` | 分组小标题 |
 | [`lib/widgets/status_popup.dart`](../../lib/widgets/status_popup.dart) | `StatusPopup` | 顶栏右侧状态气泡 |
 | [`lib/widgets/time_wheel_picker.dart`](../../lib/widgets/time_wheel_picker.dart) | `showTimeWheel()`, `showTimeRangeWheel()`, `showWeekCalibrationWheel()` | 时间/节数/周次滚轮选择器 |
+| [`lib/widgets/ticked_slider_track_shape.dart`](../../lib/widgets/ticked_slider_track_shape.dart) | `TickedSliderTrackShape`, `maybeSliderDefaultHaptic()` | 胶囊刻度滑块轨道（含默认值圆环靶点）与移动端归位触觉辅助 |
 | [`lib/widgets/changelog_category_badge.dart`](../../lib/widgets/changelog_category_badge.dart) | `ChangelogCategoryBadge` | 更新日志分类徽章 |
 
 ---

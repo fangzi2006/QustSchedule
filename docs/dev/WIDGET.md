@@ -12,7 +12,7 @@
 | [`lib/src/widget_planner.dart`](../../lib/src/widget_planner.dart) | `WidgetTimelineItem`, `WidgetDayPlan`, `WidgetUpcomingExam`, `WidgetWeekBlock`, `WidgetWeekPlan`, `WidgetSnapshot`, `buildWidgetSnapshot()`, `buildSignedOutWidgetSnapshot()` | 纯函数离线规划（委托 `stable_hash.dart`、`timetable.dart`、`term_calendar.dart`，零 `theme/`/`flutter` 依赖）：14 天日程+考试、30 天未结束考试、2~3 周网格、FNV-1a 指纹；`widgetSnapshotVersion=1`, `widgetHorizonDays=14`, `widgetUpcomingExamWindowDays=7`, `widgetExamSnapshotMaxDays=30`, `_computeSnapshotFingerprint()`, `_stableCourseId` (`c_<hex8>`), `_stableExamId` (`x_<hex8>`) |
 | [`lib/src/widget_gateway.dart`](../../lib/src/widget_gateway.dart) | `DesktopWidgetGateway`, `MethodChannelDesktopWidgetGateway` | `qustschedule/widget` 通道封装：`syncSnapshot()`, `clearSnapshot()`, `requestPinWidget()`, `getPinnedCounts()`, `livePinnedCounts` (`ValueNotifier`), `ensureLivePinnedUpdates()`, `dispose()`, `_parseCountsMap()` (`v.isFinite` 校验) |
 | [`lib/src/widget_service.dart`](../../lib/src/widget_service.dart) | `WidgetSnapshotInput`, `DesktopWidgetService` | 监听 `AppModel`/`academicNotifier`/`prefsNotifier`；`preferencesLoaded` 守卫、300ms 防抖、单飞队列、指纹去重与同指纹 `_lastPayloadJson` 复用、跨学期考试隔离；`livePinnedCounts`, `ensureLivePinnedUpdates()`, `dispose()`, `syncNow({force})`, `captureSnapshotInput()`, `buildSnapshot()`, `clearAll()`, `requestPinWidget()`, `getPinnedCounts()`, `_syncEpoch` |
-| [`lib/pages/widget_settings_page.dart`](../../lib/pages/widget_settings_page.dart) | `WidgetSettingsPage`, `computeWidgetSettingsSnapshots()`, `_PreviewStageHeaderDelegate`, `_KindSegmentedHeader`, `_PresetStrip`, `_ZOrderedRow`, `_LabeledSliderTile`, `_WidgetTickedTrackShape` | 吸顶折叠预览、后台 Isolate 预计算、滑块草稿 (`_opacityDraft`/`_radiusDraft`/`_fontScaleDraft`)、经 `widgetService.livePinnedCounts`/`ensureLivePinnedUpdates()` 读置顶数、`_useSampleData`, `_todayNarrow`, `_nextWide`, `_wallpaper`, `_pinnedCounts`, `_commitStyle()`, `_resetCurrentKind()`, `_pinSelectedWidget()` |
+| [`lib/pages/widget_settings_page.dart`](../../lib/pages/widget_settings_page.dart) | `WidgetSettingsPage`, `computeWidgetSettingsSnapshots()`, `_PreviewStageHeaderDelegate`, `_KindSegmentedHeader`, `_PresetStrip`, `_ZOrderedRow`, `_LabeledSliderTile` | 吸顶折叠预览、滑块草稿 (`_opacityDraft`/`_radiusDraft`/`_fontScaleDraft`)、复用 `TickedSliderTrackShape` 与 `TactileOptionPill`、经 `widgetService.livePinnedCounts`/`ensureLivePinnedUpdates()` 读置顶数、`_useSampleData`, `_todayNarrow`, `_nextWide`, `_wallpaper`, `_pinnedCounts`, `_commitStyle()`, `_resetCurrentKind()`, `_pinSelectedWidget()` |
 | [`lib/widgets/desktop_widget_preview.dart`](../../lib/widgets/desktop_widget_preview.dart) | `DesktopWidgetPreview`, `PreviewWallpaper`, `samplePreviewClock()`, `buildSampleWidgetSnapshot()`, `_PreviewColors`, `_TodayPreviewCard`, `_WeekPreviewCard`, `_NextPreviewCard` | 像素级同构预览、10:40 示例快照、`_resolveTodayForPreview()`, `_resolveNextForPreview()`, `_resolveWeekForPreview()`, `_solvePreviewBlockPlan()`, `_cornerClearance()` |
 
 ### 1.2 Android 原生层 (`android/app/src/main/kotlin/com/fangzi/qustschedule/widget/`)
@@ -43,7 +43,7 @@
 |---|---|---|
 | 新增/修改预设 | [`widget_style.dart`](../../lib/src/widget_style.dart) (`WidgetStylePreset`, `widgetStylePresets`) | 仅绑定 `themeMode`/`backgroundOpacity`(5%步进)/`cornerRadius`，禁改 `density`/`fontScale`/内容开关；跑 `widget_style_test.dart` |
 | 调透明度/圆角/字号范围 | [`widget_style.dart`](../../lib/src/widget_style.dart) + [`WidgetStore.kt`](../../android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetStore.kt) (`optFiniteFloat`) + [`widget_settings_page.dart`](../../lib/pages/widget_settings_page.dart) (`_LabeledSliderTile`) | Dart/Kotlin clamp 上下限与滑块 `divisions` 一致（`0..1`/20、`8..28`/20、`0.75..1.20`/9） |
-| 新增样式字段 | [`widget_style.dart`](../../lib/src/widget_style.dart) + [`WidgetStore.kt`](../../android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetStore.kt) + [`widget_settings_page.dart`](../../lib/pages/widget_settings_page.dart) + [`desktop_widget_preview.dart`](../../lib/widgets/desktop_widget_preview.dart) + 原生解析/渲染 | `fromJson` 缺失回退 `base.<field>`，无需升 `Preferences` schema(15)；视觉属性需评估 `-> custom` |
+| 新增样式字段 | [`widget_style.dart`](../../lib/src/widget_style.dart) + [`WidgetStore.kt`](../../android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetStore.kt) + [`widget_settings_page.dart`](../../lib/pages/widget_settings_page.dart) + [`desktop_widget_preview.dart`](../../lib/widgets/desktop_widget_preview.dart) + 原生解析/渲染 | `fromJson` 缺失回退 `base.<field>`，无需升 `Preferences` schema(16)；视觉属性需评估 `-> custom` |
 | 修改 9 色板 | [`lib/theme/course_palette.dart`](../../lib/theme/course_palette.dart) + [`WidgetThemeResolver.kt`](../../android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetThemeResolver.kt) | 浅/深 9 组 ARGB 与顺序 100% 一致 |
 | 修改主题/胶囊对比度 | [`WidgetThemeResolver.kt`](../../android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetThemeResolver.kt) + [`desktop_widget_preview.dart`](../../lib/widgets/desktop_widget_preview.dart) (`_PreviewColors`) + `res/drawable/widget_pill_*.xml` / `widget_row_highlight_*.xml` | 纯色提对比、无文字阴影；两端同构 |
 | 修改展示文案/筛选 | [`WidgetContentResolver.kt`](../../android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetContentResolver.kt) + [`desktop_widget_preview.dart`](../../lib/widgets/desktop_widget_preview.dart) (`_resolve*ForPreview`) | Kotlin 与 Dart 逻辑/文案 100% 同构 |
@@ -54,7 +54,7 @@
 
 ## 3. 分层与数据流
 
-- **Flutter 层**：`WidgetSettingsPage` ↔ `DesktopWidgetPreview`；`WidgetSettingsPage` 调 `AppModel.setWidgetStyle/resetWidgetStyle` + `widgetService`（`syncNow()`/`livePinnedCounts`/`ensureLivePinnedUpdates()`）；`AppModel` (`model`/`academicNotifier`/`prefsNotifier`) → `DesktopWidgetService`（`preferencesLoaded` 守卫 → 300ms 防抖 → 单飞队列 → 跨学期隔离 → `widget_planner.dart` → FNV-1a 去重）→ `DesktopWidgetGateway` (`MethodChannelDesktopWidgetGateway` · `qustschedule/widget`)。
+- **Flutter 层**：`WidgetSettingsPage` ↔ `DesktopWidgetPreview`；`WidgetSettingsPage` 调 `AppModel.setWidgetStyle/resetWidgetStyle` + `widgetService`（`syncNow()`/`livePinnedCounts`/`ensureLivePinnedUpdates()`）；`AppModel` (`scheduleState`/`routeNotifier`/`academicNotifier`/`prefsNotifier`/`scheduleOverlay`) → `DesktopWidgetService`（`preferencesLoaded` 守卫 → 300ms 防抖 → 单飞队列 → 跨学期隔离 → 生产后台 Isolate `widget_planner.dart` + JSON 编码 → FNV-1a 去重）→ `DesktopWidgetGateway` (`MethodChannelDesktopWidgetGateway` · `qustschedule/widget`)。
 - **Android 原生层（全量跑在单线程 `WidgetWorker: qust-widget-worker`）**：`WidgetBridge` ↔ `WidgetStore` (`qust_desktop_widget_v1`) → `WidgetCoordinator`（`kindSignature` 差量刷新 + `PendingIntent`）→ `TodayWidgetProvider`/`NextClassWidgetProvider`/`WeekGridWidgetProvider`（均消费 `WidgetContentResolver` + `WidgetThemeResolver` + `WidgetBackgroundRenderer`）+ `WidgetRefreshScheduler`/`WidgetRefreshReceiver`（单条 `RTC_WAKEUP` `RC=3001`）。
 
 ---
@@ -107,7 +107,7 @@
 
 ### 4.4 持久化 (`DesktopWidgetConfigSet`)
 
-- JSON 为 `{"today": {...}, "week": {...}, "next": {...}}`，存于 [`lib/src/preferences_repository.dart`](../../lib/src/preferences_repository.dart) 顶层键 `"widgetConfig"`（Schema 14 引入，当前 `schema: 15`；`<=13` 或缺失回退 `DesktopWidgetConfigSet.defaults()`）。
+- JSON 为 `{"today": {...}, "week": {...}, "next": {...}}`，存于 [`lib/src/preferences_repository.dart`](../../lib/src/preferences_repository.dart) 顶层键 `"widgetConfig"`（Schema 14 引入，当前 `schema: 16`；`<=13` 或缺失回退 `DesktopWidgetConfigSet.defaults()`）。
 - `AppModel` 接口：`widgetConfig`、`widgetStyleOf(kind)`、`setWidgetStyle(kind, style)`、`resetWidgetStyle(kind)`（触发 `prefsNotifier`）。
 
 ---
@@ -200,7 +200,7 @@
 ### 8.2 `WidgetStore.kt`
 
 - `PREF_NAME = "qust_desktop_widget_v1"`，写盘同步 `.commit()`。
-- **内存缓存与零冗余写盘**：`@Volatile cachedRawJson` / `cachedModel`；`loadSnapshot()` 命中缓存 O(1) 返回；`saveSnapshot()` 在原文一致或解析模型 `(fingerprint, data)` 与已存一致时直接跳过 `.commit()`，`saveLastWeekRenderDateIso()` 同值跳过 `.commit()`；`clear()` 同步清缓存并调 `WeekGridWidgetProvider.clearRenderCache()`。
+- **内存缓存与零冗余写盘**：单原子不可变 `@Volatile snapshotCache: SnapshotCache?`（合并 `rawJson` 与 `model` 防多线程竞态）；`loadSnapshot()` 命中缓存 O(1) 返回；`saveSnapshot()` 在原文一致或解析模型 `(fingerprint, data)` 与已存一致时直接跳过 `.commit()`，`saveTodayHeaderSig()`/`saveTodayWidthDp()`/`saveLastWeekRenderDateIso()` 同值跳过 `.commit()`（且 API 31+ `TodayWidgetProvider` 跳过今日 meta 写盘）；`clear()` 同步清缓存并调 `WeekGridWidgetProvider.clearRenderCache()`。
 
 | Key | 类型 | 用途 |
 |---|---|---|
@@ -355,7 +355,7 @@
 
 - **路由过渡与 Isolate 预计算**：混入 `RouteSettledStateMixin`，260ms 动画未落稳或 `!_snapshotsInitialized` 时显 `PreviewSettingsTransitionPlaceholder`；`didChangeDependencies` 调 `runInBackground(() => computeWidgetSettingsSnapshots(clock, realInput))`；动画中变更暂存 `_pendingRealSnapshotRefresh`/`_pendingPinnedCounts`，落稳后挂载。`_applyInitialSampleToggle`：已登录且今日/本周非空默认「实时课表」，否则「示例课表」。
 - **缓存与 60s 冷却**：`_cachedRealSnapshot` 仅在 `_computeSourceDataKey` (`preferencesLoaded, schedule, termStart, maxWeek, loadedAcademicTerm, reschedules, timetables, exams, sectionCounts`) 变化，或 `AppLifecycleState.resumed` 跨天 / 距上次已满 **60 秒** (`_resumeSnapshotCooldown`) 时重建；切 Tab/尺寸/数据源、滚动、拖滑块时 `buildSnapshot()` 调用严格为 0。
-- **滑块交互**：`onChanged` 仅改 `_opacityDraft`/`_radiusDraft`/`_fontScaleDraft`（过默认值触 `HapticFeedback.selectionClick()`），`onChangeEnd` 调 `_commitStyle` 落盘并 `syncNow()`。`_WidgetTickedTrackShape` 轨道高 `10dp`，默认值绘空心圆环 (`r=3.0dp`, 线宽 `1.6dp`)，其余实心点 (`r=1.4dp`)。
+- **滑块交互**：`onChanged` 仅改 `_opacityDraft`/`_radiusDraft`/`_fontScaleDraft`（过默认值触 `maybeSliderDefaultHaptic`），`onChangeEnd` 调 `_commitStyle` 落盘并 `syncNow()`。共享 `TickedSliderTrackShape` 轨道高 `10dp`，默认值绘空心圆环 (`r=3.0dp`, 线宽 `1.6dp`)，其余实心点 (`r=1.4dp`)。
 - **`_ZOrderedRow`**：`_KindSegmentedHeader` 与 `_PresetStrip` (`Clip.none`) 用 `_RenderZOrderedFlex`/`_RenderZOrderedItem`，`PointerDown/Enter/Hover` 置 `elevatedChild` 最后绘制、最先命中，防 `TactileSurfaceButton` 缩放被裁剪。
 - **预览尺寸与壁纸**：
   - 今日：`4×2` **`336×176`** / `2×2` **`176×176`**；本周：`4×4` **`316×316`**；下一节：`2×2` **`176×176`** / `4×1` **`336×76`**（按钮仅显 `4×2`/`2×2`/`4×1`）。
