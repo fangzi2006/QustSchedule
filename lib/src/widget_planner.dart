@@ -12,6 +12,8 @@ import 'package:zf_academic/zf_academic.dart';
 
 import 'course_text.dart';
 import 'reschedule.dart';
+import 'schedule_engine/projection_engine.dart';
+import 'schedule_engine/schedule_overlay.dart';
 import 'stable_hash.dart';
 import 'term_calendar.dart';
 import 'timetable.dart';
@@ -337,6 +339,7 @@ WidgetSnapshot buildWidgetSnapshot({
   required int maxWeek,
   required DesktopWidgetConfigSet styles,
   required DateTime now,
+  ScheduleOverlay? overlay,
   List<ExamItem> exams = const <ExamItem>[],
   int horizonDays = widgetHorizonDays,
   int examMaxDays = widgetExamSnapshotMaxDays,
@@ -354,19 +357,62 @@ WidgetSnapshot buildWidgetSnapshot({
 
   final hasReschedules = reschedules.isNotEmpty;
   final weekViews = <int, RescheduleWeekView>{};
+  final resolvedViews = <int, ResolvedWeekView>{};
   final weekEntriesByDay = <int, Map<int, List<ScheduleEntry>>>{};
   final rawWeekKeys = <int, Set<String>>{};
   final sectionCache = <String, List<SectionTime>>{};
   final dayPlans = <WidgetDayPlan>[];
 
-  RescheduleWeekView viewForWeek(int week) =>
-      weekViews[week] ??= rescheduleWeekView(
-        entries,
-        reschedules,
-        termStart,
-        week,
-        maxWeek: safeMaxWeek,
+  ResolvedWeekView? resolvedForWeek(int week) => overlay == null
+      ? null
+      : resolvedViews[week] ??= projectScheduleWeek(
+          schedule: Schedule(
+            termId: termId,
+            entries: entries,
+            maxWeeks: safeMaxWeek,
+          ),
+          overlay: overlay,
+          termStart: termStart,
+          week: week,
+          maxWeek: safeMaxWeek,
+        );
+
+  Set<String> rescheduledIdsForWeek(int week) {
+    final resolved = resolvedForWeek(week);
+    if (resolved == null) return const <String>{};
+    return <String>{
+      for (final it in resolved.pinnedItems)
+        if (it.isRescheduled) it.instanceId,
+    };
+  }
+
+  RescheduleWeekView viewForWeek(int week) {
+    final resolved = resolvedForWeek(week);
+    if (resolved != null) {
+      return RescheduleWeekView(
+        entries: <ScheduleEntry>[
+          for (final it in resolved.pinnedItems)
+            ScheduleEntry(
+              id: it.instanceId,
+              name: it.name,
+              teacher: it.teacher.isEmpty ? null : it.teacher,
+              location: it.location.isEmpty ? null : it.location,
+              day: it.day,
+              startPeriod: it.startPeriod,
+              endPeriod: it.endPeriod,
+              weeks: <int>[week],
+            ),
+        ],
       );
+    }
+    return weekViews[week] ??= rescheduleWeekView(
+      entries,
+      reschedules,
+      termStart,
+      week,
+      maxWeek: safeMaxWeek,
+    );
+  }
 
   Map<int, List<ScheduleEntry>> entriesByDayForWeek(int week) =>
       weekEntriesByDay[week] ??= () {
@@ -448,8 +494,9 @@ WidgetSnapshot buildWidgetSnapshot({
           final endMs = isStandardDay
               ? dayStartMs + endMinutes * 60000
               : dateAtMinutes(dayStartLocal, endMinutes).millisecondsSinceEpoch;
-          final isMoved =
-              rawKeys != null && !rawKeys.contains(_entryMatchKey(entry));
+          final isMoved = overlay != null
+              ? rescheduledIdsForWeek(week).contains(entry.id)
+              : (rawKeys != null && !rawKeys.contains(_entryMatchKey(entry)));
           final normalizedName = entry.name.trim();
           items.add(
             WidgetTimelineItem(
@@ -603,6 +650,9 @@ WidgetSnapshot buildWidgetSnapshot({
     final maxSection = math.max(sections.length, maxEntryPeriod);
 
     final blocks = <WidgetWeekBlock>[];
+    final rescheduledIds = overlay != null
+        ? rescheduledIdsForWeek(w)
+        : const <String>{};
     for (final entry in view.entries) {
       final layout = conflicts[entry.id] ?? (index: 0, total: 1);
       blocks.add(
@@ -614,11 +664,12 @@ WidgetSnapshot buildWidgetSnapshot({
           day: entry.day,
           startPeriod: entry.startPeriod,
           endPeriod: entry.endPeriod,
-          conflictIndex: layout.index,
-          conflictTotal: layout.total,
+          conflictIndex: overlay != null ? 0 : layout.index,
+          conflictTotal: overlay != null ? 1 : layout.total,
           colorIndex: courseColorIndex(entry.name),
-          rescheduled:
-              rawKeys != null && !rawKeys.contains(_entryMatchKey(entry)),
+          rescheduled: overlay != null
+              ? rescheduledIds.contains(entry.id)
+              : (rawKeys != null && !rawKeys.contains(_entryMatchKey(entry))),
         ),
       );
     }

@@ -8,9 +8,12 @@ import 'package:zf_academic/zf_academic.dart';
 
 import '../reschedule.dart';
 import '../schedule_cache.dart';
+import '../schedule_engine/dirty_sync_guard.dart';
+import '../schedule_engine/projection_engine.dart';
 import '../term_calendar.dart';
 import '../timetable.dart';
 import 'preferences_controller.dart';
+import 'schedule_overlay_controller.dart';
 
 /// 周次通知源：在 [ValueNotifier] 基础上支持同值强制重发。
 ///
@@ -30,12 +33,23 @@ class ScheduleController extends ChangeNotifier {
   ScheduleController({
     required ScheduleCache? scheduleCache,
     required this._prefs,
-  }) : _scheduleCache = scheduleCache ?? LateScheduleCache();
+    ScheduleOverlayController? overlayController,
+  }) : _scheduleCache = scheduleCache ?? LateScheduleCache(),
+       _overlay = overlayController ?? ScheduleOverlayController() {
+    _overlay.addListener(_onOverlayChanged);
+  }
 
   ScheduleCache _scheduleCache;
   ScheduleCache get scheduleCache => _scheduleCache;
 
   final PreferencesController _prefs;
+  final ScheduleOverlayController _overlay;
+  ScheduleOverlayController get overlayController => _overlay;
+
+  DirtySyncDecision? _blockedSyncDecision;
+  Schedule? _blockedSyncSchedule;
+  DirtySyncDecision? get blockedSyncDecision => _blockedSyncDecision;
+  Schedule? get blockedSyncSchedule => _blockedSyncSchedule;
 
   /// 课表后台拉取状态独立监听源（仅驱动刷新按钮与课表气泡转圈，不重建课表网格）。
   final ValueNotifier<bool> refreshingNotifier = ValueNotifier<bool>(false);
@@ -78,9 +92,12 @@ class ScheduleController extends ChangeNotifier {
   Schedule? _cachedViewSchedule;
   DateTime? _cachedViewTermStart;
   int _cachedViewMaxWeek = -1;
+  int _cachedOverlayRevision = -1;
   List<RescheduleRule> _cachedViewRules = const <RescheduleRule>[];
   final Map<int, RescheduleWeekView> _rescheduleCache =
       <int, RescheduleWeekView>{};
+  final Map<int, ResolvedWeekView> _resolvedWeekCache =
+      <int, ResolvedWeekView>{};
   final Map<int, Map<String, ({int index, int total})>> _conflictLayoutCache =
       <int, Map<String, ({int index, int total})>>{};
 
@@ -90,8 +107,45 @@ class ScheduleController extends ChangeNotifier {
   @visibleForTesting
   int debugConflictComputes = 0;
 
+  void _onOverlayChanged() {
+    if (_disposed) return;
+    _recomputeMaxWeekFromOverlay();
+    _invalidateWeekCaches();
+    notifyListeners();
+  }
+
+  void _recomputeMaxWeekFromOverlay() {
+    var maxW = _schedule == null
+        ? defaultMaxWeeks
+        : maxWeeksOf(_schedule!.entries);
+    for (final c in _overlay.overlay.customCourses) {
+      for (final w in c.weeks) {
+        if (w > maxW) maxW = w;
+      }
+    }
+    for (final lp in _overlay.overlay.lessonPatches) {
+      final tw = lp.targetWeek;
+      if (tw != null && tw > maxW) maxW = tw;
+    }
+    if (maxW > _maxWeek) _maxWeek = maxW;
+  }
+
+  void setBlockedSync(DirtySyncDecision decision, Schedule fetched) {
+    _blockedSyncDecision = decision;
+    _blockedSyncSchedule = fetched;
+    notifyListeners();
+  }
+
+  void clearBlockedSync() {
+    if (_blockedSyncDecision == null && _blockedSyncSchedule == null) return;
+    _blockedSyncDecision = null;
+    _blockedSyncSchedule = null;
+    notifyListeners();
+  }
+
   void _invalidateWeekCaches() {
     _rescheduleCache.clear();
+    _resolvedWeekCache.clear();
     _conflictLayoutCache.clear();
     _cachedViewSchedule = null;
     _dataRevision++;
@@ -101,17 +155,21 @@ class ScheduleController extends ChangeNotifier {
     final schedule = _schedule;
     final termStart = _termStart;
     final rules = _prefs.reschedules;
+    final overlayRev = _overlay.revision;
     if (identical(_cachedViewSchedule, schedule) &&
         _cachedViewTermStart == termStart &&
         _cachedViewMaxWeek == _maxWeek &&
+        _cachedOverlayRevision == overlayRev &&
         listEquals(_cachedViewRules, rules)) {
       return;
     }
     _rescheduleCache.clear();
+    _resolvedWeekCache.clear();
     _conflictLayoutCache.clear();
     _cachedViewSchedule = schedule;
     _cachedViewTermStart = termStart;
     _cachedViewMaxWeek = _maxWeek;
+    _cachedOverlayRevision = overlayRev;
     _cachedViewRules = List<RescheduleRule>.of(rules);
     _dataRevision++;
   }
@@ -223,6 +281,47 @@ class ScheduleController extends ChangeNotifier {
   List<ScheduleRemark> get scheduleRemarks =>
       _schedule?.remarks ?? const <ScheduleRemark>[];
 
+  /// 获取某周的统一投影视图（含放假/整天调课/单课与整课补丁/自建课/统一叠卡聚类）。
+  ResolvedWeekView resolvedWeekFor(int week) {
+    final schedule = _schedule;
+    final termStart = _termStart;
+    if (schedule == null || termStart == null) {
+      return ResolvedWeekView(week: week);
+    }
+    _ensureWeekViewCacheValid();
+    return _resolvedWeekCache.putIfAbsent(
+      week,
+      () => projectScheduleWeek(
+        schedule: schedule,
+        overlay: _overlay.overlay,
+        termStart: termStart,
+        week: week,
+        maxWeek: _maxWeek,
+      ),
+    );
+  }
+
+  /// 预览任意日期的课程摘要（供放假/调课抽屉实时展示）。
+  DayPreviewSummary previewDay(DateTime date) {
+    final schedule = _schedule;
+    final termStart = _termStart;
+    if (schedule == null || termStart == null) {
+      return DayPreviewSummary(
+        dateIso: formatIsoDate(date),
+        week: 0,
+        weekday: date.weekday,
+        courseNames: const <String>[],
+      );
+    }
+    return projectDayPreview(
+      schedule: schedule,
+      overlay: _overlay.overlay,
+      termStart: termStart,
+      date: date,
+      maxWeek: _maxWeek,
+    );
+  }
+
   RescheduleWeekView rescheduleViewFor(int week) {
     final schedule = _schedule;
     final termStart = _termStart;
@@ -266,6 +365,13 @@ class ScheduleController extends ChangeNotifier {
     var max = 0;
     for (final entry in _schedule?.entries ?? const <ScheduleEntry>[]) {
       if (entry.endPeriod > max) max = entry.endPeriod;
+    }
+    for (final c in _overlay.overlay.customCourses) {
+      if (c.endPeriod > max) max = c.endPeriod;
+    }
+    for (final lp in _overlay.overlay.lessonPatches) {
+      final te = lp.targetEndPeriod;
+      if (te != null && te > max) max = te;
     }
     return max;
   }
@@ -453,6 +559,7 @@ class ScheduleController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _overlay.removeListener(_onOverlayChanged);
     weekNotifier.dispose();
     refreshingNotifier.dispose();
     super.dispose();

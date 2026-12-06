@@ -15,6 +15,7 @@ import 'package:qustschedule/pages/schedule_page.dart';
 import 'package:qustschedule/pages/settings_page.dart';
 import 'package:qustschedule/src/app_model.dart';
 import 'package:qustschedule/src/preferences_repository.dart';
+import 'package:qustschedule/src/schedule_engine/schedule_overlay.dart';
 import 'package:qustschedule/src/schedule_service.dart';
 import 'package:qustschedule/widgets/course_tile.dart';
 import 'package:qustschedule/widgets/floating_dock.dart';
@@ -409,16 +410,20 @@ void main() {
       ),
     );
 
-    // 1. 验证 ReschedulePage 对提示与周次通知零重建，对调课偏好变化正常更新。
+    // 1. 验证 ReschedulePage 对提示与周次通知零重建，对变更层更新正常响应。
     model.hints.showHint('无关提示', error: true);
     model.goToWeek(3);
     await tester.pump();
-    expect(find.text('暂无调课记录'), findsOneWidget);
+    expect(find.text('暂无调课与自定义记录'), findsOneWidget);
 
-    await model.addReschedule(fromMonth: 10, fromDay: 1, toMonth: 10, toDay: 8);
+    await model.scheduleOverlay.addDayOverride(
+      mode: DayOverrideMode.moveDate,
+      startDateIso: '2026-10-01',
+      targetDateIso: '2026-10-08',
+    );
     await tester.pump();
-    expect(find.text('暂无调课记录'), findsNothing);
-    expect(find.textContaining('10 月 1 日'), findsOneWidget);
+    expect(find.text('暂无调课与自定义记录'), findsNothing);
+    expect(find.textContaining('10月1日'), findsOneWidget);
 
     // 2. 打开 AppearanceSheet 后验证 Slider 渲染且可关闭清理。
     await tester.tap(find.text('open-sheet'));

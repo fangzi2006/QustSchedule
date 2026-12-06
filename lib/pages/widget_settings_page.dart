@@ -199,6 +199,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
       widget.model.termStart,
       widget.model.maxWeek,
       widget.model.loadedAcademicTerm,
+      widget.model.scheduleOverlay.revision,
       Object.hashAll(widget.model.reschedules),
       Object.hashAll(widget.model.timetables),
       Object.hashAll(widget.model.exams),

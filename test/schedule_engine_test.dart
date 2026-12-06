@@ -1,0 +1,873 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:qustschedule/src/reminder_planner.dart';
+import 'package:qustschedule/src/reschedule.dart';
+import 'package:qustschedule/src/schedule_engine/dirty_sync_guard.dart';
+import 'package:qustschedule/src/schedule_engine/projection_engine.dart';
+import 'package:qustschedule/src/schedule_engine/schedule_overlay.dart';
+import 'package:qustschedule/src/schedule_engine/schedule_overlay_store.dart';
+import 'package:qustschedule/src/schedule_engine/sync_reconciler.dart';
+import 'package:qustschedule/src/state/schedule_overlay_controller.dart';
+import 'package:qustschedule/src/timetable.dart';
+import 'package:qustschedule/src/widget_planner.dart';
+import 'package:qustschedule/src/widget_style.dart';
+import 'package:zf_academic/zf_academic.dart';
+
+ScheduleEntry _entry({
+  required String id,
+  String? jxbId,
+  required String name,
+  String teacher = '张老师',
+  String location = 'A101',
+  required int day,
+  required int start,
+  required int end,
+  required List<int> weeks,
+}) => ScheduleEntry(
+  id: id,
+  classSectionId: jxbId,
+  courseKey: jxbId,
+  name: name,
+  teacher: teacher,
+  location: location,
+  day: day,
+  startPeriod: start,
+  endPeriod: end,
+  weeks: weeks,
+);
+
+void main() {
+  const termId = '2026-2027-1';
+  // 2026-08-31 为周一（第 1 周周一）
+  final termStart = DateTime(2026, 8, 31);
+
+  group('DirtySyncGuard', () {
+    test('allows first fetch and term switch, blocks empty and sharp drop', () {
+      final prev = Schedule(
+        termId: termId,
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[
+          for (var i = 1; i <= 8; i++)
+            _entry(
+              id: 'e$i',
+              name: '课程$i',
+              day: (i % 5) + 1,
+              start: 1,
+              end: 2,
+              weeks: const <int>[1, 2],
+            ),
+        ],
+      );
+
+      expect(evaluateDirtySync(previous: null, fetched: prev).allowed, isTrue);
+      expect(
+        evaluateDirtySync(
+          previous: prev,
+          fetched: const Schedule(
+            termId: '2026-2027-2',
+            entries: <ScheduleEntry>[],
+            maxWeeks: 18,
+          ),
+        ).allowed,
+        isTrue,
+      );
+
+      final empty = evaluateDirtySync(
+        previous: prev,
+        fetched: const Schedule(
+          termId: termId,
+          entries: <ScheduleEntry>[],
+          maxWeeks: 18,
+        ),
+      );
+      expect(empty.verdict, DirtySyncVerdict.blockEmpty);
+
+      final drop = evaluateDirtySync(
+        previous: prev,
+        fetched: Schedule(
+          termId: termId,
+          entries: prev.entries.take(2).toList(),
+          maxWeeks: 18,
+        ),
+      );
+      expect(drop.verdict, DirtySyncVerdict.blockSharpDrop);
+    });
+  });
+
+  group('SyncReconciler (三方合并全场景)', () {
+    final mathBase = _entry(
+      id: 'm_1_16',
+      jxbId: 'JXB_MATH',
+      name: '高等数学',
+      teacher: '张老师',
+      location: 'A101',
+      day: 1,
+      start: 1,
+      end: 2,
+      weeks: <int>[1, 2, 3, 4, 5, 6],
+    );
+    final prevSchedule = Schedule(
+      termId: termId,
+      maxWeeks: 18,
+      entries: <ScheduleEntry>[mathBase],
+    );
+    final mathUid = courseUidOf(mathBase, termId);
+    final w5MonAnchor = OriginAnchor(
+      courseUid: mathUid,
+      week: 5,
+      day: 1,
+      startPeriod: 1,
+      endPeriod: 2,
+    );
+    const w5BaseSnap = LessonSnapshot(
+      week: 5,
+      day: 1,
+      startPeriod: 1,
+      endPeriod: 2,
+      name: '高等数学',
+      teacher: '张老师',
+      location: 'A101',
+    );
+
+    test('场景2：教务周次裂变并做出相同调课 → 自动收敛清理补丁', () {
+      final overlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: termId,
+        lessonPatches: <LessonPatch>[
+          LessonPatch(
+            id: 'lp1',
+            origin: w5MonAnchor,
+            targetDay: 3,
+            baseSnapshot: w5BaseSnap,
+          ),
+        ],
+      );
+
+      // 教务把 1-6 周裂变为 1-4、6 与 5周周三
+      final fetched = Schedule(
+        termId: termId,
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[
+          _entry(
+            id: 'm_1_4',
+            jxbId: 'JXB_MATH',
+            name: '高等数学',
+            day: 1,
+            start: 1,
+            end: 2,
+            weeks: const <int>[1, 2, 3, 4],
+          ),
+          _entry(
+            id: 'm_6',
+            jxbId: 'JXB_MATH',
+            name: '高等数学',
+            day: 1,
+            start: 1,
+            end: 2,
+            weeks: const <int>[6],
+          ),
+          _entry(
+            id: 'm_5_wed',
+            jxbId: 'JXB_MATH',
+            name: '高等数学',
+            day: 3,
+            start: 1,
+            end: 2,
+            weeks: const <int>[5],
+          ),
+        ],
+      );
+
+      final res = reconcileScheduleSync(
+        previous: prevSchedule,
+        fetched: fetched,
+        overlay: overlay,
+        maxWeek: 18,
+      );
+      expect(res.convergedCount, 1);
+      expect(res.overlay.lessonPatches, isEmpty);
+      expect(res.overlay.unresolvedConflicts, isEmpty);
+    });
+
+    test('场景3：用户改教室 + 教务改老师 → 无冲突自动合并', () {
+      final overlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: termId,
+        lessonPatches: <LessonPatch>[
+          LessonPatch(
+            id: 'lp_room',
+            origin: w5MonAnchor,
+            location: 'B201',
+            baseSnapshot: w5BaseSnap,
+          ),
+        ],
+      );
+      final fetched = Schedule(
+        termId: termId,
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[
+          _entry(
+            id: 'm_teacher',
+            jxbId: 'JXB_MATH',
+            name: '高等数学',
+            teacher: '李老师',
+            location: 'A101',
+            day: 1,
+            start: 1,
+            end: 2,
+            weeks: const <int>[1, 2, 3, 4, 5, 6],
+          ),
+        ],
+      );
+
+      final res = reconcileScheduleSync(
+        previous: prevSchedule,
+        fetched: fetched,
+        overlay: overlay,
+        maxWeek: 18,
+      );
+      expect(res.autoMergedCount, 1);
+      expect(res.overlay.unresolvedConflicts, isEmpty);
+      expect(res.overlay.lessonPatches.single.location, 'B201');
+      expect(res.overlay.lessonPatches.single.baseSnapshot.teacher, '李老师');
+
+      final view = projectScheduleWeek(
+        schedule: fetched,
+        overlay: res.overlay,
+        termStart: termStart,
+        week: 5,
+        maxWeek: 18,
+      );
+      expect(view.items.single.teacher, '李老师');
+      expect(view.items.single.location, 'B201');
+    });
+
+    test('场景4：用户调周三 + 教务调周四 → 冲突检测；选保留后下次同步不再重复报错', () {
+      final overlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: termId,
+        lessonPatches: <LessonPatch>[
+          LessonPatch(
+            id: 'lp_wed',
+            origin: w5MonAnchor,
+            targetDay: 3,
+            baseSnapshot: w5BaseSnap,
+          ),
+        ],
+      );
+      final fetchedThu = Schedule(
+        termId: termId,
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[
+          _entry(
+            id: 'm_other',
+            jxbId: 'JXB_MATH',
+            name: '高等数学',
+            day: 1,
+            start: 1,
+            end: 2,
+            weeks: const <int>[1, 2, 3, 4, 6],
+          ),
+          _entry(
+            id: 'm_thu',
+            jxbId: 'JXB_MATH',
+            name: '高等数学',
+            day: 4,
+            start: 1,
+            end: 2,
+            weeks: const <int>[5],
+          ),
+        ],
+      );
+
+      final res1 = reconcileScheduleSync(
+        previous: prevSchedule,
+        fetched: fetchedThu,
+        overlay: overlay,
+        maxWeek: 18,
+      );
+      expect(res1.newConflicts.length, 1);
+      expect(res1.newConflicts.single.kind, SyncConflictKind.fieldConflict);
+
+      // 用户决策「保留我的调整」
+      final resolved = resolveConflictKeepUser(
+        res1.overlay,
+        res1.newConflicts.single.id,
+      );
+      expect(resolved.unresolvedConflicts, isEmpty);
+
+      // 下次同步拿到同一份教务数据：绝不重复报错
+      final res2 = reconcileScheduleSync(
+        previous: fetchedThu,
+        fetched: fetchedThu,
+        overlay: resolved,
+        maxWeek: 18,
+      );
+      expect(res2.newConflicts, isEmpty);
+      expect(res2.overlay.unresolvedConflicts, isEmpty);
+    });
+
+    test('场景5：教务删课（用户隐藏→自动收敛；用户改地点→删课冲突且可转自建）', () {
+      final overlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: termId,
+        lessonPatches: <LessonPatch>[
+          LessonPatch(
+            id: 'lp_hide',
+            origin: OriginAnchor(
+              courseUid: mathUid,
+              week: 4,
+              day: 1,
+              startPeriod: 1,
+              endPeriod: 2,
+            ),
+            hidden: true,
+            baseSnapshot: const LessonSnapshot(
+              week: 4,
+              day: 1,
+              startPeriod: 1,
+              endPeriod: 2,
+              name: '高等数学',
+              teacher: '张老师',
+              location: 'A101',
+            ),
+          ),
+          LessonPatch(
+            id: 'lp_edit',
+            origin: w5MonAnchor,
+            location: 'C305',
+            baseSnapshot: w5BaseSnap,
+          ),
+        ],
+      );
+      final fetched = Schedule(
+        termId: termId,
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[
+          _entry(
+            id: 'm_1_3',
+            jxbId: 'JXB_MATH',
+            name: '高等数学',
+            day: 1,
+            start: 1,
+            end: 2,
+            weeks: const <int>[1, 2, 3, 6],
+          ),
+        ],
+      );
+
+      final res = reconcileScheduleSync(
+        previous: prevSchedule,
+        fetched: fetched,
+        overlay: overlay,
+        maxWeek: 18,
+      );
+      expect(res.convergedCount, 1); // 隐藏的第4周自动收敛清理
+      expect(res.newConflicts.length, 1);
+      expect(res.newConflicts.single.kind, SyncConflictKind.remoteDeleted);
+
+      final converted = resolveConflictConvertToCustom(
+        res.overlay,
+        res.newConflicts.single.id,
+        newCustomId: 'cst_from_del',
+      );
+      expect(converted.customCourses.length, 1);
+      expect(converted.customCourses.single.location, 'C305');
+      expect(converted.lessonPatches, isEmpty);
+    });
+
+    test('场景6：隐藏原课 + 自建同名课，教务同格排入同名课 → 提示去重建议', () {
+      final overlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: termId,
+        lessonPatches: <LessonPatch>[
+          LessonPatch(
+            id: 'lp_hide',
+            origin: w5MonAnchor,
+            hidden: true,
+            baseSnapshot: w5BaseSnap,
+          ),
+        ],
+        customCourses: const <CustomCourse>[
+          CustomCourse(
+            id: 'cst_math',
+            name: '高等数学',
+            day: 3,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[5],
+          ),
+        ],
+      );
+      final fetched = Schedule(
+        termId: termId,
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[
+          _entry(
+            id: 'm_wed',
+            jxbId: 'JXB_MATH',
+            name: '高等数学',
+            day: 3,
+            start: 1,
+            end: 2,
+            weeks: const <int>[5],
+          ),
+        ],
+      );
+
+      final res = reconcileScheduleSync(
+        previous: prevSchedule,
+        fetched: fetched,
+        overlay: overlay,
+        maxWeek: 18,
+      );
+      expect(
+        res.newConflicts.any((c) => c.kind == SyncConflictKind.shadowDuplicate),
+        isTrue,
+      );
+    });
+  });
+
+  group('ProjectionEngine（叠卡聚类 + 节前调休 + 放假 + 多维度叠加）', () {
+    test('场景7：交错重叠 1-2 / 2-3 / 3-4 归入同一叠卡簇且置顶生效（提醒仅取置顶）', () {
+      final schedule = Schedule(
+        termId: termId,
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[
+          _entry(
+            id: 'a',
+            jxbId: 'A',
+            name: '课程A',
+            day: 2,
+            start: 1,
+            end: 2,
+            weeks: const <int>[1],
+          ),
+          _entry(
+            id: 'b',
+            jxbId: 'B',
+            name: '课程B',
+            day: 2,
+            start: 2,
+            end: 3,
+            weeks: const <int>[1],
+          ),
+          _entry(
+            id: 'c',
+            jxbId: 'C',
+            name: '课程C',
+            day: 2,
+            start: 3,
+            end: 4,
+            weeks: const <int>[1],
+          ),
+        ],
+      );
+      final baseOverlay = ScheduleOverlay.empty(
+        accountKey: 'acct',
+        termId: termId,
+      );
+      final view1 = projectScheduleWeek(
+        schedule: schedule,
+        overlay: baseOverlay,
+        termStart: termStart,
+        week: 1,
+        maxWeek: 18,
+      );
+      final cluster = view1.clustersByDay[2]!.single;
+      expect(cluster.startPeriod, 1);
+      expect(cluster.endPeriod, 4);
+      expect(cluster.items.length, 3);
+      expect(cluster.extraCount, 2);
+
+      // 置顶课程 B
+      final bItem = cluster.items.firstWhere((e) => e.name == '课程B');
+      final pinnedOverlay = baseOverlay.copyWith(
+        pinnedInstances: <String, String>{cluster.clusterKey: bItem.instanceId},
+      );
+      final view2 = projectScheduleWeek(
+        schedule: schedule,
+        overlay: pinnedOverlay,
+        termStart: termStart,
+        week: 1,
+        maxWeek: 18,
+      );
+      expect(view2.clustersByDay[2]!.single.pinnedItem.name, '课程B');
+      expect(view2.pinnedItems.single.name, '课程B');
+    });
+
+    test('场景9：节前调休（10/1 周四 → 9/27 周日）+ 整课改地点 + 单课取消 + 私事免疫调休', () {
+      // termStart = 2026-08-31 (W1 Mon)
+      // 2026-09-27 = W4 Sun (day 7)
+      // 2026-10-01 = W5 Thu (day 4)
+      final math = _entry(
+        id: 'math',
+        jxbId: 'J_MATH',
+        name: '高等数学',
+        location: 'A101',
+        day: 4,
+        start: 1,
+        end: 2,
+        weeks: const <int>[4, 5],
+      );
+      final phys = _entry(
+        id: 'phys',
+        jxbId: 'J_PHYS',
+        name: '大学物理',
+        location: 'A102',
+        day: 4,
+        start: 3,
+        end: 4,
+        weeks: const <int>[4, 5],
+      );
+      final schedule = Schedule(
+        termId: termId,
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[math, phys],
+      );
+      final mathUid = courseUidOf(math, termId);
+      final physUid = courseUidOf(phys, termId);
+
+      final overlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: termId,
+        dayOverrides: const <DayOverrideRule>[
+          // 节前调休：把第5周周四(10/1)挪到第4周周日(9/27)
+          DayOverrideRule(
+            id: 'd1',
+            mode: DayOverrideMode.moveDate,
+            startDateIso: '2026-10-01',
+            targetDateIso: '2026-09-27',
+          ),
+          // 10/2-10/3 放假
+          DayOverrideRule(
+            id: 'd2',
+            mode: DayOverrideMode.holiday,
+            startDateIso: '2026-10-02',
+            endDateIso: '2026-10-03',
+          ),
+        ],
+        coursePatches: <CoursePatch>[
+          CoursePatch(id: 'cp1', courseUid: mathUid, location: 'B208'),
+        ],
+        lessonPatches: <LessonPatch>[
+          // 物理老师通知周日不补课（单次隐藏原 W5 Thu 物理）
+          LessonPatch(
+            id: 'lp_cancel_phys',
+            origin: OriginAnchor(
+              courseUid: physUid,
+              week: 5,
+              day: 4,
+              startPeriod: 3,
+              endPeriod: 4,
+            ),
+            hidden: true,
+            baseSnapshot: const LessonSnapshot(
+              week: 5,
+              day: 4,
+              startPeriod: 3,
+              endPeriod: 4,
+              name: '大学物理',
+              location: 'A102',
+            ),
+          ),
+        ],
+        customCourses: const <CustomCourse>[
+          // 补录课程（跟调休）：原在 10/1 周四 1-2 节，随调休移到 9/27 周日与高数叠卡共存
+          CustomCourse(
+            id: 'c_makeup',
+            name: '实验补录',
+            day: 4,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[5],
+            followDayOverride: true,
+          ),
+          // 个人日程（免疫放假与调休）：10/2 放假照常显示
+          CustomCourse(
+            id: 'c_private',
+            name: '雅思口语班',
+            day: 5,
+            startPeriod: 5,
+            endPeriod: 6,
+            weeks: <int>[5],
+            followDayOverride: false,
+          ),
+        ],
+      );
+
+      // 检查第 4 周周日（9/27）：应有高数(教室已被整课改为B208) + 实验补录(叠卡共存)，无物理(已单次取消)
+      final w4 = projectScheduleWeek(
+        schedule: schedule,
+        overlay: overlay,
+        termStart: termStart,
+        week: 4,
+        maxWeek: 18,
+      );
+      final sunItems = w4.items.where((it) => it.day == 7).toList();
+      expect(sunItems.map((e) => e.name).toSet(), <String>{'高等数学', '实验补录'});
+      expect(sunItems.firstWhere((e) => e.name == '高等数学').location, 'B208');
+      expect(w4.clustersByDay[7]!.single.items.length, 2);
+      expect(w4.dayBanners[7]?.hasMovedIn, isTrue);
+
+      // 检查第 5 周：周四(10/1)已调空，周五(10/2)放假但个人日程照常保留
+      final w5 = projectScheduleWeek(
+        schedule: schedule,
+        overlay: overlay,
+        termStart: termStart,
+        week: 5,
+        maxWeek: 18,
+      );
+      expect(w5.items.where((it) => it.day == 4), isEmpty);
+      expect(w5.dayBanners[4]?.hasMovedOut, isTrue);
+      expect(w5.dayBanners[5]?.isHoliday, isTrue);
+      expect(
+        w5.items.where((it) => it.day == 5).map((e) => e.name).toList(),
+        <String>['雅思口语班'],
+      );
+    });
+
+    test('旧按天调课迁移：修正旧版“节前调休跨到明年”的年份 Bug', () {
+      final migrated = migrateLegacyReschedules(
+        legacyRules: const <RescheduleRule>[
+          RescheduleRule(
+            id: 'r1',
+            fromMonth: 10,
+            fromDay: 1,
+            toMonth: 9,
+            toDay: 27,
+          ),
+        ],
+        termStart: termStart,
+      );
+      expect(migrated.single.startDateIso, '2026-10-01');
+      expect(migrated.single.targetDateIso, '2026-09-27');
+    });
+  });
+
+  group('FileScheduleOverlayStore & ScheduleOverlayController', () {
+    test('按账号+学期分桶持久化往返与撤销', () async {
+      final tmp = await Directory.systemTemp.createTemp('overlay_test_');
+      addTearDown(() async {
+        if (tmp.existsSync()) await tmp.delete(recursive: true);
+      });
+
+      final store = FileScheduleOverlayStore.inDirectory(tmp);
+      final ctrl = ScheduleOverlayController(store: store);
+      addTearDown(ctrl.dispose);
+
+      await ctrl.activateBucket(accountKey: 'qust|20240001', termId: termId);
+      await ctrl.addDayOverride(
+        mode: DayOverrideMode.holiday,
+        startDateIso: '2026-10-01',
+        endDateIso: '2026-10-03',
+      );
+      expect(ctrl.overlay.dayOverrides.length, 1);
+
+      // 重建新实例验证磁盘持久化
+      final ctrl2 = ScheduleOverlayController(store: store);
+      addTearDown(ctrl2.dispose);
+      await ctrl2.activateBucket(accountKey: 'qust|20240001', termId: termId);
+      expect(
+        ctrl2.overlay.dayOverrides.single.effectiveEndDateIso,
+        '2026-10-03',
+      );
+
+      // 撤销最近一次变更
+      await ctrl.undoLastChange();
+      expect(ctrl.overlay.dayOverrides, isEmpty);
+    });
+  });
+
+  group('CoursePatch 三方合并 & 下游提醒/小组件联动', () {
+    test('整门课补丁：教务收敛自动清理；不同地点报冲突，保留后下次同步不再重复报错', () {
+      final baseEntry = _entry(
+        id: 'c1',
+        jxbId: 'JXB_1',
+        name: '数据结构',
+        teacher: '王老师',
+        location: 'A101',
+        day: 2,
+        start: 3,
+        end: 4,
+        weeks: const <int>[1, 2, 3],
+      );
+      final uid = courseUidOf(baseEntry, termId);
+      final overlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: termId,
+        coursePatches: <CoursePatch>[
+          CoursePatch(
+            id: 'cp1',
+            courseUid: uid,
+            location: 'B201',
+            baseName: '数据结构',
+            baseTeacher: '王老师',
+            baseLocation: 'A101',
+          ),
+        ],
+      );
+
+      // 教务同步改成 C303 → 同字段冲突
+      final fetchedC = Schedule(
+        termId: termId,
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[
+          _entry(
+            id: 'c1_new',
+            jxbId: 'JXB_1',
+            name: '数据结构',
+            teacher: '王老师',
+            location: 'C303',
+            day: 2,
+            start: 3,
+            end: 4,
+            weeks: const <int>[1, 2, 3],
+          ),
+        ],
+      );
+      final r1 = reconcileScheduleSync(
+        previous: Schedule(
+          termId: termId,
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[baseEntry],
+        ),
+        fetched: fetchedC,
+        overlay: overlay,
+        maxWeek: 18,
+      );
+      expect(r1.newConflicts.length, 1);
+
+      // 选「保留我的调整」后再次同步同份数据 → 不再重复报错
+      final kept = resolveConflictKeepUser(
+        r1.overlay,
+        r1.newConflicts.single.id,
+      );
+      final r2 = reconcileScheduleSync(
+        previous: fetchedC,
+        fetched: fetchedC,
+        overlay: kept,
+        maxWeek: 18,
+      );
+      expect(r2.newConflicts, isEmpty);
+
+      // 教务最终也改成 B201 → 自动收敛清理补丁
+      final fetchedB = Schedule(
+        termId: termId,
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[
+          _entry(
+            id: 'c1_b',
+            jxbId: 'JXB_1',
+            name: '数据结构',
+            teacher: '王老师',
+            location: 'B201',
+            day: 2,
+            start: 3,
+            end: 4,
+            weeks: const <int>[1, 2, 3],
+          ),
+        ],
+      );
+      final r3 = reconcileScheduleSync(
+        previous: fetchedC,
+        fetched: fetchedB,
+        overlay: r2.overlay,
+        maxWeek: 18,
+      );
+      expect(r3.convergedCount, 1);
+      expect(r3.overlay.coursePatches, isEmpty);
+    });
+
+    test('提醒仅响置顶主课、放假停响；桌面小组件正确透传调课标记', () {
+      final entries = <ScheduleEntry>[
+        _entry(
+          id: 'e1',
+          jxbId: 'J1',
+          name: '高数',
+          day: 1,
+          start: 1,
+          end: 2,
+          weeks: const <int>[1],
+        ),
+        _entry(
+          id: 'e2',
+          jxbId: 'J2',
+          name: '大物',
+          day: 1,
+          start: 1,
+          end: 2,
+          weeks: const <int>[1],
+        ),
+        _entry(
+          id: 'e3',
+          jxbId: 'J3',
+          name: '英语',
+          day: 2,
+          start: 1,
+          end: 2,
+          weeks: const <int>[1],
+        ),
+      ];
+      // 2026-08-31 为 W1 周一；2026-09-01 为 W1 周二（设为放假）
+      final baseOverlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: termId,
+        dayOverrides: const <DayOverrideRule>[
+          DayOverrideRule(
+            id: 'h1',
+            mode: DayOverrideMode.holiday,
+            startDateIso: '2026-09-01',
+          ),
+        ],
+      );
+      final w1 = projectScheduleWeek(
+        schedule: Schedule(termId: termId, entries: entries, maxWeeks: 18),
+        overlay: baseOverlay,
+        termStart: termStart,
+        week: 1,
+        maxWeek: 18,
+      );
+      final monCluster = w1.clustersByDay[1]!.single;
+      final phys = monCluster.items.firstWhere((e) => e.name == '大物');
+      final pinnedOverlay = baseOverlay.copyWith(
+        pinnedInstances: <String, String>{
+          monCluster.clusterKey: phys.instanceId,
+        },
+      );
+
+      final plan = planCourseReminders(
+        entries: entries,
+        reschedules: const <RescheduleRule>[],
+        termStart: termStart,
+        timetables: defaultTimetables(),
+        sectionCounts: defaultSectionCounts,
+        now: DateTime(2026, 8, 31, 7, 0),
+        leadMinutes: 10,
+        maxWeek: 18,
+        overlay: pinnedOverlay,
+        termId: termId,
+      );
+      // 周一仅提醒置顶的「大物」，周二放假不提醒「英语」
+      expect(plan.events.map((e) => e.name).toList(), <String>['大物']);
+
+      final snap = buildWidgetSnapshot(
+        termId: termId,
+        entries: entries,
+        reschedules: const <RescheduleRule>[],
+        termStart: termStart,
+        timetables: defaultTimetables(),
+        sectionCounts: defaultSectionCounts,
+        maxWeek: 18,
+        styles: DesktopWidgetConfigSet.defaults(),
+        now: DateTime(2026, 8, 31, 7, 0),
+        overlay: pinnedOverlay,
+      );
+      expect(snap.days.first.items.map((e) => e.title).toList(), <String>[
+        '大物',
+      ]);
+      expect(snap.days[1].items, isEmpty);
+    });
+  });
+}

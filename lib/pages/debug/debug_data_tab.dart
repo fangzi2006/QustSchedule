@@ -192,7 +192,13 @@ class _DataTabState extends State<_DataTab> {
         ),
         child: _KeyValueRows(
           rows: <(String, String)>[
-            ('调课规则数', '${model.reschedules.length} 条'),
+            (
+              '变更层规则',
+              '放假/调课 ${model.scheduleOverlay.overlay.dayOverrides.length} · '
+                  '改课 ${model.scheduleOverlay.overlay.lessonPatches.length + model.scheduleOverlay.overlay.coursePatches.length} · '
+                  '自建 ${model.scheduleOverlay.overlay.customCourses.length}',
+            ),
+            ('待处理同步冲突', '${model.scheduleOverlay.unresolvedConflictCount} 条'),
             ('原始本周课', '${entriesOfWeek(entries, selectedWeek).length} 条'),
             ('调课后本周课', '${weekView.entries.length} 条'),
             ('被顶原课', '$displacedCount 条'),

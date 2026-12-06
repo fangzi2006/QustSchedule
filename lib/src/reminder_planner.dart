@@ -14,6 +14,8 @@ import 'package:zf_academic/zf_academic.dart';
 
 import 'course_text.dart';
 import 'reschedule.dart';
+import 'schedule_engine/projection_engine.dart';
+import 'schedule_engine/schedule_overlay.dart';
 import 'stable_hash.dart';
 import 'term_calendar.dart';
 import 'timetable.dart';
@@ -225,6 +227,8 @@ ReminderPlan planCourseReminders({
   required DateTime now,
   required int leadMinutes,
   required int maxWeek,
+  ScheduleOverlay? overlay,
+  String termId = '',
   ReminderStyle style = defaultReminderStyle,
   bool fluidUntilEnd = defaultReminderFluidUntilEnd,
   int horizonDays = reminderHorizonDays,
@@ -258,15 +262,44 @@ ReminderPlan planCourseReminders({
 
     final byDay = weekEntriesByDay[week] ??= () {
       final grouped = <int, List<ScheduleEntry>>{};
-      final active = rescheduleWeekView(
-        entries,
-        reschedules,
-        termStartUtc,
-        week,
-        maxWeek: safeMaxWeek,
-      ).entries;
-      for (final entry in active) {
-        (grouped[entry.day] ??= <ScheduleEntry>[]).add(entry);
+      if (overlay != null) {
+        final projected = projectScheduleWeek(
+          schedule: Schedule(
+            termId: termId,
+            entries: entries,
+            maxWeeks: safeMaxWeek,
+          ),
+          overlay: overlay,
+          termStart: termStartUtc,
+          week: week,
+          maxWeek: safeMaxWeek,
+        );
+        // 每个重叠簇仅提醒置顶主课
+        for (final item in projected.pinnedItems) {
+          (grouped[item.day] ??= <ScheduleEntry>[]).add(
+            ScheduleEntry(
+              id: item.instanceId,
+              name: item.name,
+              teacher: item.teacher.isEmpty ? null : item.teacher,
+              location: item.location.isEmpty ? null : item.location,
+              day: item.day,
+              startPeriod: item.startPeriod,
+              endPeriod: item.endPeriod,
+              weeks: <int>[week],
+            ),
+          );
+        }
+      } else {
+        final active = rescheduleWeekView(
+          entries,
+          reschedules,
+          termStartUtc,
+          week,
+          maxWeek: safeMaxWeek,
+        ).entries;
+        for (final entry in active) {
+          (grouped[entry.day] ??= <ScheduleEntry>[]).add(entry);
+        }
       }
       return grouped;
     }();

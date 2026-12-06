@@ -23,6 +23,9 @@ import 'preferences_repository.dart';
 import 'reminder_planner.dart';
 import 'reschedule.dart';
 import 'schedule_cache.dart';
+import 'schedule_engine/dirty_sync_guard.dart';
+import 'schedule_engine/projection_engine.dart';
+import 'schedule_engine/schedule_overlay_store.dart';
 import 'schedule_service.dart';
 import 'school.dart';
 import 'session_repository.dart';
@@ -31,6 +34,7 @@ import 'state/auth_session_controller.dart';
 import 'state/hint_notice_controller.dart';
 import 'state/preferences_controller.dart';
 import 'state/schedule_controller.dart';
+import 'state/schedule_overlay_controller.dart';
 import 'timetable.dart';
 import 'updater/update_flow_controller.dart';
 import 'updater/update_models.dart';
@@ -42,6 +46,7 @@ export 'state/auth_session_controller.dart';
 export 'state/hint_notice_controller.dart' show HintNoticeController, HintScope;
 export 'state/preferences_controller.dart';
 export 'state/schedule_controller.dart' show ScheduleController, WeekNotifier;
+export 'state/schedule_overlay_controller.dart';
 
 enum AppStatus {
   /// 启动中：读快照、试探会话。
@@ -73,6 +78,7 @@ class AppModel extends ChangeNotifier {
     CredentialStore? credentials,
     Preferences? preferences,
     ScheduleCache? scheduleCache,
+    ScheduleOverlayStore? overlayStore,
     ExamCache? examCache,
     GradesCache? gradesCache,
     AcademicService? academicService,
@@ -83,6 +89,7 @@ class AppModel extends ChangeNotifier {
   }) : _repositoryReady = repository != null,
        _preferencesReady = preferences != null,
        _cacheReady = scheduleCache != null,
+       _overlayStoreReady = overlayStore != null,
        _examCacheReady = examCache != null,
        _gradesCacheReady = gradesCache != null,
        _academicServiceReady = academicService != null,
@@ -120,9 +127,11 @@ class AppModel extends ChangeNotifier {
       credentials: credentials,
       schoolBaseUrl: schoolBaseUrl,
     );
+    scheduleOverlay = ScheduleOverlayController(store: overlayStore);
     scheduleState = ScheduleController(
       scheduleCache: scheduleCache,
       prefs: prefs,
+      overlayController: scheduleOverlay,
     );
     academic = AcademicController(
       service: session.service,
@@ -154,6 +163,7 @@ class AppModel extends ChangeNotifier {
   final bool _repositoryReady;
   final bool _preferencesReady;
   final bool _cacheReady;
+  final bool _overlayStoreReady;
   final bool _examCacheReady;
   final bool _gradesCacheReady;
   final bool _academicServiceReady;
@@ -176,6 +186,9 @@ class AppModel extends ChangeNotifier {
 
   /// 课表与周历控制器。
   late final ScheduleController scheduleState;
+
+  /// 用户课表变更层控制器（放假/调课/补丁/自建课/同步冲突）。
+  late final ScheduleOverlayController scheduleOverlay;
 
   /// 学业考试成绩控制器。
   late final AcademicController academic;
@@ -514,6 +527,9 @@ class AppModel extends ChangeNotifier {
       final cacheFuture = _cacheReady
           ? null
           : FileScheduleCache.open(directory: supportDir);
+      final overlayStoreFuture = _overlayStoreReady || !needsSupportDir
+          ? null
+          : FileScheduleOverlayStore.open(directory: supportDir);
       final examCacheFuture = _examCacheReady
           ? null
           : FileExamCache.open(directory: supportDir);
@@ -529,6 +545,9 @@ class AppModel extends ChangeNotifier {
       }
       scheduleState.markLastSeenToday();
       if (cacheFuture != null) scheduleState.rebindCache(await cacheFuture);
+      if (overlayStoreFuture != null) {
+        scheduleOverlay.rebindStore(await overlayStoreFuture);
+      }
       final loadedExamCache = examCacheFuture == null
           ? null
           : await examCacheFuture;
@@ -615,9 +634,32 @@ class AppModel extends ChangeNotifier {
     bool scheduleIdleAcademicRestore = true,
   }) {
     scheduleState.applyCachedSchedule(cached);
+    unawaited(_syncOverlayBucket(cached.schedule.termId));
     _setStatus(AppStatus.ready);
     if (scheduleIdleAcademicRestore) {
       _scheduleIdleAcademicRestore(cached.schedule.termId);
+    }
+  }
+
+  Future<void> _syncOverlayBucket(String termId) async {
+    if (termId.isEmpty || _disposed) return;
+    await scheduleOverlay.activateBucket(
+      accountKey: session.accountKey(),
+      termId: termId,
+    );
+    if (_disposed) return;
+    // 一次性迁移旧 Preferences.reschedules 到新分桶变更层，迁完清空旧列表避免重复生效。
+    final legacy = prefs.reschedules;
+    final termStart = scheduleState.termStart;
+    if (legacy.isNotEmpty && termStart != null) {
+      final migrated = migrateLegacyReschedules(
+        legacyRules: legacy,
+        termStart: termStart,
+      );
+      await scheduleOverlay.importMigratedDayOverrides(migrated);
+      for (final old in List<RescheduleRule>.of(legacy)) {
+        await prefs.removeReschedule(old.id);
+      }
     }
   }
 
@@ -722,6 +764,31 @@ class AppModel extends ChangeNotifier {
   Future<void> refresh() =>
       _loadSchedule(background: true, silentAutoSync: false);
 
+  /// 用户在脏同步熔断后显式确认「强制应用本次同步」。
+  Future<void> applyBlockedSync() async {
+    final blocked = scheduleState.blockedSyncSchedule;
+    if (_disposed || blocked == null) return;
+    final prevSchedule = scheduleState.schedule;
+    scheduleState.clearBlockedSync();
+    scheduleState.applyFetchedSchedule(
+      blocked,
+      baseUrl: schoolBaseUrl,
+      resetToTodayIfNeeded: scheduleState.termId != blocked.termId,
+    );
+    await _syncOverlayBucket(blocked.termId);
+    await scheduleOverlay.reconcileSync(
+      previous: prevSchedule,
+      fetched: blocked,
+      maxWeek: scheduleState.maxWeek,
+    );
+    if (_disposed) return;
+    hints.showHint(
+      '已强制应用教务课表',
+      clearAfter: const Duration(milliseconds: 1800),
+      scope: HintScope.schedule,
+    );
+  }
+
   Future<bool> _loadSchedule({
     String? termId,
     bool background = false,
@@ -759,15 +826,44 @@ class AppModel extends ChangeNotifier {
       _reloginCaptchaFromSilentSync = false;
       _silentSyncCaptchaCanceled = false;
       session.setCaptcha(null);
+      final prevSchedule = scheduleState.schedule;
+      final guard = evaluateDirtySync(previous: prevSchedule, fetched: fetched);
+      if (!guard.allowed) {
+        scheduleState.setBlockedSync(guard, fetched);
+        scheduleState.setRefreshing(false);
+        _setStatus(AppStatus.ready);
+        hints.showHint(
+          guard.reason,
+          error: true,
+          clearAfter: const Duration(seconds: 4),
+          scope: HintScope.schedule,
+        );
+        return true;
+      }
+      scheduleState.clearBlockedSync();
       scheduleState.applyFetchedSchedule(
         fetched,
         baseUrl: schoolBaseUrl,
         resetToTodayIfNeeded:
             !hasData || scheduleState.termId != fetched.termId,
       );
+      await _syncOverlayBucket(fetched.termId);
+      final reconcile = await scheduleOverlay.reconcileSync(
+        previous: prevSchedule,
+        fetched: fetched,
+        maxWeek: scheduleState.maxWeek,
+      );
+      if (_disposed) return false;
       scheduleState.setRefreshing(false);
       _setStatus(AppStatus.ready);
-      if (silent || hasData) {
+      if (reconcile.newConflicts.isNotEmpty) {
+        hints.showHint(
+          '教务有 ${reconcile.newConflicts.length} 项变动与你的修改冲突，点右上角菜单查看',
+          error: true,
+          clearAfter: const Duration(seconds: 4),
+          scope: HintScope.schedule,
+        );
+      } else if (silent || hasData) {
         hints.showHint(
           '已更新',
           clearAfter: const Duration(milliseconds: 1500),
@@ -1172,6 +1268,7 @@ class AppModel extends ChangeNotifier {
       _resetAuthFlight();
       session.switchSchoolTarget(baseUrl);
       scheduleState.clearForSchoolReset();
+      scheduleOverlay.resetMemoryOnly();
       academic.resetOnSignOut();
       hints.clearGlobalHint();
       hints.clearScheduleHint();
@@ -1379,6 +1476,7 @@ class AppModel extends ChangeNotifier {
     await session.signOutReset();
     if (_disposed) return;
     scheduleState.resetOnSignOut();
+    scheduleOverlay.resetMemoryOnly();
     prefs.notifyPrefs();
     _setStatus(AppStatus.needLogin, message: '已退出登录');
   }
@@ -1562,6 +1660,7 @@ class AppModel extends ChangeNotifier {
     hints.dispose();
     academic.dispose();
     scheduleState.dispose();
+    scheduleOverlay.dispose();
     prefs.dispose();
     session.dispose();
     updateFlow.dispose();

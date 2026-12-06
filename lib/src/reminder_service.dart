@@ -27,6 +27,7 @@ class ReminderService {
        _now = now ?? DateTime.now {
     model.addListener(_onModelChanged);
     model.prefsNotifier.addListener(_onModelChanged);
+    model.scheduleOverlay.addListener(_onModelChanged);
   }
 
   final AppModel model;
@@ -239,6 +240,8 @@ class ReminderService {
       now: _now(),
       leadMinutes: model.reminderLeadMinutes,
       maxWeek: model.maxWeek,
+      overlay: model.scheduleOverlay.overlay,
+      termId: schedule.termId,
       style: model.reminderStyle,
       fluidUntilEnd: model.reminderFluidUntilEnd,
     );
@@ -377,6 +380,7 @@ class ReminderService {
     _timer = null;
     model.removeListener(_onModelChanged);
     model.prefsNotifier.removeListener(_onModelChanged);
+    model.scheduleOverlay.removeListener(_onModelChanged);
     final queued = _queuedSyncCompleter;
     _queuedSyncCompleter = null;
     _queuedForce = false;

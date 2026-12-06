@@ -32,6 +32,8 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                 now: DateTime.now(),
                 leadMinutes: model.reminderLeadMinutes,
                 maxWeek: model.maxWeek,
+                overlay: model.scheduleOverlay.overlay,
+                termId: schedule.termId,
                 style: model.reminderStyle,
                 fluidUntilEnd: model.reminderFluidUntilEnd,
               )
@@ -50,6 +52,7 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                 maxWeek: model.maxWeek,
                 styles: model.widgetConfig,
                 now: DateTime.now(),
+                overlay: model.scheduleOverlay.overlay,
                 exams: model.loadedAcademicTerm == schedule.termId
                     ? model.exams
                     : const <ExamItem>[],

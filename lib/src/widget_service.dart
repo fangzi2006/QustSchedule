@@ -14,6 +14,7 @@ import 'package:zf_academic/zf_academic.dart';
 import 'app_model.dart';
 import 'diagnostics/diagnostic_models.dart';
 import 'reschedule.dart';
+import 'schedule_engine/schedule_overlay.dart';
 import 'timetable.dart';
 import 'widget_gateway.dart';
 import 'widget_planner.dart';
@@ -30,6 +31,7 @@ class WidgetSnapshotInput {
       timetables = const <Timetable>[],
       sectionCounts = const <PeriodGroup, int>{},
       maxWeek = 0,
+      overlay = null,
       exams = const <ExamItem>[];
 
   const WidgetSnapshotInput.signedIn({
@@ -43,6 +45,7 @@ class WidgetSnapshotInput {
     required this.styles,
     required this.now,
     required this.exams,
+    this.overlay,
   }) : signedIn = true;
 
   final bool signedIn;
@@ -56,6 +59,7 @@ class WidgetSnapshotInput {
   final DesktopWidgetConfigSet styles;
   final DateTime now;
   final List<ExamItem> exams;
+  final ScheduleOverlay? overlay;
 
   /// 纯函数执行快照计算（无 UI/I/O 依赖，可直接在后台 Isolate 调用）。
   WidgetSnapshot compute() {
@@ -72,6 +76,7 @@ class WidgetSnapshotInput {
       maxWeek: maxWeek,
       styles: styles,
       now: now,
+      overlay: overlay,
       exams: exams,
     );
   }
@@ -91,6 +96,7 @@ class DesktopWidgetService {
     model.addListener(_onChanged);
     model.academicNotifier.addListener(_onChanged);
     model.prefsNotifier.addListener(_onChanged);
+    model.scheduleOverlay.addListener(_onChanged);
   }
 
   final AppModel model;
@@ -230,6 +236,7 @@ class DesktopWidgetService {
       maxWeek: model.maxWeek,
       styles: model.widgetConfig,
       now: now,
+      overlay: model.scheduleOverlay.overlay,
       exams: exams,
     );
   }
@@ -277,6 +284,7 @@ class DesktopWidgetService {
     model.removeListener(_onChanged);
     model.academicNotifier.removeListener(_onChanged);
     model.prefsNotifier.removeListener(_onChanged);
+    model.scheduleOverlay.removeListener(_onChanged);
     if (_ownsGateway) {
       final gateway = _gateway;
       if (gateway is MethodChannelDesktopWidgetGateway) {
