@@ -404,46 +404,48 @@ class AcademicHttpClient {
         }
       }
 
-      final issue = _issueFor(
-        raw,
-        isAuth: options.purpose == RequestPurpose.auth,
-      );
-      final location = (raw.status >= 300 && raw.status <= 399)
-          ? _firstHeader(raw.headers, 'location')
-          : null;
-      final resolvedLocation = (location != null && location.isNotEmpty)
-          ? resolveUrl(raw.url, location)
-          : null;
-      final String? hopErrorCode;
-      if (raw.status == 403) {
-        hopErrorCode = ErrorCode.accessForbidden.wire;
-      } else if (raw.status == 401) {
-        hopErrorCode = ErrorCode.sessionExpired.wire;
-      } else if (raw.status == 429 || (raw.status >= 500 && !write)) {
-        hopErrorCode = ErrorCode.serverError.wire;
-      } else if (raw.status >= 500 && write) {
-        hopErrorCode = ErrorCode.resultUnknown.wire;
-      } else {
-        hopErrorCode = null;
-      }
-
-      _emitLog(
-        method: currentMethod,
-        url: raw.url,
-        status: raw.status,
-        purpose: options.purpose,
-        durationMs: stopwatch.elapsedMilliseconds,
-        redirectTo: resolvedLocation,
-        contentType: _shortContentType(raw),
-        responseBytes: raw.bytes.length,
-        bodyPreview: _previewForLog(
+      if (_onRequest != null) {
+        final issue = _issueFor(
           raw,
+          isAuth: options.purpose == RequestPurpose.auth,
+        );
+        final location = (raw.status >= 300 && raw.status <= 399)
+            ? _firstHeader(raw.headers, 'location')
+            : null;
+        final resolvedLocation = (location != null && location.isNotEmpty)
+            ? resolveUrl(raw.url, location)
+            : null;
+        final String? hopErrorCode;
+        if (raw.status == 403) {
+          hopErrorCode = ErrorCode.accessForbidden.wire;
+        } else if (raw.status == 401) {
+          hopErrorCode = ErrorCode.sessionExpired.wire;
+        } else if (raw.status == 429 || (raw.status >= 500 && !write)) {
+          hopErrorCode = ErrorCode.serverError.wire;
+        } else if (raw.status >= 500 && write) {
+          hopErrorCode = ErrorCode.resultUnknown.wire;
+        } else {
+          hopErrorCode = null;
+        }
+
+        _emitLog(
           method: currentMethod,
+          url: raw.url,
+          status: raw.status,
           purpose: options.purpose,
-        ),
-        issue: issue,
-        errorCode: hopErrorCode,
-      );
+          durationMs: stopwatch.elapsedMilliseconds,
+          redirectTo: resolvedLocation,
+          contentType: _shortContentType(raw),
+          responseBytes: raw.bytes.length,
+          bodyPreview: _previewForLog(
+            raw,
+            method: currentMethod,
+            purpose: options.purpose,
+          ),
+          issue: issue,
+          errorCode: hopErrorCode,
+        );
+      }
 
       if (raw.status >= 300 && raw.status <= 399) {
         if (!options.followRedirects) return _finish(raw);
@@ -745,16 +747,18 @@ class AcademicHttpClient {
     if (host.isEmpty) return;
     final interval = _paceHosts[host];
     if (interval == null) return;
-    final previous = _lastRequestAt[host];
+    // 在 await 前同步预占槽位，避免并发请求读到同一时间戳导致同主机限速失效（TOCTOU）。
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (previous != null) {
-      final remaining = interval - (now - previous);
-      if (remaining > 0) {
-        await delay(remaining);
-        _assertActive();
-      }
+    final previous = _lastRequestAt[host];
+    final nextSlot = previous == null
+        ? now
+        : (previous + interval > now ? previous + interval : now);
+    _lastRequestAt[host] = nextSlot;
+    final remaining = nextSlot - now;
+    if (remaining > 0) {
+      await delay(remaining);
+      _assertActive();
     }
-    _lastRequestAt[host] = DateTime.now().millisecondsSinceEpoch;
   }
 
   /// 跨主机跳转是不是"去登录 / 统一认证"。

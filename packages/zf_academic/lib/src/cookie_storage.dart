@@ -56,7 +56,6 @@ class FileCookieStorage {
 
   /// 文件不存在或内容损坏时返回 null。
   Future<CookieStoreSnapshot?> load() {
-    _pendingSaves.remove(_lockKey);
     return _synchronized(() async {
       final file = File(path);
       if (!await file.exists()) return null;
@@ -126,7 +125,7 @@ class FileCookieStorage {
         } catch (_) {}
       }
     }
-    if (!Platform.isWindows) {
+    if (!Platform.isWindows && !Platform.isAndroid) {
       try {
         await Process.run('chmod', ['600', path]);
       } catch (_) {}

@@ -288,6 +288,7 @@ class ZhengfangClient {
     invalidate();
     lastScheduleRawBody = null;
     lastScheduleRows = const <Map<String, dynamic>>[];
+    lastScheduleRemarkRows = const <Map<String, dynamic>>[];
     lastTermsRawBody = null;
     lastExamsRawBody = null;
     lastExamsRows = const <Map<String, dynamic>>[];

@@ -148,15 +148,20 @@ String _defaultPath(String requestPath) {
   return requestPath.substring(0, lastSlash);
 }
 
+final RegExp _cookieDateRe = RegExp(
+  r'^[A-Za-z]{3,9},?\s+(\d{1,2})[-\s]([A-Za-z]{3})[-\s](\d{2,4})\s+(\d{2}):(\d{2}):(\d{2})',
+);
+
 /// 解析 Set-Cookie 里的 Expires（RFC 1123，兼容 `21 Oct 2015` 与 `21-Oct-2015`）。
 /// 解析失败返回 null（调用方保留原值，与 TS 版一致）。
 int? parseCookieDate(String value) {
-  final match = RegExp(
-    r'^[A-Za-z]{3,9},?\s+(\d{1,2})[-\s]([A-Za-z]{3})[-\s](\d{2,4})\s+(\d{2}):(\d{2}):(\d{2})',
-  ).firstMatch(value.trim());
+  final match = _cookieDateRe.firstMatch(value.trim());
   if (match == null) return null;
   final day = int.parse(match.group(1)!);
-  final month = _monthNames.indexOf(match.group(2)!) + 1;
+  final rawMonth = match.group(2)!;
+  final normalizedMonth =
+      '${rawMonth[0].toUpperCase()}${rawMonth.substring(1).toLowerCase()}';
+  final month = _monthNames.indexOf(normalizedMonth) + 1;
   var year = int.parse(match.group(3)!);
   if (year < 100) year += year < 70 ? 2000 : 1900;
   if (month <= 0) return null;

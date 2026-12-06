@@ -5,7 +5,7 @@
 library;
 
 import 'errors.dart';
-import 'html.dart' show allTags, hasClass, innerOf, stripTags;
+import 'html.dart' show allTags, innerOf, stripTags;
 import 'types.dart' show ScheduleDetail, ScheduleEntry, ScheduleRemark, Term;
 import 'urls.dart' show parseTerm, zfCodeToSemester;
 import 'util.dart' show field, firstOf, number, rowKey;
@@ -348,13 +348,4 @@ int maxWeeksOf(List<ScheduleEntry> entries) {
     }
   }
   return max;
-}
-
-/// 判断页面里是否存在课表控件的痕迹，用于把"没权限"和"格式变了"区分开。
-bool looksLikeTimetable(String html) {
-  return allTags(html).any((element) => const [
-        'courselists-item',
-        'kbcontent',
-        'kbcontent1'
-      ].any((token) => hasClass(element.attrs, token)));
 }

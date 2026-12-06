@@ -80,26 +80,12 @@ RSAPublicKey rsaPublicKeyFromBase64(String modulus, String exponent) =>
       bigIntFromBytes(bytesFromBase64(exponent)),
     );
 
-/// 正方 CAS 公钥：hex 的 modulus / exponent。
-RSAPublicKey rsaPublicKeyFromHex(String modulusHex, String exponentHex) =>
-    RSAPublicKey(
-      bigIntFromBytes(hexToBytes(modulusHex)),
-      bigIntFromBytes(hexToBytes(exponentHex)),
-    );
-
 /// RSA/ECB/PKCS1Padding 加密（PKCS#1 v1.5 随机填充），输出 base64。
 /// 对应 Java 的 `Cipher.getInstance("RSA/ECB/PKCS1Padding")`。
 String rsaEncryptPkcs1(RSAPublicKey publicKey, String text) {
   final cipher = PKCS1Encoding(RSAEngine())
     ..init(true, PublicKeyParameter<RSAPublicKey>(publicKey));
   return base64.encode(cipher.process(Uint8List.fromList(utf8.encode(text))));
-}
-
-/// 同 [rsaEncryptPkcs1]，输入输出都是字节。
-Uint8List rsaEncryptPkcs1Bytes(RSAPublicKey publicKey, Uint8List data) {
-  final cipher = PKCS1Encoding(RSAEngine())
-    ..init(true, PublicKeyParameter<RSAPublicKey>(publicKey));
-  return cipher.process(data);
 }
 
 /// 校验 / 排障用：用私钥解回 PKCS1 密文。

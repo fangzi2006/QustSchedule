@@ -52,7 +52,11 @@ class DartIoTransport {
     await for (final chunk in response) {
       total += chunk.length;
       if (total > maxBodyBytes) {
-        await response.drain<void>().catchError((Object _) {});
+        // 立刻断开连接，避免 drain() 把超大响应体完整读完浪费带宽与时间。
+        try {
+          final socket = await response.detachSocket();
+          socket.destroy();
+        } catch (_) {}
         throw AcademicError(ErrorCode.pageChanged, '教务响应过大，已中止');
       }
       builder.add(chunk);

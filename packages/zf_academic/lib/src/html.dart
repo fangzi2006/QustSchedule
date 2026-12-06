@@ -196,15 +196,19 @@ String decodeEntities(String text) {
       .replaceAll(_gtEntityRe, '>')
       .replaceAll(_quotEntityRe, '"')
       .replaceAll(_aposEntityRe, "'")
-      .replaceAllMapped(
-        _hexEntityRe,
-        (match) => String.fromCharCode(int.parse(match.group(1)!, radix: 16)),
-      )
-      .replaceAllMapped(
-        _decEntityRe,
-        (match) => String.fromCharCode(int.parse(match.group(1)!)),
-      )
-      .replaceAll(_ampEntityRe, '&');
+      .replaceAllMapped(_hexEntityRe, (match) {
+    final code = int.tryParse(match.group(1)!, radix: 16);
+    if (code == null || code < 0 || code > 0x10FFFF) {
+      return match.group(0)!;
+    }
+    return String.fromCharCode(code);
+  }).replaceAllMapped(_decEntityRe, (match) {
+    final code = int.tryParse(match.group(1)!);
+    if (code == null || code < 0 || code > 0x10FFFF) {
+      return match.group(0)!;
+    }
+    return String.fromCharCode(code);
+  }).replaceAll(_ampEntityRe, '&');
 }
 
 /// 去标签取纯文本，并归一空白。
@@ -286,14 +290,6 @@ Map<String, String> hiddenFields(String html) {
     }
   }
   return values;
-}
-
-TagMatch? findInputByName(String html, List<String> names) {
-  final wanted = names.map((name) => name.toLowerCase()).toSet();
-  return _firstOrNull(allTags(html).where((element) {
-    final name = element.attrs['name'] ?? '';
-    return element.tag == 'input' && wanted.contains(name.toLowerCase());
-  }));
 }
 
 TagMatch? findById(String html, String id) {
@@ -573,22 +569,4 @@ List<SelectOptions> selectOptions(String html, List<String> names) {
     ));
   }
   return result;
-}
-
-String selectedOptionText(String html, List<String> names) {
-  final wanted = names.map((name) => name.toLowerCase()).toSet();
-  for (final element in allTags(html)) {
-    if (element.tag != 'select') continue;
-    final tail = (element.attrs['name'] ?? '').split('\$').last;
-    if (!wanted.contains(tail.toLowerCase())) continue;
-    final inner = innerOf(html, element);
-    final options =
-        allTags(inner).where((node) => node.tag == 'option').toList();
-    final chosen = _firstOrNull(
-        options.where((node) => node.attrs.containsKey('selected')));
-    if (chosen != null) {
-      return chosen.attrs['value'] ?? stripTags(innerOf(inner, chosen));
-    }
-  }
-  return '';
 }
