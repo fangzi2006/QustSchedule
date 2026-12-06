@@ -189,7 +189,7 @@ void main() {
         await tester.pumpAndSettle();
         final fullCardRect = tester.getRect(
           find
-              .ancestor(of: find.text('调课'), matching: find.byType(Material))
+              .ancestor(of: find.text('调课与日程'), matching: find.byType(Material))
               .last,
         );
         await tester.tapAt(const Offset(20, 200));
@@ -200,7 +200,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 20));
         final morphedCardRect = tester.getRect(
           find
-              .ancestor(of: find.text('调课'), matching: find.byType(Material))
+              .ancestor(of: find.text('调课与日程'), matching: find.byType(Material))
               .last,
         );
         final probePoint = Offset(
@@ -944,6 +944,163 @@ void main() {
 
       expect(model.prefs.autoFitCellHeight, isTrue);
       expect(model.cellHeight, 90.0);
+    });
+
+    testWidgets('调课与日程弹出独立二级菜单窗口：从按钮原地升起、向左变宽、箭头旋转、点外部逐级收起、选子项全关', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final model = buildModel();
+      model.hydrateForTest(schedule: sparseSchedule(), week: 1);
+      await tester.pumpWidget(wrap(HomeShell(model: model)));
+      await tester.pumpAndSettle();
+
+      Finder morphBoxes() => find.byElementPredicate(
+        (e) => e is RenderObjectElement && e.renderObject is RenderMenuMorphBox,
+      );
+
+      await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+      await tester.pumpAndSettle();
+
+      expect(morphBoxes(), findsOneWidget);
+      expect(find.text('调课与日程'), findsOneWidget);
+      expect(find.text('添加课程 / 日程'), findsNothing);
+      final primaryRect = tester.getRect(morphBoxes().first);
+      final primaryLabelLeft = tester.getRect(find.text('调课与日程')).left;
+
+      // 1. 点击「调课与日程」：一级菜单微微后退保留，独立二级菜单复用 _AppMenu 原地升起变形
+      await tester.tap(find.text('调课与日程'));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 30));
+      expect(morphBoxes(), findsNWidgets(2));
+      final midHeight = tester
+          .renderObject<RenderMenuMorphBox>(morphBoxes().last)
+          .morphRect
+          .height;
+
+      await tester.pumpAndSettle();
+
+      expect(morphBoxes(), findsNWidgets(2));
+      expect(find.text('外观'), findsOneWidget);
+      expect(find.text('添加课程 / 日程'), findsOneWidget);
+      expect(find.text('放假 / 整天调课'), findsOneWidget);
+      expect(find.text('管理全部修改'), findsOneWidget);
+
+      final secondaryRect = tester.getRect(morphBoxes().last);
+      expect(secondaryRect.height, greaterThan(midHeight));
+      // 二级菜单窗口右缘与一级菜单对齐，向左变宽、向下展开
+      expect(secondaryRect.width, greaterThan(primaryRect.width));
+      expect((secondaryRect.right - primaryRect.right).abs(), lessThan(2.0));
+      expect(secondaryRect.left, lessThan(primaryRect.left));
+      // 二级菜单顶部的「调课与日程」文字随窗口变宽向左移动，箭头旋转 90°（0.25 圈）
+      final secondaryLabelLeft = tester.getRect(find.text('调课与日程').last).left;
+      expect(secondaryLabelLeft, lessThan(primaryLabelLeft));
+      final arrowTransition = tester.widget<RotationTransition>(
+        find.byType(RotationTransition).last,
+      );
+      expect(arrowTransition.turns.value, closeTo(0.25, 0.01));
+
+      // 2. 点击菜单外空白：只收起二级菜单，一级菜单保持打开！
+      await tester.tapAt(const Offset(20, 200));
+      await tester.pumpAndSettle();
+      expect(morphBoxes(), findsOneWidget);
+      expect(find.text('添加课程 / 日程'), findsNothing);
+      expect(find.text('外观'), findsOneWidget);
+
+      // 3. 再次展开二级菜单，点击后退的一级菜单区域：同样只收起二级菜单
+      await tester.tap(find.text('调课与日程'));
+      await tester.pumpAndSettle();
+      expect(morphBoxes(), findsNWidgets(2));
+      await tester.tapAt(tester.getCenter(find.text('校准当前周次')));
+      await tester.pumpAndSettle();
+      expect(morphBoxes(), findsOneWidget);
+
+      // 4. 再次展开二级菜单，点击顶部「调课与日程」按钮：只收起二级菜单
+      await tester.tap(find.text('调课与日程'));
+      await tester.pumpAndSettle();
+      expect(morphBoxes(), findsNWidgets(2));
+      await tester.tap(find.text('调课与日程').last);
+      await tester.pumpAndSettle();
+      expect(morphBoxes(), findsOneWidget);
+
+      // 5. 再点菜单外空白：此时才关闭一级菜单
+      await tester.tapAt(const Offset(20, 200));
+      await tester.pumpAndSettle();
+      expect(morphBoxes(), findsNothing);
+
+      // 6. 重新打开两级菜单并点击子项「管理全部修改」：两级菜单同时关闭并跳转管理页
+      await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('调课与日程'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('管理全部修改'));
+      await tester.pumpAndSettle();
+      expect(morphBoxes(), findsNothing);
+      expect(find.byType(ReschedulePage), findsOneWidget);
+    });
+
+    testWidgets('长按停留自动展开二级菜单并连续滑选子项，滑出边界松手不误选', (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final model = buildModel();
+      model.hydrateForTest(schedule: sparseSchedule(), week: 1);
+      await tester.pumpWidget(wrap(HomeShell(model: model)));
+      await tester.pumpAndSettle();
+
+      Finder morphBoxes() => find.byElementPredicate(
+        (e) => e is RenderObjectElement && e.renderObject is RenderMenuMorphBox,
+      );
+
+      // 1. 打开一级菜单后按住「调课与日程」不放停留 400ms → 自动展开二级菜单，
+      //    若此时直接松手应保持二级菜单展开（不瞬间又收起）
+      await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+      await tester.pumpAndSettle();
+      final hold = await tester.startGesture(
+        tester.getCenter(find.text('调课与日程')),
+      );
+      await tester.pump(const Duration(milliseconds: 420));
+      await tester.pumpAndSettle();
+      expect(morphBoxes(), findsNWidgets(2));
+      await hold.up();
+      await tester.pumpAndSettle();
+      expect(morphBoxes(), findsNWidgets(2));
+
+      // 2. 在二级菜单内按下并滑出菜单外松手：取消选中，保持二级菜单打开
+      final slideOut = await tester.startGesture(
+        tester.getCenter(find.text('管理全部修改')),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+      await slideOut.moveTo(const Offset(40, 260));
+      await tester.pump(const Duration(milliseconds: 20));
+      await slideOut.up();
+      await tester.pumpAndSettle();
+      expect(morphBoxes(), findsNWidgets(2));
+      expect(find.byType(ReschedulePage), findsNothing);
+
+      // 3. 收起二级菜单后，按住「调课与日程」停留自动展开并直接下滑到「管理全部修改」松手直达
+      await tester.tap(find.text('调课与日程').last);
+      await tester.pumpAndSettle();
+      expect(morphBoxes(), findsOneWidget);
+
+      final dwellSlide = await tester.startGesture(
+        tester.getCenter(find.text('调课与日程')),
+      );
+      await tester.pump(const Duration(milliseconds: 420));
+      await tester.pumpAndSettle();
+      expect(morphBoxes(), findsNWidgets(2));
+      await dwellSlide.moveTo(tester.getCenter(find.text('管理全部修改')));
+      await tester.pump(const Duration(milliseconds: 20));
+      await dwellSlide.up();
+      await tester.pumpAndSettle();
+      expect(find.byType(ReschedulePage), findsOneWidget);
     });
   });
 }

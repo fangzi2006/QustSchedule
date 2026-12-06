@@ -1,0 +1,780 @@
+/// 重叠叠卡选择器、放假/整天调课编辑抽屉、数据同步冲突决策中心抽屉。
+library;
+
+import 'package:flutter/material.dart';
+
+import '../src/app_model.dart';
+import '../src/schedule_engine/projection_engine.dart';
+import '../src/schedule_engine/schedule_overlay.dart';
+import '../src/term_calendar.dart';
+import '../theme/app_theme.dart';
+import '../theme/course_palette.dart';
+import 'app_bottom_sheet.dart';
+import 'app_snack_bar.dart';
+import 'course_detail_sheet.dart' show kDayLabels;
+import 'course_editor_sheet.dart' show SchedulePillSwitch, ScheduleSheetActions;
+import 'semester_calendar_picker.dart';
+import 'tactile_button.dart';
+
+/// 点击叠卡时弹出：列出重叠簇内全部课程，支持一键置顶与点选查看/编辑。
+Future<void> showOverlapClusterSheet(
+  BuildContext context, {
+  required AppModel model,
+  required OverlapCluster cluster,
+  required void Function(ResolvedCourseItem item) onOpenCourse,
+}) => showAppModalBottomSheet<void>(
+  context: context,
+  builder: (_) => _OverlapClusterSheet(
+    model: model,
+    cluster: cluster,
+    onOpenCourse: onOpenCourse,
+  ),
+);
+
+/// 放假 / 整天调课编辑抽屉（分段胶囊 + 实时课名预览 + 学期月历）。
+Future<void> showDayOverrideEditorSheet(
+  BuildContext context, {
+  required AppModel model,
+  DayOverrideRule? initial,
+  DateTime? prefillDate,
+}) => showAppModalBottomSheet<void>(
+  context: context,
+  builder: (_) => _DayOverrideEditorSheet(
+    model: model,
+    initial: initial,
+    prefillDate: prefillDate,
+  ),
+);
+
+/// 数据同步冲突决策中心抽屉（三方对照 + 一键决策）。
+Future<void> showSyncConflictCenterSheet(
+  BuildContext context, {
+  required AppModel model,
+}) => showAppModalBottomSheet<void>(
+  context: context,
+  builder: (_) => _SyncConflictCenterSheet(model: model),
+);
+
+// ---------------------------------------------------------------------------
+// 1. 重叠叠卡选择器
+// ---------------------------------------------------------------------------
+
+class _OverlapClusterSheet extends StatelessWidget {
+  const _OverlapClusterSheet({
+    required this.model,
+    required this.cluster,
+    required this.onOpenCourse,
+  });
+
+  final AppModel model;
+  final OverlapCluster cluster;
+  final void Function(ResolvedCourseItem item) onOpenCourse;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return ScrollableBottomSheetFrame(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Text(
+                '周${kDayLabels[cluster.day - 1]} 第 ${cluster.startPeriod}-${cluster.endPeriod} 节',
+                style: theme.textTheme.titleMedium,
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: scheme.secondaryContainer,
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                ),
+                child: Text(
+                  '共 ${cluster.items.length} 门重叠',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: scheme.onSecondaryContainer,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          for (final item in cluster.items) ...<Widget>[
+            _OverlapCourseRow(
+              item: item,
+              isPinned: item.instanceId == cluster.pinnedItem.instanceId,
+              onPin: () async {
+                await model.scheduleOverlay.pinClusterInstance(
+                  cluster.clusterKey,
+                  item.instanceId,
+                );
+                if (context.mounted) Navigator.of(context).pop();
+              },
+              onTap: () {
+                Navigator.of(context).pop();
+                onOpenCourse(item);
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _OverlapCourseRow extends StatelessWidget {
+  const _OverlapCourseRow({
+    required this.item,
+    required this.isPinned,
+    required this.onPin,
+    required this.onTap,
+  });
+
+  final ResolvedCourseItem item;
+  final bool isPinned;
+  final VoidCallback onPin;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = CoursePalette.of(item.name);
+    final subtitleParts = <String>[
+      '第 ${item.startPeriod}-${item.endPeriod} 节',
+      if (item.location.isNotEmpty) item.location,
+      if (item.teacher.isNotEmpty) item.teacher,
+    ];
+    return Material(
+      color: color.background,
+      borderRadius: BorderRadius.circular(AppRadius.medium),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.medium),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.medium),
+            border: Border.all(
+              color: isPinned ? color.foreground : color.border,
+              width: isPinned ? 1.5 : 1,
+            ),
+          ),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Flexible(
+                          child: Text(
+                            item.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              color: color.foreground,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (item.source == CourseSource.custom) ...<Widget>[
+                          const SizedBox(width: 6),
+                          _MiniTag(
+                            label: item.followDayOverride ? '补录' : '日程',
+                            color: color.foreground,
+                          ),
+                        ] else if (item.isRescheduled) ...<Widget>[
+                          const SizedBox(width: 6),
+                          _MiniTag(label: '调课', color: color.foreground),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitleParts.join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: color.foreground.withValues(alpha: 0.78),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (isPinned)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: color.foreground.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                  ),
+                  child: Text(
+                    '置顶中',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: color.foreground,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                )
+              else
+                TactileActionButton(
+                  variant: TactileActionVariant.tonal,
+                  onPressed: onPin,
+                  label: const Text('置顶'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2. 放假 / 整天调课编辑抽屉
+// ---------------------------------------------------------------------------
+
+class _DayOverrideEditorSheet extends StatefulWidget {
+  const _DayOverrideEditorSheet({
+    required this.model,
+    this.initial,
+    this.prefillDate,
+  });
+
+  final AppModel model;
+  final DayOverrideRule? initial;
+  final DateTime? prefillDate;
+
+  @override
+  State<_DayOverrideEditorSheet> createState() =>
+      _DayOverrideEditorSheetState();
+}
+
+class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
+  late DayOverrideMode _mode;
+  late DateTime _startDate;
+  late DateTime _endDate;
+  late DateTime _targetDate;
+
+  DateTime _parseOr(String? iso, DateTime fallback) =>
+      iso == null || iso.isEmpty
+      ? fallback
+      : (DateTime.tryParse(iso) ?? fallback);
+
+  @override
+  void initState() {
+    super.initState();
+    final today = dayOnly(widget.prefillDate ?? DateTime.now());
+    final init = widget.initial;
+    if (init != null) {
+      _mode = init.mode;
+      _startDate = _parseOr(init.startDateIso, today);
+      _endDate = _parseOr(init.effectiveEndDateIso, _startDate);
+      _targetDate = _parseOr(
+        init.targetDateIso,
+        _startDate.add(const Duration(days: 1)),
+      );
+    } else {
+      _mode = DayOverrideMode.moveDate;
+      _startDate = today;
+      _endDate = today;
+      _targetDate = today.add(const Duration(days: 1));
+    }
+  }
+
+  Future<DateTime?> _openCalendar(DateTime current, String title) {
+    final termStart = widget.model.termStart ?? mondayOf(DateTime.now());
+    return showSemesterDatePicker(
+      context,
+      initialDate: current,
+      termStart: termStart,
+      maxWeek: widget.model.maxWeek,
+      title: title,
+      hasCourseOnDate: (d) =>
+          widget.model.scheduleState.previewDay(d).count > 0,
+    );
+  }
+
+  Future<void> _save() async {
+    final overlay = widget.model.scheduleOverlay;
+    final startIso = formatIsoDate(_startDate);
+    final init = widget.initial;
+
+    if (_mode == DayOverrideMode.moveDate) {
+      if (_startDate == _targetDate) return;
+      final targetIso = formatIsoDate(_targetDate);
+      if (init != null) {
+        await overlay.updateDayOverride(
+          DayOverrideRule(
+            id: init.id,
+            mode: DayOverrideMode.moveDate,
+            startDateIso: startIso,
+            targetDateIso: targetIso,
+          ),
+        );
+      } else {
+        await overlay.addDayOverride(
+          mode: DayOverrideMode.moveDate,
+          startDateIso: startIso,
+          targetDateIso: targetIso,
+        );
+      }
+    } else {
+      final actualEnd = _endDate.isBefore(_startDate) ? _startDate : _endDate;
+      final endIso = formatIsoDate(actualEnd);
+      if (init != null) {
+        await overlay.updateDayOverride(
+          DayOverrideRule(
+            id: init.id,
+            mode: DayOverrideMode.holiday,
+            startDateIso: startIso,
+            endDateIso: endIso,
+          ),
+        );
+      } else {
+        await overlay.addDayOverride(
+          mode: DayOverrideMode.holiday,
+          startDateIso: startIso,
+          endDateIso: endIso,
+        );
+      }
+    }
+
+    if (!mounted) return;
+    Navigator.of(context).pop();
+    showAppSnackBar(
+      context,
+      message: _mode == DayOverrideMode.holiday ? '已设置放假停课' : '已保存整天调课',
+      aboveDock: true,
+      action: SnackBarAction(
+        label: '撤销',
+        onPressed: () => overlay.undoLastChange(),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final srcPreview = widget.model.scheduleState.previewDay(_startDate);
+    final dstPreview = widget.model.scheduleState.previewDay(_targetDate);
+    final sameMoveDay =
+        _mode == DayOverrideMode.moveDate && _startDate == _targetDate;
+
+    var holidayDays = 1;
+    var holidayCourses = 0;
+    if (_mode == DayOverrideMode.holiday) {
+      final end = _endDate.isBefore(_startDate) ? _startDate : _endDate;
+      holidayDays = end.difference(_startDate).inDays + 1;
+      final sampleCap = holidayDays > 14 ? 14 : holidayDays;
+      for (var i = 0; i < sampleCap; i++) {
+        holidayCourses += widget.model.scheduleState
+            .previewDay(_startDate.add(Duration(days: i)))
+            .count;
+      }
+    }
+
+    return ScrollableBottomSheetFrame(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Center(
+            child: SchedulePillSwitch(
+              leftLabel: '整天调课',
+              leftIcon: Icons.swap_horiz_rounded,
+              rightLabel: '放假停课',
+              rightIcon: Icons.beach_access_rounded,
+              isRightSelected: _mode == DayOverrideMode.holiday,
+              onChanged: (isHoliday) => setState(
+                () => _mode = isHoliday
+                    ? DayOverrideMode.holiday
+                    : DayOverrideMode.moveDate,
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          if (_mode == DayOverrideMode.moveDate) ...<Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: _DatePreviewCard(
+                    label: '原上课日',
+                    date: _startDate,
+                    week: srcPreview.week,
+                    subtext: srcPreview.count == 0
+                        ? '当天无课'
+                        : '${srcPreview.count} 节课',
+                    dimmed: srcPreview.count == 0,
+                    onTap: () async {
+                      final p = await _openCalendar(_startDate, '选择原上课日');
+                      if (p != null && mounted) setState(() => _startDate = p);
+                    },
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: TactileIconButton(
+                    icon: const Icon(Icons.swap_horiz_rounded),
+                    size: 36,
+                    iconSize: 20,
+                    tooltip: '对调日期',
+                    onPressed: () => setState(() {
+                      final tmp = _startDate;
+                      _startDate = _targetDate;
+                      _targetDate = tmp;
+                    }),
+                  ),
+                ),
+                Expanded(
+                  child: _DatePreviewCard(
+                    label: '改到这天',
+                    date: _targetDate,
+                    week: dstPreview.week,
+                    subtext: dstPreview.count == 0
+                        ? '当天空闲'
+                        : '已有 ${dstPreview.count} 节课',
+                    onTap: () async {
+                      final p = await _openCalendar(_targetDate, '选择目标日期');
+                      if (p != null && mounted) setState(() => _targetDate = p);
+                    },
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (srcPreview.courseNames.isNotEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHigh.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(AppRadius.medium),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      '将移动：${srcPreview.courseNames.join('、')}',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    if (dstPreview.count > 0) ...<Widget>[
+                      const SizedBox(height: 4),
+                      Text(
+                        '${_targetDate.month}月${_targetDate.day}日原有的 ${dstPreview.count} 节课将叠卡共存',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.primary,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+          ] else ...<Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: _DatePreviewCard(
+                    label: '开始日期',
+                    date: _startDate,
+                    week: srcPreview.week,
+                    subtext:
+                        '第 ${srcPreview.week > 0 ? srcPreview.week : "-"} 周',
+                    onTap: () async {
+                      final p = await _openCalendar(_startDate, '放假开始日期');
+                      if (p != null && mounted) {
+                        setState(() {
+                          _startDate = p;
+                          if (_endDate.isBefore(p)) _endDate = p;
+                        });
+                      }
+                    },
+                  ),
+                ),
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 10),
+                  child: Text('—'),
+                ),
+                Expanded(
+                  child: _DatePreviewCard(
+                    label: '结束日期',
+                    date: _endDate,
+                    week: widget.model.scheduleState.previewDay(_endDate).week,
+                    subtext: '含当天',
+                    onTap: () async {
+                      final p = await _openCalendar(_endDate, '放假结束日期');
+                      if (p != null && mounted) {
+                        setState(() {
+                          _endDate = p.isBefore(_startDate) ? _startDate : p;
+                        });
+                      }
+                    },
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHigh.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(AppRadius.medium),
+              ),
+              child: Text(
+                '共 $holidayDays 天 · 停上 $holidayCourses 节课',
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+          ],
+          const SizedBox(height: 16),
+          ScheduleSheetActions(
+            destructiveLabel: widget.initial != null ? '删除' : null,
+            onDestructive: () async {
+              await widget.model.scheduleOverlay.removeDayOverride(
+                widget.initial!.id,
+              );
+              if (context.mounted) Navigator.of(context).pop();
+            },
+            onSave: sameMoveDay ? null : _save,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DatePreviewCard extends StatelessWidget {
+  const _DatePreviewCard({
+    required this.label,
+    required this.date,
+    required this.week,
+    required this.subtext,
+    this.dimmed = false,
+    required this.onTap,
+  });
+
+  final String label;
+  final DateTime date;
+  final int week;
+  final String subtext;
+  final bool dimmed;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Material(
+      color: scheme.surfaceContainerLowest,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.medium),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                label,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.hintColor,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '${date.month}月${date.day}日 · 周${kDayLabels[date.weekday - 1]}',
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                week > 0 ? '第$week周 · $subtext' : subtext,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: dimmed ? theme.hintColor : scheme.primary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. 数据同步冲突决策中心抽屉
+// ---------------------------------------------------------------------------
+
+class _SyncConflictCenterSheet extends StatelessWidget {
+  const _SyncConflictCenterSheet({required this.model});
+
+  final AppModel model;
+
+  String _formatSnap(LessonSnapshot? s) {
+    if (s == null) return '已取消 / 无安排';
+    final parts = <String>[
+      '第${s.week}周 周${kDayLabels[s.day - 1]} ${s.startPeriod}-${s.endPeriod}节',
+      if (s.location.isNotEmpty) s.location,
+      if (s.teacher.isNotEmpty) s.teacher,
+    ];
+    return parts.join(' · ');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = AppColors.of(context);
+
+    return ListenableBuilder(
+      listenable: model.scheduleOverlay,
+      builder: (context, _) {
+        final conflicts = model.scheduleOverlay.unresolvedConflicts;
+        return ScrollableBottomSheetFrame(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                '教务同步变动冲突 (${conflicts.length})',
+                style: theme.textTheme.titleMedium,
+              ),
+              const SizedBox(height: 12),
+              if (conflicts.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 20),
+                  child: Center(
+                    child: Text(
+                      '暂无待处理冲突',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.hintColor,
+                      ),
+                    ),
+                  ),
+                )
+              else
+                for (final c in conflicts) ...<Widget>[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: colors.warningBannerBg,
+                      borderRadius: BorderRadius.circular(AppRadius.medium),
+                      border: Border.all(color: colors.warningBannerBorder),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          c.title,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(c.summary, style: theme.textTheme.bodySmall),
+                        const SizedBox(height: 8),
+                        if (c.user != null)
+                          Text(
+                            '我的修改：${_formatSnap(c.user)}',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        Text(
+                          '教务最新：${_formatSnap(c.remote)}',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: _conflictActions(c),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  List<Widget> _conflictActions(SyncConflictRecord c) {
+    final overlay = model.scheduleOverlay;
+    final (
+      String primaryLabel,
+      VoidCallback primaryTap,
+      String secondaryLabel,
+      VoidCallback secondaryTap,
+    ) = switch (c.kind) {
+      SyncConflictKind.shadowDuplicate => (
+        '保留教务并去重',
+        () => overlay.resolveShadow(c.id, removeCustomCourse: true),
+        '保持共存',
+        () => overlay.resolveShadow(c.id, removeCustomCourse: false),
+      ),
+      SyncConflictKind.remoteDeleted => (
+        '跟随教务删除',
+        () => overlay.resolveAcceptRemote(c.id),
+        '转为自建课保留',
+        () => overlay.resolveConvertToCustom(c.id),
+      ),
+      SyncConflictKind.fieldConflict => (
+        '保留我的调整',
+        () => overlay.resolveKeepUser(c.id),
+        '采用教务最新',
+        () => overlay.resolveAcceptRemote(c.id),
+      ),
+    };
+    return <Widget>[
+      TactileActionButton(
+        variant: TactileActionVariant.filled,
+        onPressed: primaryTap,
+        label: Text(primaryLabel),
+      ),
+      TactileActionButton(
+        variant: TactileActionVariant.tonal,
+        onPressed: secondaryTap,
+        label: Text(secondaryLabel),
+      ),
+    ];
+  }
+}
+
+class _MiniTag extends StatelessWidget {
+  const _MiniTag({required this.label, required this.color});
+
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: 0.14),
+      borderRadius: BorderRadius.circular(AppRadius.micro),
+    ),
+    child: Text(
+      label,
+      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w500, color: color),
+    ),
+  );
+}

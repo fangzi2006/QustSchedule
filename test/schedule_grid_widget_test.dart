@@ -14,6 +14,7 @@ import 'package:qustschedule/src/academic_cache.dart';
 import 'package:qustschedule/src/app_model.dart';
 import 'package:qustschedule/src/preferences_repository.dart';
 import 'package:qustschedule/src/schedule_cache.dart';
+import 'package:qustschedule/src/schedule_engine/schedule_overlay.dart';
 import 'package:qustschedule/src/schedule_service.dart';
 import 'package:qustschedule/src/term_calendar.dart';
 import 'package:qustschedule/widgets/course_tile.dart';
@@ -103,29 +104,28 @@ void main() {
         week: 1,
         termStart: DateTime(2026, 3, 2), // 周一
       );
-      await rescheduleModel.addReschedule(
-        fromMonth: 3,
-        fromDay: 2,
-        toMonth: 3,
-        toDay: 4,
+      await rescheduleModel.scheduleOverlay.addDayOverride(
+        mode: DayOverrideMode.moveDate,
+        startDateIso: '2026-03-02',
+        targetDateIso: '2026-03-04',
       );
       await tester.pumpWidget(wrap(SchedulePage(model: rescheduleModel)));
       await tester.pump();
 
+      // 整天调课后与目标日原有课程共存并走统一叠卡（调入课默认置顶，+1 徽标，表头显示「调」）
       expect(find.text('高等数学'), findsOneWidget);
-      expect(find.text('大学英语'), findsNothing);
       expect(
-        find.byKey(const ValueKey<String>('course-conflict-badge')),
+        find.byKey(const ValueKey<String>('course-overlap-badge')),
         findsOneWidget,
       );
-      expect(find.byTooltip('周三有调课冲突，点击查看'), findsOneWidget);
-      expect(find.byTooltip('周一有调课冲突，点击查看'), findsNothing);
+      expect(find.text('+1'), findsOneWidget);
+      expect(find.text('调'), findsWidgets);
 
-      await tester.tap(find.byTooltip('周三有调课冲突，点击查看'));
+      // 点击叠卡弹出 OverlapClusterSheet，列出全部重叠课程并支持置顶切换
+      await tester.tap(find.byType(CourseBlock));
       await tester.pumpAndSettle();
-      expect(find.text('未显示'), findsOneWidget);
+      expect(find.text('共 2 门重叠'), findsOneWidget);
       expect(find.text('大学英语'), findsOneWidget);
-      expect(find.textContaining('该时段显示了调课'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox());
       final timeConflictModel = buildModel();
@@ -160,11 +160,104 @@ void main() {
       );
       await tester.pumpWidget(wrap(SchedulePage(model: timeConflictModel)));
 
-      expect(find.byTooltip('周三有课程时间冲突'), findsOneWidget);
+      // 交错重叠 1-2 与 2-3：顶层卡带 +1 徽标，底层被部分遮挡的课以真实 CourseBlock 露出余下节次
+      expect(find.byType(CourseBlock), findsNWidgets(2));
       expect(
-        find.byKey(const ValueKey<String>('course-conflict-badge')),
-        findsNWidgets(2),
+        find.byKey(const ValueKey<String>('course-overlap-badge')),
+        findsOneWidget,
       );
+      expect(find.text('+1'), findsOneWidget);
+      expect(find.text('高等数学'), findsOneWidget);
+      expect(find.text('线性代数'), findsOneWidget);
+
+      // 直接点击露出的底层课：打开该课自身详情（带「置顶显示」按钮），而非误弹重叠选择器
+      final lowerBlock = find.byType(CourseBlock).first;
+      final upperBlock = find.byType(CourseBlock).last;
+      await tester.tap(lowerBlock);
+      await tester.pumpAndSettle();
+      expect(find.text('共 2 门重叠'), findsNothing);
+      expect(find.text('置顶显示'), findsOneWidget);
+      await tester.tap(find.text('置顶显示'));
+      await tester.pumpAndSettle();
+
+      // 点击带 +1 的顶层叠卡：弹出重叠选择器并支持置顶切换
+      await tester.tap(upperBlock);
+      await tester.pumpAndSettle();
+      expect(find.text('共 2 门重叠'), findsOneWidget);
+      expect(find.text('置顶'), findsOneWidget);
+      await tester.tap(find.text('置顶'));
+      await tester.pumpAndSettle();
+
+      // 链式三课场景：C(1-2)、B(2-5)、A(3-5)
+      await tester.pumpWidget(const SizedBox());
+      final chainModel = buildModel();
+      chainModel.hydrateForTest(
+        schedule: const Schedule(
+          termId: '2026-2027-1',
+          maxWeeks: 16,
+          entries: <ScheduleEntry>[
+            ScheduleEntry(
+              id: 'c',
+              name: '大学物理',
+              teacher: '王五',
+              location: '物理楼',
+              day: 4,
+              startPeriod: 1,
+              endPeriod: 2,
+              weeks: <int>[1],
+            ),
+            ScheduleEntry(
+              id: 'b',
+              name: '数据结构',
+              teacher: '赵六',
+              location: '信控楼',
+              day: 4,
+              startPeriod: 2,
+              endPeriod: 5,
+              weeks: <int>[1],
+            ),
+            ScheduleEntry(
+              id: 'a',
+              name: '操作系统',
+              teacher: '钱七',
+              location: '软件楼',
+              day: 4,
+              startPeriod: 3,
+              endPeriod: 5,
+              weeks: <int>[1],
+            ),
+          ],
+        ),
+        week: 1,
+      );
+      final chainWeek = chainModel.scheduleState.resolvedWeekFor(1);
+      final chainCluster = chainWeek.clustersByDay[4]!.single;
+      final itemA = chainCluster.items.firstWhere((e) => e.name == '操作系统');
+      final itemB = chainCluster.items.firstWhere((e) => e.name == '数据结构');
+
+      // 置顶 A(3-5) 时：未与 A 重叠的 C(1-2) 保持完整可见，A 与 C 各自显示 +1（对应底下的 B）
+      await chainModel.scheduleOverlay.pinClusterInstance(
+        chainCluster.clusterKey,
+        itemA.instanceId,
+      );
+      await tester.pumpWidget(wrap(SchedulePage(model: chainModel)));
+      expect(find.byType(CourseBlock), findsNWidgets(2));
+      expect(find.text('操作系统'), findsOneWidget);
+      expect(find.text('大学物理'), findsOneWidget);
+      expect(find.text('+1'), findsNWidgets(2));
+
+      // 置顶 B(2-5) 时：B 显示 +2（盖住 C 与 A），C 在第 1 节露出真实卡片且点击直达详情
+      await chainModel.scheduleOverlay.pinClusterInstance(
+        chainCluster.clusterKey,
+        itemB.instanceId,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('数据结构'), findsOneWidget);
+      expect(find.text('+2'), findsOneWidget);
+      expect(find.text('大学物理'), findsOneWidget);
+      await tester.tap(find.text('大学物理'));
+      await tester.pumpAndSettle();
+      expect(find.text('置顶显示'), findsOneWidget);
     });
 
     testWidgets('卡片高度固定且内容垂直居中，课表备注跟随开关显示与隐藏', (tester) async {

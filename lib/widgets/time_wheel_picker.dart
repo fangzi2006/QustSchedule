@@ -117,6 +117,28 @@ Future<({int after, int minutes})?> showBigBreakWheel(
   );
 }
 
+/// 弹出「开始节次 + 结束节次」两列滚轮，一次设完起止节次。取消返回 null。
+Future<({int start, int end})?> showPeriodRangeWheel(
+  BuildContext context, {
+  required int startPeriod,
+  required int endPeriod,
+  required int maxSection,
+  String title = '选择节次',
+}) {
+  final safeMax = maxSection < 1 ? 1 : maxSection;
+  final s = startPeriod.clamp(1, safeMax);
+  final e = endPeriod.clamp(s, safeMax);
+  return _showWheelSheet<({int start, int end})>(
+    context,
+    (context) => _PeriodRangeSheet(
+      title: title,
+      startPeriod: s,
+      endPeriod: e,
+      maxSection: safeMax,
+    ),
+  );
+}
+
 /// 弹出「上午 / 下午 / 晚上」三列节数轮。
 ///
 /// 节数是全局设置，所以在这里一次调完；返回新的三段节数，取消返回 null。
@@ -742,6 +764,95 @@ class _SectionCountSheetState extends State<_SectionCountSheet> {
                 ],
               ),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PeriodRangeSheet extends StatefulWidget {
+  const _PeriodRangeSheet({
+    required this.title,
+    required this.startPeriod,
+    required this.endPeriod,
+    required this.maxSection,
+  });
+
+  final String title;
+  final int startPeriod;
+  final int endPeriod;
+  final int maxSection;
+
+  @override
+  State<_PeriodRangeSheet> createState() => _PeriodRangeSheetState();
+}
+
+class _PeriodRangeSheetState extends State<_PeriodRangeSheet> {
+  late int _start = widget.startPeriod;
+  late int _end = widget.endPeriod;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final invalid = _end < _start;
+    final labels = <String>[
+      for (var p = 1; p <= widget.maxSection; p++) '第 $p 节',
+    ];
+    return _WheelShell(
+      title: widget.title,
+      suffix: invalid ? '结束节次不能早于开始节次' : '第 $_start – $_end 节',
+      confirmEnabled: !invalid,
+      onConfirm: () => Navigator.of(context).pop((start: _start, end: _end)),
+      wheels: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              children: <Widget>[
+                Text(
+                  '开始节次',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.hintColor,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Expanded(
+                  child: _Wheel(
+                    labels: labels,
+                    initialIndex: _start - 1,
+                    textStyle: theme.textTheme.titleMedium,
+                    onChanged: (i) => setState(() => _start = i + 1),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Text(
+            '–',
+            style: theme.textTheme.titleMedium?.copyWith(
+              color: theme.hintColor,
+            ),
+          ),
+          Expanded(
+            child: Column(
+              children: <Widget>[
+                Text(
+                  '结束节次',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.hintColor,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Expanded(
+                  child: _Wheel(
+                    labels: labels,
+                    initialIndex: _end - 1,
+                    textStyle: theme.textTheme.titleMedium,
+                    onChanged: (i) => setState(() => _end = i + 1),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
