@@ -22,18 +22,38 @@ import 'tactile_button.dart';
 /// 周日 → 周六的短标签（1-based 索引用）。
 const List<String> kDayLabels = <String>['一', '二', '三', '四', '五', '六', '日'];
 
-/// 解析教务原课的未叠加基线字段（供隐藏与编辑抽屉共用，防污染三方合并基线）。
+/// 解析教务原课的未叠加基线字段（按锚点精准匹配原条目，防多教室串位与基线污染）。
 ({String name, String teacher, String location}) resolveOfficialBase(
   AppModel model,
   ResolvedCourseItem item,
 ) {
-  final raw = (model.schedule?.entries ?? const <ScheduleEntry>[])
-      .where((e) => courseUidOf(e, model.termId) == item.courseUid)
-      .firstOrNull;
+  final anchor = item.originAnchor;
+  ScheduleEntry? matched;
+  ScheduleEntry? slotFallback;
+  ScheduleEntry? uidFallback;
+  for (final e in model.schedule?.entries ?? const <ScheduleEntry>[]) {
+    if (courseUidOf(e, model.termId) != item.courseUid) continue;
+    uidFallback ??= e;
+    if (anchor == null ||
+        e.day != anchor.day ||
+        e.startPeriod != anchor.startPeriod ||
+        e.endPeriod != anchor.endPeriod) {
+      continue;
+    }
+    slotFallback ??= e;
+    if (e.weeks.isEmpty || e.weeks.contains(anchor.week)) {
+      matched = e;
+      break;
+    }
+  }
+  final raw = matched ?? slotFallback ?? uidFallback;
+  if (raw == null) {
+    return (name: item.name, teacher: item.teacher, location: item.location);
+  }
   return (
-    name: raw?.name ?? item.name,
-    teacher: raw?.teacher?.trim() ?? item.teacher,
-    location: raw?.location?.trim() ?? item.location,
+    name: raw.name,
+    teacher: raw.teacher?.trim() ?? '',
+    location: raw.location?.trim() ?? '',
   );
 }
 

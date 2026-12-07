@@ -519,6 +519,7 @@ ResolvedWeekView projectScheduleWeek({
     final summaryParts = <String>[
       if (item.overrideSummary.isNotEmpty) item.overrideSummary,
       if (lp.hasTimeChange) '已临时调整时间',
+      if (lp.name != null) '已改课名',
       if (lp.location != null) '已改地点',
       if (lp.teacher != null) '已改教师',
     ];

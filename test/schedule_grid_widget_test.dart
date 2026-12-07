@@ -17,6 +17,9 @@ import 'package:qustschedule/src/schedule_cache.dart';
 import 'package:qustschedule/src/schedule_engine/schedule_overlay.dart';
 import 'package:qustschedule/src/schedule_service.dart';
 import 'package:qustschedule/src/term_calendar.dart';
+import 'package:qustschedule/widgets/course_detail_sheet.dart'
+    show resolveOfficialBase;
+import 'package:qustschedule/widgets/course_editor_sheet.dart';
 import 'package:qustschedule/widgets/course_tile.dart';
 import 'package:qustschedule/widgets/floating_dock.dart';
 import 'package:zf_academic/zf_academic_io.dart';
@@ -1446,6 +1449,133 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('离散数学实验'), findsOneWidget);
       expect(CourseBlock.debugBlockPlanSolveCountForTest, solvedBeforeFlip);
+    });
+  });
+
+  group('课程编辑抽屉：临时扩充周次与精准改名', () {
+    testWidgets('整天调课超周自动扩充、+1周临时扩充、多教室改名仅记课名', (tester) async {
+      final model = buildModel();
+      addTearDown(model.dispose);
+      model.hydrateForTest(
+        schedule: const Schedule(
+          termId: '2026-2027-1',
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[
+            ScheduleEntry(
+              id: 'e_mon',
+              classSectionId: 'JXB_SAME',
+              name: '大学物理',
+              teacher: '李老师',
+              location: 'A101',
+              day: 1,
+              startPeriod: 1,
+              endPeriod: 2,
+              weeks: <int>[1, 18],
+            ),
+            ScheduleEntry(
+              id: 'e_wed',
+              classSectionId: 'JXB_SAME',
+              name: '大学物理',
+              teacher: '李老师',
+              location: 'B202',
+              day: 3,
+              startPeriod: 3,
+              endPeriod: 4,
+              weeks: <int>[1, 2],
+            ),
+          ],
+        ),
+        week: 1,
+        termStart: DateTime(2026, 8, 31),
+      );
+
+      // 1) 整天调课超 maxWeek 自动扩充，删除后回落
+      final rule = await model.scheduleOverlay.addDayOverride(
+        mode: DayOverrideMode.moveDate,
+        startDateIso: '2026-12-28',
+        targetDateIso: '2027-01-12',
+      );
+      expect(model.maxWeek, 20);
+      expect(model.scheduleState.resolvedWeekFor(20).items.single.day, 2);
+      await model.scheduleOverlay.removeDayOverride(rule.id);
+      expect(model.maxWeek, 18);
+
+      // 2) 多教室同 courseUid 仅改课名：精准命中 B202，摘要显示「已改课名」
+      final wedItem = model.scheduleState
+          .resolvedWeekFor(1)
+          .items
+          .firstWhere((it) => it.day == 3);
+      expect(resolveOfficialBase(model, wedItem).location, 'B202');
+
+      await tester.pumpWidget(
+        wrap(
+          Builder(
+            builder: (context) => Scaffold(
+              body: Column(
+                children: <Widget>[
+                  ElevatedButton(
+                    onPressed: () =>
+                        showCustomCourseEditorSheet(context, model: model),
+                    child: const Text('add'),
+                  ),
+                  ElevatedButton(
+                    onPressed: () => showOfficialCourseEditorSheet(
+                      context,
+                      model: model,
+                      item: wedItem,
+                    ),
+                    child: const Text('edit'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('edit'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '大学物理实验');
+      await tester.ensureVisible(find.text('保存'));
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+
+      final patch = model.scheduleOverlay.overlay.lessonPatches.single;
+      expect(patch.name, '大学物理实验');
+      expect(patch.location, isNull);
+      expect(
+        model.scheduleState
+            .resolvedWeekFor(1)
+            .items
+            .firstWhere((it) => it.day == 3)
+            .overrideSummary,
+        '已改课名',
+      );
+
+      // 3) 添加课程点 +1周：取消不污染 maxWeek，勾选第 19 周保存后自动扩充
+      await tester.tap(find.text('add'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('+1周'));
+      await tester.tap(find.text('+1周'));
+      await tester.pumpAndSettle();
+      expect(find.text('19'), findsOneWidget);
+      await tester.ensureVisible(find.text('取消'));
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(model.maxWeek, 18);
+
+      await tester.tap(find.text('add'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '期末辅导');
+      await tester.ensureVisible(find.text('+1周'));
+      await tester.tap(find.text('+1周'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('19'));
+      await tester.tap(find.text('19'));
+      await tester.ensureVisible(find.text('保存'));
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(model.maxWeek, 19);
     });
   });
 }

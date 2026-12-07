@@ -195,6 +195,9 @@ class _OfficialCourseEditorSheetState
             teacher: rawBase.teacher,
             location: rawBase.location,
           );
+      final cp = overlay.overlay.coursePatches
+          .where((p) => p.courseUid == it.courseUid)
+          .firstOrNull;
       final dateEdited = _week != it.week || _day != it.day;
       final patch = LessonPatch(
         id: existing?.id ?? overlay.generatePatchId('lp'),
