@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../src/app_model.dart';
+import '../src/route_settled.dart';
 import '../src/updater/update_models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_snack_bar.dart';
@@ -153,69 +154,73 @@ class _UpdateProxyPageState extends State<UpdateProxyPage> {
               ),
             ],
           ),
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-            children: [
-              Text(
-                '青科课表通从 GitHub 获取版本与更新包。配置加速代理可避免境内网络卡顿或握手超时。',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.hintColor,
-                  height: 1.4,
-                ),
-              ),
-              const SizedBox(height: 12),
-              const SectionTitle(
-                '首选加速节点',
-                padding: EdgeInsets.fromLTRB(4, 6, 4, 8),
-              ),
-              for (final proxy in proxies) ...[
-                _buildProxyCard(context, proxy, selectedProxy),
-                const SizedBox(height: 8),
-              ],
-              const SizedBox(height: 4),
-              TactileActionButton(
-                variant: TactileActionVariant.outlined,
-                onPressed: () => _addProxy(context),
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('新增自定义代理'),
-              ),
-
-              const SizedBox(height: 20),
-              const SectionTitle(
-                '多层自动回退机制',
-                padding: EdgeInsets.fromLTRB(4, 6, 4, 8),
-              ),
-              Card(
-                color: theme.colorScheme.surfaceContainerHighest.withValues(
-                  alpha: 0.35,
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        Icons.shield_outlined,
-                        size: 22,
-                        color: theme.colorScheme.primary,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          '无需担心所选代理失效：\n'
-                          '• 若首选节点超时或网络异常，系统会自动轮询备用代理并最终回退至官方直连；\n'
-                          '• 绝大多数代理仅加速静态文件，检查版本时若节点不支持 API，系统会自动直连官方 api.github.com，绝不阻断更新。',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            height: 1.5,
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ],
+          body: TransitionCacheExtentBuilder(
+            builder: (context, scrollCacheExtent) => ListView(
+              scrollCacheExtent: scrollCacheExtent,
+              addAutomaticKeepAlives: false,
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+              children: [
+                Text(
+                  '青科课表通从 GitHub 获取版本与更新包。配置加速代理可避免境内网络卡顿或握手超时。',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.hintColor,
+                    height: 1.4,
                   ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 12),
+                const SectionTitle(
+                  '首选加速节点',
+                  padding: EdgeInsets.fromLTRB(4, 6, 4, 8),
+                ),
+                for (final proxy in proxies) ...[
+                  _buildProxyCard(context, proxy, selectedProxy),
+                  const SizedBox(height: 8),
+                ],
+                const SizedBox(height: 4),
+                TactileActionButton(
+                  variant: TactileActionVariant.outlined,
+                  onPressed: () => _addProxy(context),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('新增自定义代理'),
+                ),
+
+                const SizedBox(height: 20),
+                const SectionTitle(
+                  '多层自动回退机制',
+                  padding: EdgeInsets.fromLTRB(4, 6, 4, 8),
+                ),
+                Card(
+                  color: theme.colorScheme.surfaceContainerHighest.withValues(
+                    alpha: 0.35,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.shield_outlined,
+                          size: 22,
+                          color: theme.colorScheme.primary,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            '无需担心所选代理失效：\n'
+                            '• 若首选节点超时或网络异常，系统会自动轮询备用代理并最终回退至官方直连；\n'
+                            '• 绝大多数代理仅加速静态文件，检查版本时若节点不支持 API，系统会自动直连官方 api.github.com，绝不阻断更新。',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              height: 1.5,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       },

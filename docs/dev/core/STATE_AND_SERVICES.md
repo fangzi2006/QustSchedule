@@ -6,7 +6,7 @@
 
 | 模块域 | 路径（相对 `qustschedule/`） | 核心符号 | 职责摘要 |
 | :--- | :--- | :--- | :--- |
-| 状态协调器 | `lib/src/app_model.dart` | `AppModel`, `AppStatus` | 串联 5 大控制器；管 `routeNotifier`/`_authEpoch`/`_idleAcademicRestoreTimer`/`boot()`/`onAppShown()` |
+| 状态协调器 | `lib/src/app_model.dart` | `AppModel`, `AppStatus` | 串联 5 大控制器；管 `routeNotifier`/`_authEpoch`/`boot()`/`onAppShown()` |
 | 认证会话 | `lib/src/state/auth_session_controller.dart` | `AuthSessionController` | `ScheduleService`/`schoolBaseUrl`/`username`/`studentId`/`studentName`/验证码 `Completer`/请求日志 |
 | 课表周历 | `lib/src/state/schedule_controller.dart` | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`weekNotifier`/`refreshingNotifier`/校历/统一投影缓存 (`resolvedWeekFor` & `_dataRevision`) |
 | 课表变更层 | `lib/src/state/schedule_overlay_controller.dart`, `lib/src/schedule_engine/*.dart` | `ScheduleOverlayController`, `ScheduleOverlay`, `evaluateDirtySync()`, `reconcileScheduleSync()`, `projectScheduleWeek()` | 按 `(accountKey, termId)` 分桶持久化放假/整天调课/单课与整课补丁/自建课/置顶记忆；脏同步熔断；原子展开三方合并；统一叠卡投影 |
@@ -108,10 +108,10 @@ class AppModel extends ChangeNotifier {
 ```
 
 **`boot()` 流水线**：
-1. 取消 `_idleAcademicRestoreTimer`，置 `AppStatus.booting`（`_BootScreen` 前 120ms 保持纯 `#F6F7F9` 底色防缓存命中时闪现加载转圈）。
+1. 置 `AppStatus.booting`（`_BootScreen` 前 120ms 保持纯 `#F6F7F9` 底色防缓存命中时闪现加载转圈）。
 2. 拿到 `supportDirectoryLoader ?? getApplicationSupportDirectory()` 后，立刻并行发起 `Preferences.open` (`app_prefs.json`) 与已绑定的 `cookieStorage.load()` (`zf-session.json`)、`scheduleCache.load()` (`zf-schedule-cache.json`) 三路读盘（其余文件仓储 `FileSessionRepository`/`FileScheduleCache`/`FileScheduleOverlayStore`/`FileExamCache`/`FileGradesCache` 传 `directory` 时纯内存绑定零 I/O）。
 3. `rebind` `Preferences`；若 `didResetFromCorruption` 调 `hints.emitStorageNotice(...)`；置 `prefs.preferencesLoaded = true`；调用 `session.restoreSavedSchoolIfNeeded()` 与 `session.restoreAccount()`；以预读快照调用 `session.service.bootstrap(preloadedSnapshot: ..., hasPreloadedSnapshot: true)` 校验跨校与空快照。
-4. **分支 A（`cached != null && sameSchool(cached.baseUrl, schoolBaseUrl)`）**：优先 `_restoreCachedSchedule(cached)` 直达 `ready`（不让安全存储读取或 `diagnostics.bindDirectory()` 阻塞首屏）；随后异步 `diagnostics.bindDirectory(supportDir)`，若到期且无 Cookie 快照再查 `readSavedCredentials()` 决定拉起 `syncSilently()` 或补调 `_scheduleIdleAcademicRestore(termId)`；若 `snapshot != null` 且姓名/学号空则 `unawaited(session.syncIdentityQuietly())`；直接返回。
+4. **分支 A（`cached != null && sameSchool(cached.baseUrl, schoolBaseUrl)`）**：优先 `_restoreCachedSchedule(cached)`（并行恢复课表、调课覆盖与离线学业考试缓存，避免首帧后再触发考试通知导致课表二次重建）直达 `ready`（不让安全存储读取或 `diagnostics.bindDirectory()` 阻塞首屏）；随后异步 `diagnostics.bindDirectory(supportDir)`，若到期且无 Cookie 快照再查 `readSavedCredentials()` 决定是否拉起 `syncSilently()`；若 `snapshot != null` 且姓名/学号空则 `unawaited(session.syncIdentityQuietly())`；直接返回。
 5. **分支 B（无缓存）**：异步 `diagnostics.bindDirectory(supportDir)`；`snapshot == null` 时调 `session.service.readSavedCredentials()`（含规范化键与兼容键回退），有则恢复 `session.username` 并 `_loadSchedule()`，无则置 `needLogin`；`snapshot != null` 直接 `await _loadSchedule()`。
 
 ### 1.4 五大子控制器契约 (`lib/src/state/*`)

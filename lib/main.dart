@@ -44,15 +44,18 @@ void main() {
 class CourseApp extends StatelessWidget {
   const CourseApp({super.key});
 
+  /// 缓存浅色主题实例，避免顶层重建时重复派生 ColorScheme 与 ThemeData。
+  static final ThemeData _lightTheme = buildLightTheme(
+    routeWrapper: (BuildContext context, Widget child) =>
+        AppMenuScope(child: child),
+  );
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: '青科课表通',
       debugShowCheckedModeBanner: false,
-      theme: buildLightTheme(
-        routeWrapper: (BuildContext context, Widget child) =>
-            AppMenuScope(child: child),
-      ),
+      theme: _lightTheme,
       // 桌面端允许鼠标/触控板拖拽（翻周、时间轮都依赖它）。
       scrollBehavior: AppScrollBehavior(),
       locale: const Locale('zh', 'CN'),
@@ -62,6 +65,9 @@ class CourseApp extends StatelessWidget {
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
+      // 根级 RepaintBoundary 隔绝路由转场动画向上触发整棵应用树重绘。
+      builder: (BuildContext context, Widget? child) =>
+          RepaintBoundary(child: child ?? const SizedBox.shrink()),
       home: const _AppShell(),
     );
   }
@@ -104,12 +110,22 @@ class _AppShellState extends State<_AppShell> {
     super.initState();
     _installErrorHooks();
     // 在 boot() 之前初始化并挂载监听，避免冷启动或首登完成时错过首次 ready 通知。
+    // 提醒与桌面小组件错峰防抖（600ms / 1100ms），避免冷启动首秒同时派生两个后台 Isolate
+    // 与双路 Binder IPC 抢占主线程与 CPU。
     _reminders = defaultTargetPlatform == TargetPlatform.android
-        ? ReminderService(model: _model)
+        ? ReminderService(
+            model: _model,
+            debounce: const Duration(milliseconds: 600),
+          )
         : null;
     _desktopWidgets = defaultTargetPlatform == TargetPlatform.android
-        ? DesktopWidgetService(model: _model)
+        ? DesktopWidgetService(
+            model: _model,
+            debounce: const Duration(milliseconds: 1100),
+          )
         : null;
+    // 冷启动已由 boot() 触发错峰初次同步，标记当前时刻避免 600ms 后 onResume 重复强刷。
+    _lastForegroundForceSyncAt = DateTime.now();
     _model.hints.addListener(_onModelChanged);
     _model.routeNotifier.addListener(_onModelChanged);
     unawaited(_model.boot());

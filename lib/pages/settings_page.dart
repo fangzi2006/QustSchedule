@@ -69,15 +69,12 @@ class SettingsPage extends StatelessWidget {
       builder: (context, _) {
         final theme = Theme.of(context);
         final active = model.activeTimetable;
-        return Scaffold(
-          appBar: TactileAppBar(title: const Text('设置')),
-          body: ListView(
-            padding: EdgeInsets.fromLTRB(
-              16,
-              4,
-              16,
-              FloatingDock.contentInset(context),
-            ),
+        final showAndroidSection =
+            defaultTargetPlatform == TargetPlatform.android &&
+            (reminders != null || desktopWidgets != null);
+        final sections = <WidgetBuilder>[
+          (BuildContext context) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               const SectionTitle('课表'),
               Card(
@@ -135,8 +132,12 @@ class SettingsPage extends StatelessWidget {
                   ],
                 ),
               ),
-              if (defaultTargetPlatform == TargetPlatform.android &&
-                  (reminders != null || desktopWidgets != null)) ...<Widget>[
+            ],
+          ),
+          if (showAndroidSection)
+            (BuildContext context) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
                 const SizedBox(height: 18),
                 const SectionTitle('提醒与小组件'),
                 _ReminderAndWidgetCard(
@@ -145,6 +146,10 @@ class SettingsPage extends StatelessWidget {
                   desktopWidgets: desktopWidgets,
                 ),
               ],
+            ),
+          (BuildContext context) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
               const SizedBox(height: 18),
               const SectionTitle('账号'),
               Card(
@@ -206,6 +211,11 @@ class SettingsPage extends StatelessWidget {
                   ],
                 ),
               ),
+            ],
+          ),
+          (BuildContext context) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
               const SizedBox(height: 18),
               const SectionTitle('关于与更新'),
               Card(
@@ -238,6 +248,21 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ];
+        return Scaffold(
+          appBar: TactileAppBar(title: const Text('设置')),
+          body: ListView.builder(
+            addAutomaticKeepAlives: false,
+            padding: EdgeInsets.fromLTRB(
+              16,
+              4,
+              16,
+              FloatingDock.contentInset(context),
+            ),
+            itemCount: sections.length,
+            itemBuilder: (BuildContext context, int index) =>
+                sections[index](context),
           ),
         );
       },

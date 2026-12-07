@@ -1970,7 +1970,9 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
       _pendingPreviousClosing?.cleanupEntry(deferHostCleanup: defer);
       _pendingPreviousClosing = null;
       _pillPresence.stop();
-      _pillPresence.value = 0.0;
+      if (!defer) {
+        _pillPresence.value = 0.0;
+      }
       _widthMorph.stop();
       _heightMorph.stop();
       _pressLift.stop();

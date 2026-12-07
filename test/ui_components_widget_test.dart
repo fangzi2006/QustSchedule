@@ -771,7 +771,7 @@ void main() {
       }
     });
 
-    testWidgets('CourseBlock 布局预算 LRU 缓存命中同一规格课程块，且使用 RepaintBoundary 隔离点击重绘', (
+    testWidgets('CourseBlock 布局预算 LRU 缓存命中同一规格课程块，且不创建冗余单卡 RepaintBoundary', (
       tester,
     ) async {
       CourseBlock.clearBlockPlanCacheForTest();
@@ -804,7 +804,7 @@ void main() {
           of: find.byType(CourseBlock),
           matching: find.byType(RepaintBoundary),
         ),
-        findsOneWidget,
+        findsNothing,
       );
 
       const sameLayoutEntry = ScheduleEntry(

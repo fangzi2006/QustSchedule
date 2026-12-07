@@ -336,7 +336,7 @@ void main() {
   });
 
   group('两页外壳与设置', () {
-    testWidgets('冷启动首帧仅建课表页，空闲后预建学业与设置并常挂，dock 切换零延迟', (tester) async {
+    testWidgets('冷启动首帧仅建课表页，不定时抢帧预建离屏页，按需切换后常挂复用', (tester) async {
       final model = buildModel();
       model.hydrateForTest(schedule: sparseSchedule(), week: 1);
       await tester.pumpWidget(wrap(HomeShell(model: model)));
@@ -346,16 +346,12 @@ void main() {
       expect(find.byType(AcademicPage), findsNothing);
       expect(shellPagePosition(tester), 0);
 
-      // 首帧后约 128ms 仍处于首屏稳定期；过 360ms 空闲窗口后两页自动预建就绪。
+      // 冷启动空闲窗口内不定时抢帧预建离屏页。
       for (var i = 0; i < 8; i++) {
-        await tester.pump(const Duration(milliseconds: 16));
+        await tester.pump(const Duration(milliseconds: 50));
       }
       expect(find.byType(SettingsPage), findsNothing);
       expect(find.byType(AcademicPage), findsNothing);
-
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.byType(AcademicPage), findsOneWidget);
-      expect(find.byType(SettingsPage), findsOneWidget);
 
       Future<void> tapDock(String label) async {
         await tester.tap(
@@ -367,12 +363,11 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      final settingsElement = tester.element(find.byType(SettingsPage));
       await tapDock('设置');
       expect(find.byType(SettingsPage), findsOneWidget);
       expect(find.text('作息时间表'), findsOneWidget);
       expect(shellPagePosition(tester), 2);
-      expect(tester.element(find.byType(SettingsPage)), same(settingsElement));
+      final settingsElement = tester.element(find.byType(SettingsPage));
 
       await tapDock('课表');
       expect(shellPagePosition(tester), 0);
@@ -385,7 +380,7 @@ void main() {
       expect(tester.element(find.byType(SettingsPage)), same(settingsElement));
     });
 
-    testWidgets('HomeShell 空闲预建离屏学业页不提前发网，切入学业后才加载', (tester) async {
+    testWidgets('HomeShell 冷启动不预建离屏学业页且绝不提前发网，切入学业后才加载', (tester) async {
       const baseUrl = 'https://jw.example.edu.cn/jwglxt';
       final backend = FakeBackend();
       final repo = FakeSessionRepository(snapshotOf(baseUrl));
@@ -437,9 +432,9 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
       }
 
-      // 空闲后学业与设置页已完成预建且不重建外部 HomeShell，但离屏学业页绝不提前发网。
-      expect(find.byType(SettingsPage), findsOneWidget);
-      expect(find.byType(AcademicPage), findsOneWidget);
+      // 保持按需挂载且不重建外部 HomeShell，未切入学业页绝不提前发网。
+      expect(find.byType(SettingsPage), findsNothing);
+      expect(find.byType(AcademicPage), findsNothing);
       expect(homeShellBuilds, baselineBuilds);
       expect(backend.examsCount, 0);
       expect(backend.gradesCount, 0);

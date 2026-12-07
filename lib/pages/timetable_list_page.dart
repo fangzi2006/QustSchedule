@@ -4,6 +4,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../src/app_model.dart';
+import '../src/route_settled.dart';
 import '../src/timetable.dart';
 import '../widgets/app_menu.dart';
 import '../widgets/tactile_button.dart';
@@ -44,55 +45,59 @@ class TimetableListPage extends StatelessWidget {
               ),
             ],
           ),
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-            children: <Widget>[
-              Text(
-                '课表左侧的时间轴、以及显示多少节课，都取自这里。\n'
-                '每张表有一个生效日期，到了那天自动切换——切到哪张由日期决定，不需要手动选。\n'
-                '「默认作息」是按常见作息估算的，请按你班级的实际上下课时间改一次。',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.hintColor,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Card(
-                child: ListTile(
-                  leading: const Icon(
-                    Icons.format_list_numbered_rounded,
-                    size: 20,
+          body: TransitionCacheExtentBuilder(
+            builder: (context, scrollCacheExtent) => ListView(
+              scrollCacheExtent: scrollCacheExtent,
+              addAutomaticKeepAlives: false,
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+              children: <Widget>[
+                Text(
+                  '课表左侧的时间轴、以及显示多少节课，都取自这里。\n'
+                  '每张表有一个生效日期，到了那天自动切换——切到哪张由日期决定，不需要手动选。\n'
+                  '「默认作息」是按常见作息估算的，请按你班级的实际上下课时间改一次。',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.hintColor,
                   ),
-                  title: const Text('课表节数'),
-                  subtitle: Text(
-                    '共 $sectionCount 节 · 上午 ${counts[PeriodGroup.morning] ?? 0}'
-                    ' / 下午 ${counts[PeriodGroup.afternoon] ?? 0}'
-                    ' / 晚上 ${counts[PeriodGroup.evening] ?? 0}',
+                ),
+                const SizedBox(height: 12),
+                Card(
+                  child: ListTile(
+                    leading: const Icon(
+                      Icons.format_list_numbered_rounded,
+                      size: 20,
+                    ),
+                    title: const Text('课表节数'),
+                    subtitle: Text(
+                      '共 $sectionCount 节 · 上午 ${counts[PeriodGroup.morning] ?? 0}'
+                      ' / 下午 ${counts[PeriodGroup.afternoon] ?? 0}'
+                      ' / 晚上 ${counts[PeriodGroup.evening] ?? 0}',
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => _editSectionCount(context, model),
                   ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => _editSectionCount(context, model),
                 ),
-              ),
-              const SizedBox(height: 14),
-              for (final table in tables) ...<Widget>[
-                _TimetableCard(
-                  table: table,
-                  isActive: active?.id == table.id,
-                  canDelete: tables.length > 1,
-                  onTap: () => _openEditor(context, model, table.id),
-                  onDelete: () => _confirmDelete(context, model, table),
+                const SizedBox(height: 14),
+                for (final table in tables) ...<Widget>[
+                  _TimetableCard(
+                    table: table,
+                    isActive: active?.id == table.id,
+                    canDelete: tables.length > 1,
+                    onTap: () => _openEditor(context, model, table.id),
+                    onDelete: () => _confirmDelete(context, model, table),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                const SizedBox(height: 4),
+                TactileActionButton(
+                  variant: TactileActionVariant.outlined,
+                  onPressed: tables.length >= maxTimetables
+                      ? null
+                      : () => _create(context, model, tables),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('新建作息表'),
                 ),
-                const SizedBox(height: 10),
               ],
-              const SizedBox(height: 4),
-              TactileActionButton(
-                variant: TactileActionVariant.outlined,
-                onPressed: tables.length >= maxTimetables
-                    ? null
-                    : () => _create(context, model, tables),
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('新建作息表'),
-              ),
-            ],
+            ),
           ),
         );
       },

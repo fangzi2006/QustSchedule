@@ -3259,19 +3259,10 @@ void main() {
         await model.boot();
       });
 
-      // 5 份仓库共享同一支持目录结果，且跳过冗余 credentials.has()。
+      // 5 份仓库共享同一支持目录结果，跳过冗余 credentials.has()，
+      // 且离线学业考试缓存随课表并行一步恢复，避免首帧后二次重建课表。
       expect(supportDirCalls, 1);
       expect(spyCreds.hasCalls, 0);
-      // 首帧启动阶段尚未同步读取学业缓存，推迟至空闲帧恢复。
-      expect(model.exams, isEmpty);
-
-      // 让 IdleScheduler 在空闲帧触发恢复并完成文件读取。
-      await tester.pump();
-      await tester.runAsync(() async {
-        await model.academicSyncForTest;
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      });
-      await tester.pump();
       expect(model.exams.length, 2);
 
       model.dispose();

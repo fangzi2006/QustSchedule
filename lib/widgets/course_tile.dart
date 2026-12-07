@@ -358,29 +358,34 @@ class CourseBlock extends StatelessWidget {
 
     final hasBottomLip = showBottomStackLip ?? (extraOverlapCount > 0);
 
-    return RepaintBoundary(
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: <Widget>[
-          if (hasBottomLip)
-            Positioned(
-              left: 3,
-              right: 3,
-              bottom: -2.5,
-              height: 6,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: color.foreground.withValues(alpha: 0.22),
-                  borderRadius: const BorderRadius.vertical(
-                    bottom: Radius.circular(6),
-                  ),
+    return Stack(
+      clipBehavior: Clip.none,
+      children: <Widget>[
+        if (hasBottomLip)
+          Positioned(
+            left: 3,
+            right: 3,
+            bottom: -2.5,
+            height: 6,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: color.foreground.withValues(alpha: 0.22),
+                borderRadius: const BorderRadius.vertical(
+                  bottom: Radius.circular(6),
                 ),
               ),
             ),
-          Positioned.fill(
+          ),
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            onLongPress: onLongPress,
             child: DecoratedBox(
               decoration: BoxDecoration(
+                color: color.background,
                 borderRadius: cardRadius,
+                border: Border.all(color: borderColor, width: borderWidth),
                 boxShadow: extraOverlapCount > 0
                     ? const <BoxShadow>[
                         BoxShadow(
@@ -391,153 +396,134 @@ class CourseBlock extends StatelessWidget {
                       ]
                     : const <BoxShadow>[],
               ),
-              child: Material(
-                color: color.background,
-                borderRadius: cardRadius,
-                child: InkWell(
-                  borderRadius: cardRadius,
-                  onTap: onTap,
-                  onLongPress: onLongPress,
-                  child: Stack(
-                    children: <Widget>[
-                      Positioned.fill(
-                        child: Container(
-                          padding: EdgeInsets.fromLTRB(
-                            _paddingX,
-                            _paddingY + coveredTopInset,
-                            _paddingX,
-                            _paddingY + coveredBottomInset,
-                          ),
-                          decoration: BoxDecoration(
-                            borderRadius: cardRadius,
-                            border: Border.all(
-                              color: borderColor,
-                              width: borderWidth,
+              child: Stack(
+                children: <Widget>[
+                  Positioned.fill(
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        _paddingX + borderWidth,
+                        _paddingY + borderWidth + coveredTopInset,
+                        _paddingX + borderWidth,
+                        _paddingY + borderWidth + coveredBottomInset,
+                      ),
+                      child: knownWidth != null && knownHeight != null
+                          ? buildContent(
+                              math.max(0.0, knownWidth - chromeInsetX),
+                              math.max(0.0, knownHeight - chromeInsetY),
+                            )
+                          : LayoutBuilder(
+                              builder: (context, constraints) => buildContent(
+                                constraints.maxWidth,
+                                constraints.maxHeight,
+                              ),
                             ),
+                    ),
+                  ),
+                  if (extraOverlapCount > 0)
+                    Positioned(
+                      top: 2,
+                      right: 2,
+                      child: Container(
+                        key: const ValueKey<String>('course-overlap-badge'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: color.foreground.withValues(alpha: 0.85),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '+$extraOverlapCount',
+                          style: TextStyle(
+                            fontSize: 8.5,
+                            height: 1.1,
+                            fontWeight: FontWeight.w700,
+                            color: scheme.surfaceContainerLowest,
                           ),
-                          child: knownWidth != null && knownHeight != null
-                              ? buildContent(
-                                  math.max(0.0, knownWidth - chromeInsetX),
-                                  math.max(0.0, knownHeight - chromeInsetY),
-                                )
-                              : LayoutBuilder(
-                                  builder: (context, constraints) =>
-                                      buildContent(
-                                        constraints.maxWidth,
-                                        constraints.maxHeight,
-                                      ),
-                                ),
                         ),
                       ),
-                      if (extraOverlapCount > 0)
-                        Positioned(
-                          top: 2,
-                          right: 2,
-                          child: Container(
-                            key: const ValueKey<String>('course-overlap-badge'),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 4,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: color.foreground.withValues(alpha: 0.85),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              '+$extraOverlapCount',
-                              style: TextStyle(
-                                fontSize: 8.5,
-                                height: 1.1,
-                                fontWeight: FontWeight.w700,
-                                color: scheme.surfaceContainerLowest,
-                              ),
-                            ),
+                    ),
+                  if (isExam)
+                    Positioned(
+                      top: 2,
+                      left: 2,
+                      child: Container(
+                        key: const ValueKey<String>('course-exam-badge'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 3.5,
+                          vertical: 0.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: color.foreground.withValues(alpha: 0.90),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          '考',
+                          style: TextStyle(
+                            fontSize: 8,
+                            height: 1.15,
+                            fontWeight: FontWeight.w700,
+                            color: scheme.surfaceContainerLowest,
                           ),
                         ),
-                      if (isExam)
-                        Positioned(
-                          top: 2,
-                          left: 2,
-                          child: Container(
-                            key: const ValueKey<String>('course-exam-badge'),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 3.5,
-                              vertical: 0.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: color.foreground.withValues(alpha: 0.90),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: Text(
-                              '考',
-                              style: TextStyle(
-                                fontSize: 8,
-                                height: 1.15,
-                                fontWeight: FontWeight.w700,
-                                color: scheme.surfaceContainerLowest,
-                              ),
-                            ),
-                          ),
-                        )
-                      else if (hasSyncConflict)
-                        Positioned(
-                          top: 2,
-                          left: 2,
-                          child: Container(
-                            key: const ValueKey<String>('course-sync-badge'),
-                            width: 8,
-                            height: 8,
-                            decoration: BoxDecoration(
-                              color: appColors.warningStrong,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: scheme.surfaceContainerLowest,
-                                width: 1,
-                              ),
-                            ),
-                          ),
-                        )
-                      else if (conflict)
-                        Positioned(
-                          top: 1,
-                          left: 1,
-                          child: Container(
-                            key: const ValueKey<String>(
-                              'course-conflict-badge',
-                            ),
-                            width: 6,
-                            height: 6,
-                            decoration: BoxDecoration(
-                              color: conflictColor,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: scheme.surfaceContainerLowest,
-                                width: 1,
-                              ),
-                            ),
-                          ),
-                        )
-                      else if (isModified)
-                        Positioned(
-                          top: 2,
-                          left: 2,
-                          child: Container(
-                            width: 5,
-                            height: 5,
-                            decoration: BoxDecoration(
-                              color: color.foreground.withValues(alpha: 0.55),
-                              shape: BoxShape.circle,
-                            ),
+                      ),
+                    )
+                  else if (hasSyncConflict)
+                    Positioned(
+                      top: 2,
+                      left: 2,
+                      child: Container(
+                        key: const ValueKey<String>('course-sync-badge'),
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: appColors.warningStrong,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: scheme.surfaceContainerLowest,
+                            width: 1,
                           ),
                         ),
-                    ],
-                  ),
-                ),
+                      ),
+                    )
+                  else if (conflict)
+                    Positioned(
+                      top: 1,
+                      left: 1,
+                      child: Container(
+                        key: const ValueKey<String>('course-conflict-badge'),
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          color: conflictColor,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: scheme.surfaceContainerLowest,
+                            width: 1,
+                          ),
+                        ),
+                      ),
+                    )
+                  else if (isModified)
+                    Positioned(
+                      top: 2,
+                      left: 2,
+                      child: Container(
+                        width: 5,
+                        height: 5,
+                        decoration: BoxDecoration(
+                          color: color.foreground.withValues(alpha: 0.55),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

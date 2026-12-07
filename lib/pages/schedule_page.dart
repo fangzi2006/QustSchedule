@@ -1102,19 +1102,21 @@ class _WeekPagerState extends State<_WeekPager> {
         onPageChanged: _onPageChanged,
         itemBuilder: (context, index) {
           final week = index + 1;
-          return _WeekView(
-            model: model,
-            week: week,
-            onLayoutSnapshot: (snapshot) {
-              if (week == widget.shownWeek.value || _layoutSnapshot == null) {
-                _onLayoutSnapshot(snapshot);
-              }
-            },
-            onEffectiveCellHeightChanged: (height) {
-              if (week == widget.shownWeek.value) {
-                widget.onEffectiveCellHeightChanged(height);
-              }
-            },
+          return RepaintBoundary(
+            child: _WeekView(
+              model: model,
+              week: week,
+              onLayoutSnapshot: (snapshot) {
+                if (week == widget.shownWeek.value || _layoutSnapshot == null) {
+                  _onLayoutSnapshot(snapshot);
+                }
+              },
+              onEffectiveCellHeightChanged: (height) {
+                if (week == widget.shownWeek.value) {
+                  widget.onEffectiveCellHeightChanged(height);
+                }
+              },
+            ),
           );
         },
       ),

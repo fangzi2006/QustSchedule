@@ -175,7 +175,6 @@ class AppModel extends ChangeNotifier {
 
   @visibleForTesting
   final Future<Directory> Function()? supportDirectoryLoader;
-  Timer? _idleAcademicRestoreTimer;
 
   /// 全局与页面级提示气泡控制器。
   final HintNoticeController hints;
@@ -507,7 +506,6 @@ class AppModel extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   Future<void> boot() async {
-    _cancelIdleAcademicRestore();
     _setStatus(AppStatus.booting);
     try {
       final needsSupportDir =
@@ -600,11 +598,9 @@ class AppModel extends ChangeNotifier {
         bool willSilentSync = snapshot != null && dueForSilentSync;
         final bool needCredentialCheck = !willSilentSync && dueForSilentSync;
 
-        // 命中本地缓存后先立刻恢复课表并进入 ready，绝不让安全存储读取阻塞首屏呈现。
-        await _restoreCachedSchedule(
-          cached,
-          scheduleIdleAcademicRestore: !willSilentSync && !needCredentialCheck,
-        );
+        // 命中本地缓存后并行恢复课表、调课覆盖与离线学业考试缓存，一次性进入 ready，
+        // 避免首帧出图后再异步触发考试通知导致课表页二次整页重建。
+        await _restoreCachedSchedule(cached);
         if (_disposed) return;
 
         if (supportDir != null) {
@@ -621,8 +617,6 @@ class AppModel extends ChangeNotifier {
               session.username = saved.username;
             }
             willSilentSync = true;
-          } else {
-            _scheduleIdleAcademicRestore(cached.schedule.termId);
           }
         }
 
@@ -666,17 +660,15 @@ class AppModel extends ChangeNotifier {
     }
   }
 
-  Future<void> _restoreCachedSchedule(
-    CachedSchedule cached, {
-    bool scheduleIdleAcademicRestore = true,
-  }) async {
+  Future<void> _restoreCachedSchedule(CachedSchedule cached) async {
     scheduleState.applyCachedSchedule(cached);
-    await _syncOverlayBucket(cached.schedule.termId);
+    final termId = cached.schedule.termId;
+    await Future.wait<void>(<Future<void>>[
+      _syncOverlayBucket(termId),
+      if (termId.isNotEmpty) academic.restoreCachedData(termId),
+    ]);
     if (_disposed) return;
     _setStatus(AppStatus.ready);
-    if (scheduleIdleAcademicRestore) {
-      _scheduleIdleAcademicRestore(cached.schedule.termId);
-    }
   }
 
   Future<void> _syncOverlayBucket(String termId) async {
@@ -699,27 +691,11 @@ class AppModel extends ChangeNotifier {
     }
   }
 
-  void _scheduleIdleAcademicRestore(String termId) {
-    _cancelIdleAcademicRestore();
-    if (_disposed || termId.isEmpty) return;
-    _idleAcademicRestoreTimer = Timer(Duration.zero, () {
-      _idleAcademicRestoreTimer = null;
-      if (_disposed || _status == AppStatus.needLogin) return;
-      unawaited(academic.restoreCachedData(termId));
-    });
-  }
-
-  void _cancelIdleAcademicRestore() {
-    _idleAcademicRestoreTimer?.cancel();
-    _idleAcademicRestoreTimer = null;
-  }
-
   // ---------------------------------------------------------------------------
   // 学业、周次与课表刷新编排
   // ---------------------------------------------------------------------------
 
   void setAcademicTerm(String termId) {
-    _cancelIdleAcademicRestore();
     academic.setAcademicTerm(termId);
   }
 
@@ -728,7 +704,6 @@ class AppModel extends ChangeNotifier {
     bool forceRefresh = false,
     bool showHint = false,
   }) {
-    _cancelIdleAcademicRestore();
     return academic.loadAcademicData(
       termId: termId,
       forceRefresh: forceRefresh,
@@ -737,7 +712,6 @@ class AppModel extends ChangeNotifier {
   }
 
   Future<void> refreshAcademicData({bool showHint = true}) {
-    _cancelIdleAcademicRestore();
     return academic.refreshAcademicData(showHint: showHint);
   }
 
@@ -771,7 +745,6 @@ class AppModel extends ChangeNotifier {
   }
 
   Future<void> _runSilentSync() async {
-    _cancelIdleAcademicRestore();
     final epoch = _authEpoch;
     final initialTermId = scheduleState.termId;
 
@@ -1069,7 +1042,6 @@ class AppModel extends ChangeNotifier {
   }
 
   Future<void> signIn(String username, String password) async {
-    _cancelIdleAcademicRestore();
     _resetAuthFlight();
     final epoch = _authEpoch;
     session.username = username;
@@ -1313,7 +1285,6 @@ class AppModel extends ChangeNotifier {
   Future<void> changeSchool(String baseUrl, {bool relogin = true}) async {
     if (sameSchool(schoolBaseUrl, baseUrl)) return;
     if (relogin && _schoolSwitchInFlight) return;
-    _cancelIdleAcademicRestore();
 
     final String account = username;
 
@@ -1524,7 +1495,6 @@ class AppModel extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
-    _cancelIdleAcademicRestore();
     _resetAuthFlight();
     hints.clearHint();
     academic.resetOnSignOut();
@@ -1711,7 +1681,6 @@ class AppModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    _cancelIdleAcademicRestore();
     academic.currentTermExamsNotifier.removeListener(
       scheduleState.syncExamWeekBound,
     );

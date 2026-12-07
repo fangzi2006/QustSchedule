@@ -340,6 +340,9 @@ ThemeData buildLightTheme({RouteTransitionWrapper? routeWrapper}) {
     bottomSheetTheme: BottomSheetThemeData(
       backgroundColor: scheme.surfaceContainerLowest,
       surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      modalElevation: 0,
+      clipBehavior: Clip.none,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(
           top: Radius.circular(AppRadius.card),

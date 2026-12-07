@@ -9,6 +9,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../src/app_model.dart';
+import '../src/route_settled.dart';
 import '../src/school.dart';
 import '../widgets/tactile_button.dart';
 
@@ -41,69 +42,73 @@ class SchoolAddressPage extends StatelessWidget {
               ),
             ],
           ),
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-            children: <Widget>[
-              Text(
-                '理论上支持新正方教务系统；切换线路后会用当前账号重新登录。',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.hintColor,
-                ),
-              ),
-              const SizedBox(height: 12),
-              for (final address in addresses) ...<Widget>[
-                Card(
-                  child: ListTile(
-                    leading: Icon(
-                      sameSchool(address, model.schoolBaseUrl)
-                          ? Icons.radio_button_checked_rounded
-                          : Icons.radio_button_unchecked_rounded,
-                      size: 20,
-                      color: sameSchool(address, model.schoolBaseUrl)
-                          ? theme.colorScheme.primary
-                          : theme.hintColor,
-                    ),
-                    title: Text(
-                      address,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    subtitle: sameSchool(address, model.schoolBaseUrl)
-                        ? Text(
-                            '使用中',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: theme.colorScheme.primary,
-                            ),
-                          )
-                        : null,
-                    trailing:
-                        sameSchool(address, model.schoolBaseUrl) ||
-                            presetSchoolUrls.any(
-                              (preset) => sameSchool(preset, address),
-                            )
-                        ? null
-                        : TactileIconButton(
-                            icon: const Icon(Icons.delete_outline_rounded),
-                            size: 32,
-                            iconSize: 18,
-                            surfaceStyle: TactileSurfaceStyle.tinted,
-                            tooltip: '删除',
-                            onPressed: () => _remove(context, address),
-                          ),
-                    onTap: () => _switchTo(context, address),
+          body: TransitionCacheExtentBuilder(
+            builder: (context, scrollCacheExtent) => ListView(
+              scrollCacheExtent: scrollCacheExtent,
+              addAutomaticKeepAlives: false,
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+              children: <Widget>[
+                Text(
+                  '理论上支持新正方教务系统；切换线路后会用当前账号重新登录。',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.hintColor,
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 12),
+                for (final address in addresses) ...<Widget>[
+                  Card(
+                    child: ListTile(
+                      leading: Icon(
+                        sameSchool(address, model.schoolBaseUrl)
+                            ? Icons.radio_button_checked_rounded
+                            : Icons.radio_button_unchecked_rounded,
+                        size: 20,
+                        color: sameSchool(address, model.schoolBaseUrl)
+                            ? theme.colorScheme.primary
+                            : theme.hintColor,
+                      ),
+                      title: Text(
+                        address,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: sameSchool(address, model.schoolBaseUrl)
+                          ? Text(
+                              '使用中',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: theme.colorScheme.primary,
+                              ),
+                            )
+                          : null,
+                      trailing:
+                          sameSchool(address, model.schoolBaseUrl) ||
+                              presetSchoolUrls.any(
+                                (preset) => sameSchool(preset, address),
+                              )
+                          ? null
+                          : TactileIconButton(
+                              icon: const Icon(Icons.delete_outline_rounded),
+                              size: 32,
+                              iconSize: 18,
+                              surfaceStyle: TactileSurfaceStyle.tinted,
+                              tooltip: '删除',
+                              onPressed: () => _remove(context, address),
+                            ),
+                      onTap: () => _switchTo(context, address),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                const SizedBox(height: 4),
+                TactileActionButton(
+                  variant: TactileActionVariant.outlined,
+                  onPressed: () => _add(context),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('新增教务地址'),
+                ),
               ],
-              const SizedBox(height: 4),
-              TactileActionButton(
-                variant: TactileActionVariant.outlined,
-                onPressed: () => _add(context),
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('新增教务地址'),
-              ),
-            ],
+            ),
           ),
         );
       },

@@ -14,8 +14,6 @@
 ///  - 非当前页 `IgnorePointer` 断掉点击、`TickerMode` 停掉动画。
 library;
 
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import '../src/app_model.dart';
@@ -76,8 +74,6 @@ class _HomeShellState extends State<HomeShell> {
 
   late int _lastUpdateReadyEvent;
   late int _lastUpdateErrorEvent;
-  Timer? _prebuildAcademicTimer;
-  Timer? _prebuildSettingsTimer;
   final ValueNotifier<bool> _academicBuiltNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _settingsBuiltNotifier = ValueNotifier<bool>(false);
   late Listenable _statusPopupListenable;
@@ -93,17 +89,6 @@ class _HomeShellState extends State<HomeShell> {
     _lastUpdateReadyEvent = flow.backgroundReadyEvent;
     _lastUpdateErrorEvent = flow.backgroundErrorEvent;
     flow.addListener(_onUpdateFlowChanged);
-    // 冷启动首帧仅建课表页；首帧落稳后经独立 ValueNotifier 分批空闲预建学业页与设置页，
-    // 零 HomeShell 重建，首次点击底栏即可零构建延迟无感切入（学业页离屏 isActive: false 不提前发网）。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _prebuildAcademicTimer = Timer(const Duration(milliseconds: 220), () {
-        if (mounted) _ensureAcademicPage();
-      });
-      _prebuildSettingsTimer = Timer(const Duration(milliseconds: 360), () {
-        if (mounted) _ensureSettingsPage();
-      });
-    });
   }
 
   @override
@@ -126,8 +111,6 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   void dispose() {
-    _prebuildAcademicTimer?.cancel();
-    _prebuildSettingsTimer?.cancel();
     _academicBuiltNotifier.dispose();
     _settingsBuiltNotifier.dispose();
     widget.model.updateFlow.removeListener(_onUpdateFlowChanged);
@@ -185,21 +168,17 @@ class _HomeShellState extends State<HomeShell> {
   /// 缓存实例后切页只动翻页器的位置，页面内容一个字节都不重建。
   late final Widget _schedulePage = SchedulePage(model: widget.model);
 
-  /// 学业页与设置页：首帧不建以保障冷启动速度，首帧后经局部 ValueNotifier 空闲分批预建并常驻，
-  /// 不触发 HomeShell 整树重建；若用户更早点击底栏则按需立即建页。
+  /// 学业页与设置页：仿 FlClash 按需首次挂载并常驻保活，不在冷启动首秒抢帧预建；
+  /// 首次触碰底栏或切页时经局部 ValueNotifier 挂载，不触发 HomeShell 整树重建。
   Widget? _settingsPage;
 
   void _ensureAcademicPage() {
-    _prebuildAcademicTimer?.cancel();
-    _prebuildAcademicTimer = null;
     if (!_academicBuiltNotifier.value) {
       _academicBuiltNotifier.value = true;
     }
   }
 
   void _ensureSettingsPage() {
-    _prebuildSettingsTimer?.cancel();
-    _prebuildSettingsTimer = null;
     if (_settingsPage == null) {
       _settingsPage = SettingsPage(
         model: widget.model,
@@ -413,11 +392,22 @@ class _ShellPagerState extends State<_ShellPager> {
 
   late int _activeIndex = widget.index;
   bool _interactionBlocked = false;
+  static const double _restingDelta = 0.001;
   late final List<ValueNotifier<bool>> _pageActiveNotifiers =
       <ValueNotifier<bool>>[
         for (var i = 0; i < widget.pages.length; i++)
           ValueNotifier<bool>(i == widget.index),
       ];
+  late final List<SnapshotController> _snapshotControllers =
+      <SnapshotController>[
+        for (var i = 0; i < widget.pages.length; i++) SnapshotController(),
+      ];
+
+  @override
+  void initState() {
+    super.initState();
+    _positionNotifier.addListener(_syncSnapshots);
+  }
 
   @override
   void didUpdateWidget(covariant _ShellPager oldWidget) {
@@ -428,17 +418,42 @@ class _ShellPagerState extends State<_ShellPager> {
     while (_pageActiveNotifiers.length > widget.pages.length) {
       _pageActiveNotifiers.removeLast().dispose();
     }
+    while (_snapshotControllers.length < widget.pages.length) {
+      _snapshotControllers.add(SnapshotController());
+    }
+    while (_snapshotControllers.length > widget.pages.length) {
+      _snapshotControllers.removeLast().dispose();
+    }
     _activeIndex = widget.index;
     _syncPageActiveNotifiers();
+    _syncSnapshots();
   }
 
   @override
   void dispose() {
+    _positionNotifier.removeListener(_syncSnapshots);
+    for (final controller in _snapshotControllers) {
+      controller.dispose();
+    }
     for (final notifier in _pageActiveNotifiers) {
       notifier.dispose();
     }
     _positionNotifier.dispose();
     super.dispose();
+  }
+
+  /// 仿 FlClash `_FadeTabPage`：轨道滑动或按住 Dock 预览期间，将不可交互的离场页
+  /// （预览期为全部页）光栅化为单张 GPU 纹理快照，落稳后立即切回活树；
+  /// 松手后的活跃目标页保持活树，确保滑行途中抢跑点击开关/滚动即时反馈。
+  void _syncSnapshots() {
+    final bool moving = (_position - _activeIndex).abs() > _restingDelta;
+    for (var i = 0; i < _snapshotControllers.length; i++) {
+      final bool shouldSnapshot =
+          _interactionBlocked || (moving && i != _activeIndex);
+      if (_snapshotControllers[i].allowSnapshotting != shouldSnapshot) {
+        _snapshotControllers[i].allowSnapshotting = shouldSnapshot;
+      }
+    }
   }
 
   void _syncPageActiveNotifiers() {
@@ -454,12 +469,14 @@ class _ShellPagerState extends State<_ShellPager> {
     if (!mounted || _activeIndex == index) return;
     _activeIndex = index;
     _syncPageActiveNotifiers();
+    _syncSnapshots();
   }
 
   void setInteractionBlocked(bool blocked) {
     if (!mounted || _interactionBlocked == blocked) return;
     _interactionBlocked = blocked;
     _syncPageActiveNotifiers();
+    _syncSnapshots();
     setState(() {});
   }
 
@@ -502,7 +519,14 @@ class _ShellPagerState extends State<_ShellPager> {
                       ignoring: _interactionBlocked || index != widget.index,
                       child: TickerMode(
                         enabled: index == widget.index,
-                        child: RepaintBoundary(child: widget.pages[index]),
+                        child: RepaintBoundary(
+                          child: SnapshotWidget(
+                            controller: _snapshotControllers[index],
+                            mode: SnapshotMode.permissive,
+                            autoresize: true,
+                            child: widget.pages[index],
+                          ),
+                        ),
                       ),
                     ),
                   ),

@@ -1261,31 +1261,47 @@ class FloatingDockState extends State<FloatingDock>
                         child: Transform.scale(
                           // 整条 dock 只做很轻的呼吸，主角是透镜。
                           scale: 1 + 0.015 * t,
-                          child: Container(
+                          child: SizedBox(
                             height: FloatingDock.height,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: shellHPad,
-                            ),
-                            decoration: BoxDecoration(
-                              color: scheme.surfaceContainerLowest,
-                              borderRadius: BorderRadius.circular(
-                                FloatingDock.height / 2,
-                              ),
-                              boxShadow: <BoxShadow>[
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.17),
-                                  blurRadius: 30,
-                                  spreadRadius: 1.5,
-                                  offset: const Offset(0, 12),
+                            child: Stack(
+                              clipBehavior: Clip.none,
+                              alignment: Alignment.center,
+                              children: <Widget>[
+                                // 静态胶囊底板与阴影独立缓存为 GPU 纹理，避免透镜逐帧重绘与微缩放
+                                // 反复重光栅化高斯模糊阴影。
+                                Positioned.fill(
+                                  child: RepaintBoundary(
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        color: scheme.surfaceContainerLowest,
+                                        borderRadius: BorderRadius.circular(
+                                          FloatingDock.height / 2,
+                                        ),
+                                        boxShadow: <BoxShadow>[
+                                          BoxShadow(
+                                            color: Colors.black.withValues(
+                                              alpha: 0.14,
+                                            ),
+                                            blurRadius: 18,
+                                            offset: const Offset(0, 8),
+                                          ),
+                                        ],
+                                        border: Border.all(
+                                          color: scheme.outlineVariant
+                                              .withValues(alpha: 0.36),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: shellHPad,
+                                  ),
+                                  child: child,
                                 ),
                               ],
-                              border: Border.all(
-                                color: scheme.outlineVariant.withValues(
-                                  alpha: 0.36,
-                                ),
-                              ),
                             ),
-                            child: child,
                           ),
                         ),
                       );

@@ -13,6 +13,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../src/app_model.dart';
+import '../src/route_settled.dart';
 import '../src/timetable.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/tactile_button.dart';
@@ -192,144 +193,148 @@ class _TimetableEditPageState extends State<TimetableEditPage> {
               ),
           ],
         ),
-        body: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-          children: <Widget>[
-            Card(
-              child: Column(
-                children: <Widget>[
-                  ListTile(
-                    title: const Text('名称'),
-                    subtitle: Text(draft.name),
-                    trailing: const Icon(Icons.edit_outlined, size: 18),
-                    onTap: _rename,
-                  ),
-                  const Divider(height: 0, indent: 16, endIndent: 16),
-                  ListTile(
-                    title: const Text('从哪天开始使用'),
-                    subtitle: Text(
-                      '${formatMonthDay(draft.effectiveFrom.month, draft.effectiveFrom.day)} 起，每年循环',
+        body: TransitionCacheExtentBuilder(
+          builder: (context, scrollCacheExtent) => ListView(
+            scrollCacheExtent: scrollCacheExtent,
+            addAutomaticKeepAlives: false,
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+            children: <Widget>[
+              Card(
+                child: Column(
+                  children: <Widget>[
+                    ListTile(
+                      title: const Text('名称'),
+                      subtitle: Text(draft.name),
+                      trailing: const Icon(Icons.edit_outlined, size: 18),
+                      onTap: _rename,
                     ),
-                    trailing: const Icon(Icons.event_outlined, size: 18),
-                    onTap: _pickDate,
-                  ),
-                ],
+                    const Divider(height: 0, indent: 16, endIndent: 16),
+                    ListTile(
+                      title: const Text('从哪天开始使用'),
+                      subtitle: Text(
+                        '${formatMonthDay(draft.effectiveFrom.month, draft.effectiveFrom.day)} 起，每年循环',
+                      ),
+                      trailing: const Icon(Icons.event_outlined, size: 18),
+                      onTap: _pickDate,
+                    ),
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(height: 16),
+              const SizedBox(height: 16),
 
-            // 快捷设置放在节次时间上方：先批量生成，再逐节微调。
-            Card(
-              child: Column(
-                children: <Widget>[
-                  ListTile(
-                    leading: const Icon(Icons.bolt_outlined, size: 20),
-                    title: const Text('快捷设置时间'),
-                    subtitle: const Text('按时长和课间批量生成，可先预览'),
-                    trailing: AnimatedRotation(
-                      turns: _quickExpanded ? 0.5 : 0,
+              // 快捷设置放在节次时间上方：先批量生成，再逐节微调。
+              Card(
+                child: Column(
+                  children: <Widget>[
+                    ListTile(
+                      leading: const Icon(Icons.bolt_outlined, size: 20),
+                      title: const Text('快捷设置时间'),
+                      subtitle: const Text('按时长和课间批量生成，可先预览'),
+                      trailing: AnimatedRotation(
+                        turns: _quickExpanded ? 0.5 : 0,
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        child: const Icon(Icons.expand_more_rounded),
+                      ),
+                      onTap: () =>
+                          setState(() => _quickExpanded = !_quickExpanded),
+                    ),
+                    // 展开/收起要有高度动画：直接 if 插入会让下面的内容"跳"一下。
+                    AnimatedSize(
                       duration: const Duration(milliseconds: 220),
                       curve: Curves.easeOutCubic,
-                      child: const Icon(Icons.expand_more_rounded),
+                      alignment: Alignment.topCenter,
+                      child: _quickExpanded
+                          ? Column(
+                              children: <Widget>[
+                                const Divider(height: 0),
+                                _QuickSetupPanel(
+                                  setup: _quick,
+                                  counts: counts,
+                                  bigBreakOn: _bigBreakOn,
+                                  onLessonMinutes: () => _pickDuration(
+                                    title: '每节课时长',
+                                    current: _quick.lessonMinutes,
+                                    min: minLessonMinutes,
+                                    max: maxLessonMinutes,
+                                    apply: (value) => setState(() {
+                                      _quick = _quick.copyWith(
+                                        lessonMinutes: value,
+                                      );
+                                    }),
+                                  ),
+                                  onShortBreak: () => _pickDuration(
+                                    title: '小课间时长',
+                                    current: _quick.shortBreakMinutes,
+                                    min: 5,
+                                    max: maxShortBreakMinutes,
+                                    apply: (value) => setState(() {
+                                      _quick = _quick.copyWith(
+                                        shortBreakMinutes: value,
+                                      );
+                                    }),
+                                  ),
+                                  onStartOf: (group) => _pickClock(
+                                    title: '${group.label}开始时间',
+                                    current: _quick.starts[group]!,
+                                    apply: (value) => setState(() {
+                                      final starts = Map<PeriodGroup, int>.from(
+                                        _quick.starts,
+                                      );
+                                      starts[group] = value;
+                                      _quick = _quick.copyWith(starts: starts);
+                                    }),
+                                  ),
+                                  onBigBreakToggle: (enabled) => setState(() {
+                                    _bigBreakOn = enabled;
+                                    _quick = _quick.copyWith(
+                                      bigBreaks: enabled
+                                          ? _defaultBigBreaks()
+                                          : const <PeriodGroup, BigBreak>{},
+                                    );
+                                  }),
+                                  onBigBreakOf: (group) => _pickBigBreak(group),
+                                  onApply: _applyQuickSetup,
+                                ),
+                              ],
+                            )
+                          : const SizedBox(width: double.infinity),
                     ),
-                    onTap: () =>
-                        setState(() => _quickExpanded = !_quickExpanded),
-                  ),
-                  // 展开/收起要有高度动画：直接 if 插入会让下面的内容"跳"一下。
-                  AnimatedSize(
-                    duration: const Duration(milliseconds: 220),
-                    curve: Curves.easeOutCubic,
-                    alignment: Alignment.topCenter,
-                    child: _quickExpanded
-                        ? Column(
-                            children: <Widget>[
-                              const Divider(height: 0),
-                              _QuickSetupPanel(
-                                setup: _quick,
-                                counts: counts,
-                                bigBreakOn: _bigBreakOn,
-                                onLessonMinutes: () => _pickDuration(
-                                  title: '每节课时长',
-                                  current: _quick.lessonMinutes,
-                                  min: minLessonMinutes,
-                                  max: maxLessonMinutes,
-                                  apply: (value) => setState(() {
-                                    _quick = _quick.copyWith(
-                                      lessonMinutes: value,
-                                    );
-                                  }),
-                                ),
-                                onShortBreak: () => _pickDuration(
-                                  title: '小课间时长',
-                                  current: _quick.shortBreakMinutes,
-                                  min: 5,
-                                  max: maxShortBreakMinutes,
-                                  apply: (value) => setState(() {
-                                    _quick = _quick.copyWith(
-                                      shortBreakMinutes: value,
-                                    );
-                                  }),
-                                ),
-                                onStartOf: (group) => _pickClock(
-                                  title: '${group.label}开始时间',
-                                  current: _quick.starts[group]!,
-                                  apply: (value) => setState(() {
-                                    final starts = Map<PeriodGroup, int>.from(
-                                      _quick.starts,
-                                    );
-                                    starts[group] = value;
-                                    _quick = _quick.copyWith(starts: starts);
-                                  }),
-                                ),
-                                onBigBreakToggle: (enabled) => setState(() {
-                                  _bigBreakOn = enabled;
-                                  _quick = _quick.copyWith(
-                                    bigBreaks: enabled
-                                        ? _defaultBigBreaks()
-                                        : const <PeriodGroup, BigBreak>{},
-                                  );
-                                }),
-                                onBigBreakOf: (group) => _pickBigBreak(group),
-                                onApply: _applyQuickSetup,
-                              ),
-                            ],
-                          )
-                        : const SizedBox(width: double.infinity),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+
+              Row(
+                children: <Widget>[
+                  Text('节次时间', style: theme.textTheme.titleSmall),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '共 ${draft.sectionCount} 节（到「课表节数」里改）',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.hintColor,
+                      ),
+                    ),
                   ),
                 ],
               ),
-            ),
-            const SizedBox(height: 16),
-
-            Row(
-              children: <Widget>[
-                Text('节次时间', style: theme.textTheme.titleSmall),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '共 ${draft.sectionCount} 节（到「课表节数」里改）',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.hintColor,
-                    ),
-                  ),
+              const SizedBox(height: 6),
+              Card(
+                child: _SectionList(
+                  sections: draft.sections,
+                  onChange: _editSection,
                 ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Card(
-              child: _SectionList(
-                sections: draft.sections,
-                onChange: _editSection,
               ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              '提示：课表显示的节数跟随「课表节数」设置；教务里超出该节数的课，课表会自动扩展并标注。',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.hintColor,
+              const SizedBox(height: 16),
+              Text(
+                '提示：课表显示的节数跟随「课表节数」设置；教务里超出该节数的课，课表会自动扩展并标注。',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.hintColor,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

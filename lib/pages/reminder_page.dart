@@ -14,6 +14,7 @@ import '../src/app_model.dart';
 import '../src/reminder_gateway.dart';
 import '../src/reminder_planner.dart';
 import '../src/reminder_service.dart';
+import '../src/route_settled.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/reminder_permission_tile.dart';
 import '../widgets/section_title.dart';
@@ -176,13 +177,9 @@ class _ReminderPageState extends State<ReminderPage>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Scaffold(
-      appBar: TactileAppBar(
-        leading: const TactileBackButton(),
-        title: const Text('课程提醒'),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+    final sections = <WidgetBuilder>[
+      (BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           const SectionTitle('提醒设置'),
           _ReminderSettingsCard(
@@ -193,6 +190,11 @@ class _ReminderPageState extends State<ReminderPage>
             onToggleFluid: _toggleFluid,
             onStopFluid: _stopFluid,
           ),
+        ],
+      ),
+      (BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
           const SizedBox(height: 18),
           const SectionTitle('权限与可靠性'),
           _PermissionsCard(
@@ -200,6 +202,11 @@ class _ReminderPageState extends State<ReminderPage>
             onRequestNotification: _requestNotification,
             onOpenNotificationSettings: _openNotificationSettings,
           ),
+        ],
+      ),
+      (BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
           const SizedBox(height: 18),
           const SectionTitle('诊断'),
           _DiagnosticsCard(
@@ -211,13 +218,31 @@ class _ReminderPageState extends State<ReminderPage>
             onTestIn5s: _testIn5s,
             onTestInOneMinute: _testInOneMinute,
           ),
-          const SizedBox(height: 12),
-          Text(
-            '闹钟由系统托管：重启、修改时间、覆盖安装后会自动恢复；'
-            '强制停止或「一键清理」会清空，重启 App 即可恢复。',
-            style: theme.textTheme.bodySmall,
-          ),
         ],
+      ),
+      (BuildContext context) => Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: Text(
+          '闹钟由系统托管：重启、修改时间、覆盖安装后会自动恢复；'
+          '强制停止或「一键清理」会清空，重启 App 即可恢复。',
+          style: theme.textTheme.bodySmall,
+        ),
+      ),
+    ];
+    return Scaffold(
+      appBar: TactileAppBar(
+        leading: const TactileBackButton(),
+        title: const Text('课程提醒'),
+      ),
+      body: TransitionCacheExtentBuilder(
+        builder: (context, scrollCacheExtent) => ListView.builder(
+          scrollCacheExtent: scrollCacheExtent,
+          addAutomaticKeepAlives: false,
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+          itemCount: sections.length,
+          itemBuilder: (BuildContext context, int index) =>
+              sections[index](context),
+        ),
       ),
     );
   }

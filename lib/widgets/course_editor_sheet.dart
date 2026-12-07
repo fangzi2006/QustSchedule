@@ -77,6 +77,7 @@ class _OfficialCourseEditorSheetState
   late final TextEditingController _locationCtrl;
   late final TextEditingController _teacherCtrl;
   late final TextEditingController _noteCtrl;
+  final ValueNotifier<int> _slotRevision = ValueNotifier<int>(0);
 
   @override
   void initState() {
@@ -94,6 +95,7 @@ class _OfficialCourseEditorSheetState
 
   @override
   void dispose() {
+    _slotRevision.dispose();
     _nameCtrl.dispose();
     _locationCtrl.dispose();
     _teacherCtrl.dispose();
@@ -128,10 +130,9 @@ class _OfficialCourseEditorSheetState
     );
     if (picked == null || !mounted) return;
     final newWeek = weekOf(termStart, picked);
-    setState(() {
-      _week = newWeek;
-      _day = picked.weekday;
-    });
+    _week = newWeek;
+    _day = picked.weekday;
+    _slotRevision.value++;
   }
 
   Future<void> _pickPeriod() async {
@@ -142,10 +143,9 @@ class _OfficialCourseEditorSheetState
       maxSection: widget.model.gridSectionCount,
     );
     if (picked == null || !mounted) return;
-    setState(() {
-      _startPeriod = picked.start;
-      _endPeriod = picked.end;
-    });
+    _startPeriod = picked.start;
+    _endPeriod = picked.end;
+    _slotRevision.value++;
   }
 
   Future<void> _save() async {
@@ -257,10 +257,6 @@ class _OfficialCourseEditorSheetState
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final termStart = widget.model.termStart;
-    final targetDate = termStart == null
-        ? null
-        : dateOf(termStart, _week, _day);
-    final conflicts = _conflictNamesAtTarget();
 
     return ScrollableBottomSheetFrame(
       child: Column(
@@ -280,24 +276,45 @@ class _OfficialCourseEditorSheetState
             ],
           ),
           const SizedBox(height: 16),
-          if (!_wholeCourse) ...<Widget>[
-            _FieldTile(
-              label: '日期',
-              value: targetDate == null
-                  ? '第$_week周 周${kDayLabels[_day - 1]}'
-                  : '${targetDate.month}月${targetDate.day}日 · 第$_week周 周${kDayLabels[_day - 1]}',
-              onTap: _pickDate,
+          if (!_wholeCourse)
+            ValueListenableBuilder<int>(
+              valueListenable: _slotRevision,
+              builder: (context, _, _) {
+                final targetDate = termStart == null
+                    ? null
+                    : dateOf(termStart, _week, _day);
+                final conflicts = _conflictNamesAtTarget();
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    _FieldTile(
+                      label: '日期',
+                      value: targetDate == null
+                          ? '第$_week周 周${kDayLabels[_day - 1]}'
+                          : '${targetDate.month}月${targetDate.day}日 · 第$_week周 周${kDayLabels[_day - 1]}',
+                      onTap: _pickDate,
+                    ),
+                    const SizedBox(height: 10),
+                    _FieldTile(
+                      label: '节次',
+                      value: _periodClockRange(
+                        widget.model,
+                        _startPeriod,
+                        _endPeriod,
+                      ),
+                      onTap: _pickPeriod,
+                    ),
+                    const SizedBox(height: 8),
+                    _ConflictStatusLine(
+                      conflicts: conflicts,
+                      idleText: '该时段空闲',
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                );
+              },
             ),
-            const SizedBox(height: 10),
-            _FieldTile(
-              label: '节次',
-              value: _periodClockRange(widget.model, _startPeriod, _endPeriod),
-              onTap: _pickPeriod,
-            ),
-            const SizedBox(height: 8),
-            _ConflictStatusLine(conflicts: conflicts, idleText: '该时段空闲'),
-            const SizedBox(height: 14),
-          ],
           TextField(
             controller: _nameCtrl,
             decoration: const InputDecoration(
@@ -388,6 +405,11 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
   late final TextEditingController _locationCtrl;
   late final TextEditingController _teacherCtrl;
   late final TextEditingController _noteCtrl;
+  final ValueNotifier<int> _slotRevision = ValueNotifier<int>(0);
+  late final Listenable _saveListenable = Listenable.merge(<Listenable>[
+    _nameCtrl,
+    _slotRevision,
+  ]);
 
   bool get _isEditing => widget.initial != null;
 
@@ -424,6 +446,7 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
 
   @override
   void dispose() {
+    _slotRevision.dispose();
     _nameCtrl.dispose();
     _locationCtrl.dispose();
     _teacherCtrl.dispose();
@@ -439,37 +462,40 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
       maxSection: widget.model.gridSectionCount,
     );
     if (picked == null || !mounted) return;
-    setState(() {
-      _startPeriod = picked.start;
-      _endPeriod = picked.end;
-    });
+    _startPeriod = picked.start;
+    _endPeriod = picked.end;
+    _slotRevision.value++;
   }
 
   void _toggleDay(int d) {
-    setState(() {
-      if (_isEditing) {
-        _days = _days.contains(d) ? <int>{} : <int>{d};
-      } else if (_days.contains(d)) {
-        _days.remove(d);
-      } else {
-        _days.add(d);
-      }
-    });
+    if (_isEditing) {
+      _days = _days.contains(d) ? <int>{} : <int>{d};
+    } else if (_days.contains(d)) {
+      _days.remove(d);
+    } else {
+      _days.add(d);
+    }
+    _slotRevision.value++;
   }
 
   void _toggleWeek(int w) {
-    setState(() {
-      if (_weeks.contains(w)) {
-        _weeks.remove(w);
-      } else {
-        _weeks.add(w);
-      }
-    });
+    if (_weeks.contains(w)) {
+      _weeks.remove(w);
+    } else {
+      _weeks.add(w);
+    }
+    _slotRevision.value++;
+  }
+
+  void _setWeeks(Set<int> next) {
+    _weeks = next;
+    _slotRevision.value++;
   }
 
   void _expandWeek() {
     if (_displayMaxWeek >= maxExtendedWeekCap) return;
-    setState(() => _displayMaxWeek++);
+    _displayMaxWeek++;
+    _slotRevision.value++;
   }
 
   List<String> _conflictNamesInSampleWeek(int sampleWeek) {
@@ -544,13 +570,6 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final displayMaxW = _displayMaxWeek;
-    final canExpandWeek = displayMaxW < maxExtendedWeekCap;
-    final hasSelectedSlots = _weeks.isNotEmpty && _days.isNotEmpty;
-    final sampleWeek = _weeks.contains(widget.model.week)
-        ? widget.model.week
-        : (_weeks.isEmpty ? widget.model.week : _weeks.first);
-    final conflicts = _conflictNamesInSampleWeek(sampleWeek);
 
     return ScrollableBottomSheetFrame(
       child: Column(
@@ -606,94 +625,101 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
             ],
           ),
           const SizedBox(height: 16),
-          Text(
-            '上课星期',
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: theme.hintColor,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: <Widget>[
-              for (var d = 1; d <= 7; d++) ...<Widget>[
-                if (d > 1) const SizedBox(width: 6),
-                Expanded(
-                  child: _SelectChip(
-                    label: kDayLabels[d - 1],
-                    selected: _days.contains(d),
-                    height: 36,
-                    fontSize: 13,
-                    onTap: () => _toggleDay(d),
+          // 星期、节次、冲突状态与周次网格走独立局部监听，点选任意格子时上方 3 个 TextField 零重建。
+          ValueListenableBuilder<int>(
+            valueListenable: _slotRevision,
+            builder: (context, _, _) {
+              final displayMaxW = _displayMaxWeek;
+              final canExpandWeek = displayMaxW < maxExtendedWeekCap;
+              final sampleWeek = _weeks.contains(widget.model.week)
+                  ? widget.model.week
+                  : (_weeks.isEmpty ? widget.model.week : _weeks.first);
+              final conflicts = _conflictNamesInSampleWeek(sampleWeek);
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Text(
+                    '上课星期',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: theme.hintColor,
+                    ),
                   ),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 14),
-          _FieldTile(
-            label: '上课节次',
-            value: _periodClockRange(widget.model, _startPeriod, _endPeriod),
-            onTap: _pickPeriod,
-          ),
-          if (_days.isNotEmpty && _weeks.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 8),
-            _ConflictStatusLine(
-              conflicts: conflicts,
-              idleText: '第$sampleWeek周该时段空闲',
-            ),
-          ],
-          const SizedBox(height: 16),
-          Row(
-            children: <Widget>[
-              Text(
-                '上课周次',
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: theme.hintColor,
-                ),
-              ),
-              const Spacer(),
-              _TextQuickAction(
-                label: '本周',
-                onTap: () => setState(() => _weeks = <int>{widget.model.week}),
-              ),
-              _TextQuickAction(
-                label: '全选',
-                onTap: () => setState(
-                  () =>
-                      _weeks = <int>{for (var w = 1; w <= displayMaxW; w++) w},
-                ),
-              ),
-              _TextQuickAction(
-                label: '单周',
-                onTap: () => setState(
-                  () => _weeks = <int>{
-                    for (var w = 1; w <= displayMaxW; w += 2) w,
-                  },
-                ),
-              ),
-              _TextQuickAction(
-                label: '双周',
-                onTap: () => setState(
-                  () => _weeks = <int>{
-                    for (var w = 2; w <= displayMaxW; w += 2) w,
-                  },
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          _WeekGrid(
-            displayMaxWeek: displayMaxW,
-            canExpandWeek: canExpandWeek,
-            selectedWeeks: _weeks,
-            onToggleWeek: _toggleWeek,
-            onExpandWeek: _expandWeek,
+                  const SizedBox(height: 8),
+                  _DaySelectorRow(selectedDays: _days, onToggleDay: _toggleDay),
+                  const SizedBox(height: 14),
+                  _FieldTile(
+                    label: '上课节次',
+                    value: _periodClockRange(
+                      widget.model,
+                      _startPeriod,
+                      _endPeriod,
+                    ),
+                    onTap: _pickPeriod,
+                  ),
+                  if (_days.isNotEmpty && _weeks.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 8),
+                    _ConflictStatusLine(
+                      conflicts: conflicts,
+                      idleText: '第$sampleWeek周该时段空闲',
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  Row(
+                    children: <Widget>[
+                      Text(
+                        '上课周次',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: theme.hintColor,
+                        ),
+                      ),
+                      const Spacer(),
+                      _TextQuickAction(
+                        label: '本周',
+                        onTap: () => _setWeeks(<int>{widget.model.week}),
+                      ),
+                      _TextQuickAction(
+                        label: '全选',
+                        onTap: () => _setWeeks(<int>{
+                          for (var w = 1; w <= displayMaxW; w++) w,
+                        }),
+                      ),
+                      _TextQuickAction(
+                        label: '单周',
+                        onTap: () => _setWeeks(<int>{
+                          for (var w = 1; w <= displayMaxW; w += 2) w,
+                        }),
+                      ),
+                      _TextQuickAction(
+                        label: '双周',
+                        onTap: () => _setWeeks(<int>{
+                          for (var w = 2; w <= displayMaxW; w += 2) w,
+                        }),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  RepaintBoundary(
+                    child: _WeekGrid(
+                      displayMaxWeek: displayMaxW,
+                      canExpandWeek: canExpandWeek,
+                      selectedWeeks: _weeks,
+                      onToggleWeek: _toggleWeek,
+                      onExpandWeek: _expandWeek,
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 18),
-          ValueListenableBuilder<TextEditingValue>(
-            valueListenable: _nameCtrl,
-            builder: (context, value, _) {
-              final canSave = hasSelectedSlots && value.text.trim().isNotEmpty;
+          ListenableBuilder(
+            listenable: _saveListenable,
+            builder: (context, _) {
+              final canSave =
+                  _weeks.isNotEmpty &&
+                  _days.isNotEmpty &&
+                  _nameCtrl.text.trim().isNotEmpty;
               return ScheduleSheetActions(
                 destructiveLabel: _isEditing ? '删除' : null,
                 onDestructive: () async {
@@ -753,45 +779,43 @@ class SchedulePillSwitch extends StatelessWidget {
     Widget tab(String label, IconData? icon, bool selected, VoidCallback tap) {
       final fg = selected ? scheme.primary : scheme.onSurfaceVariant;
       return GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: tap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOut,
-          padding: EdgeInsets.symmetric(
-            horizontal: icon == null ? 12 : 14,
-            vertical: icon == null ? 5 : 7,
-          ),
+        child: DecoratedBox(
           decoration: BoxDecoration(
             color: selected
                 ? scheme.surfaceContainerLowest
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(AppRadius.pill),
-            boxShadow: selected
-                ? <BoxShadow>[
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.05),
-                      blurRadius: 4,
-                      offset: const Offset(0, 1),
-                    ),
-                  ]
+            border: selected
+                ? Border.all(
+                    color: scheme.outlineVariant.withValues(alpha: 0.45),
+                    width: 0.5,
+                  )
                 : null,
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              if (icon != null) ...<Widget>[
-                Icon(icon, size: 16, color: fg),
-                const SizedBox(width: 5),
-              ],
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: icon == null ? 12 : 13,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                  color: fg,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: icon == null ? 12 : 14,
+              vertical: icon == null ? 5 : 7,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (icon != null) ...<Widget>[
+                  Icon(icon, size: 16, color: fg),
+                  const SizedBox(width: 5),
+                ],
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: icon == null ? 12 : 13,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                    color: fg,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       );
@@ -874,15 +898,15 @@ class _FieldTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return Material(
-      color: scheme.surfaceContainerLowest,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadius.medium),
-        side: BorderSide(color: scheme.outlineVariant),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerLowest,
+          borderRadius: BorderRadius.circular(AppRadius.medium),
+          border: Border.all(color: scheme.outlineVariant),
+        ),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
           child: Row(
@@ -917,6 +941,98 @@ class _FieldTile extends StatelessWidget {
   }
 }
 
+/// 7 天星期选择行：整行共享 1 个手势识别器、1 个 MouseRegion 与预构建样式，
+/// 避免 7 个独立 GestureDetector / Theme.of 带来的首帧构建开销。
+class _DaySelectorRow extends StatelessWidget {
+  const _DaySelectorRow({
+    required this.selectedDays,
+    required this.onToggleDay,
+  });
+
+  final Set<int> selectedDays;
+  final ValueChanged<int> onToggleDay;
+
+  static const int _count = 7;
+  static const double _gap = 6.0;
+  static const double _height = 36.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final radius = BorderRadius.circular(AppRadius.small);
+    final selectedDec = BoxDecoration(
+      color: scheme.primary,
+      borderRadius: radius,
+      border: Border.all(color: scheme.primary),
+    );
+    final normalDec = BoxDecoration(
+      color: scheme.surfaceContainerLowest,
+      borderRadius: radius,
+      border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+    );
+    final selectedStyle = TextStyle(
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+      color: scheme.onPrimary,
+    );
+    final normalStyle = TextStyle(
+      fontSize: 13,
+      fontWeight: FontWeight.w400,
+      color: scheme.onSurface,
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final totalWidth = constraints.maxWidth;
+        final cellWidth = (totalWidth - _gap * (_count - 1)) / _count;
+        return MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (details) {
+              if (cellWidth <= 0) return;
+              final step = cellWidth + _gap;
+              final idx = (details.localPosition.dx / step).floor();
+              if (idx < 0 || idx >= _count) return;
+              final localX = details.localPosition.dx - idx * step;
+              if (localX <= cellWidth) {
+                onToggleDay(idx + 1);
+              }
+            },
+            child: Row(
+              children: <Widget>[
+                for (var d = 1; d <= _count; d++) ...<Widget>[
+                  if (d > 1) const SizedBox(width: _gap),
+                  Expanded(
+                    child: DecoratedBox(
+                      decoration: selectedDays.contains(d)
+                          ? selectedDec
+                          : normalDec,
+                      child: SizedBox(
+                        height: _height,
+                        child: Center(
+                          child: Text(
+                            kDayLabels[d - 1],
+                            style: selectedDays.contains(d)
+                                ? selectedStyle
+                                : normalStyle,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 周次选择网格：整个网格共享 1 个手势识别器、1 个 MouseRegion 与 3 份复用样式，
+/// 彻底消除 20+ 格子各自创建 GestureDetector / MouseRegion / Theme.of 的首帧尖峰。
 class _WeekGrid extends StatelessWidget {
   const _WeekGrid({
     required this.displayMaxWeek,
@@ -933,112 +1049,116 @@ class _WeekGrid extends StatelessWidget {
   final VoidCallback onExpandWeek;
 
   static const int _columns = 6;
-
-  @override
-  Widget build(BuildContext context) {
-    final total = displayMaxWeek + (canExpandWeek ? 1 : 0);
-    final rows = (total + _columns - 1) ~/ _columns;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        for (var r = 0; r < rows; r++) ...<Widget>[
-          if (r > 0) const SizedBox(height: 6),
-          Row(
-            children: <Widget>[
-              for (var c = 0; c < _columns; c++) ...<Widget>[
-                if (c > 0) const SizedBox(width: 6),
-                Expanded(child: _buildCell(r * _columns + c, total)),
-              ],
-            ],
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildCell(int index, int total) {
-    if (index >= total) return const SizedBox(height: 32);
-    if (index == displayMaxWeek) {
-      return _SelectChip(
-        label: '+1周',
-        selected: false,
-        accent: true,
-        fontSize: 11.5,
-        height: 32,
-        onTap: onExpandWeek,
-      );
-    }
-    final w = index + 1;
-    return _SelectChip(
-      label: '$w',
-      selected: selectedWeeks.contains(w),
-      fontSize: 12,
-      height: 32,
-      onTap: () => onToggleWeek(w),
-    );
-  }
-}
-
-class _SelectChip extends StatelessWidget {
-  const _SelectChip({
-    required this.label,
-    required this.selected,
-    this.accent = false,
-    required this.fontSize,
-    this.height,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final bool accent;
-  final double fontSize;
-  final double? height;
-  final VoidCallback onTap;
+  static const double _gap = 6.0;
+  static const double _cellHeight = 32.0;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final content = Center(
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: fontSize,
-          fontWeight: selected
-              ? FontWeight.w600
-              : (accent ? FontWeight.w500 : FontWeight.w400),
-          color: selected
-              ? scheme.onPrimary
-              : (accent ? scheme.primary : scheme.onSurface),
-        ),
-      ),
+    final radius = BorderRadius.circular(AppRadius.small);
+    final selectedDec = BoxDecoration(
+      color: scheme.primary,
+      borderRadius: radius,
+      border: Border.all(color: scheme.primary),
     );
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: selected
-                ? scheme.primary
-                : (accent
-                      ? scheme.surfaceContainerHigh.withValues(alpha: 0.45)
-                      : scheme.surfaceContainerLowest),
-            borderRadius: BorderRadius.circular(AppRadius.small),
-            border: Border.all(
-              color: selected
-                  ? scheme.primary
-                  : (accent
-                        ? scheme.primary.withValues(alpha: 0.35)
-                        : scheme.outlineVariant.withValues(alpha: 0.7)),
+    final normalDec = BoxDecoration(
+      color: scheme.surfaceContainerLowest,
+      borderRadius: radius,
+      border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+    );
+    final accentDec = BoxDecoration(
+      color: scheme.surfaceContainerHigh.withValues(alpha: 0.45),
+      borderRadius: radius,
+      border: Border.all(color: scheme.primary.withValues(alpha: 0.35)),
+    );
+    final selectedStyle = TextStyle(
+      fontSize: 12,
+      fontWeight: FontWeight.w600,
+      color: scheme.onPrimary,
+    );
+    final normalStyle = TextStyle(
+      fontSize: 12,
+      fontWeight: FontWeight.w400,
+      color: scheme.onSurface,
+    );
+    final accentStyle = TextStyle(
+      fontSize: 11.5,
+      fontWeight: FontWeight.w500,
+      color: scheme.primary,
+    );
+
+    final total = displayMaxWeek + (canExpandWeek ? 1 : 0);
+    final rows = (total + _columns - 1) ~/ _columns;
+
+    Widget buildCell(int index) {
+      if (index >= total) return const SizedBox(height: _cellHeight);
+      if (index == displayMaxWeek) {
+        return DecoratedBox(
+          decoration: accentDec,
+          child: SizedBox(
+            height: _cellHeight,
+            child: Center(child: Text('+1周', style: accentStyle)),
+          ),
+        );
+      }
+      final w = index + 1;
+      final selected = selectedWeeks.contains(w);
+      return DecoratedBox(
+        decoration: selected ? selectedDec : normalDec,
+        child: SizedBox(
+          height: _cellHeight,
+          child: Center(
+            child: Text('$w', style: selected ? selectedStyle : normalStyle),
+          ),
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final totalWidth = constraints.maxWidth;
+        final cellWidth = (totalWidth - _gap * (_columns - 1)) / _columns;
+        return MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (details) {
+              if (cellWidth <= 0) return;
+              final stepX = cellWidth + _gap;
+              final stepY = _cellHeight + _gap;
+              final col = (details.localPosition.dx / stepX).floor();
+              final row = (details.localPosition.dy / stepY).floor();
+              if (col < 0 || col >= _columns || row < 0 || row >= rows) return;
+              final localX = details.localPosition.dx - col * stepX;
+              final localY = details.localPosition.dy - row * stepY;
+              if (localX > cellWidth || localY > _cellHeight) return;
+              final index = row * _columns + col;
+              if (index >= total) return;
+              if (index == displayMaxWeek) {
+                onExpandWeek();
+              } else {
+                onToggleWeek(index + 1);
+              }
+            },
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (var r = 0; r < rows; r++) ...<Widget>[
+                  if (r > 0) const SizedBox(height: _gap),
+                  Row(
+                    children: <Widget>[
+                      for (var c = 0; c < _columns; c++) ...<Widget>[
+                        if (c > 0) const SizedBox(width: _gap),
+                        Expanded(child: buildCell(r * _columns + c)),
+                      ],
+                    ],
+                  ),
+                ],
+              ],
             ),
           ),
-          child: height != null
-              ? SizedBox(height: height, child: content)
-              : content,
-        ),
-      ),
+        );
+      },
     );
   }
 }
