@@ -801,6 +801,9 @@ class _AppMenu<T> extends StatefulWidget {
     required this.items,
     required this.maxHeight,
     required this.anchor,
+    this.openAnchor,
+    this.parentAnchor,
+    this.openContentScale = 1.0,
     required this.anchorRadius,
     required this.minWidth,
     required this.overlaySize,
@@ -810,6 +813,8 @@ class _AppMenu<T> extends StatefulWidget {
     required this.centerHorizontally,
     this.isSubmenu = false,
     this.openedByDwell = false,
+    this.isParentClosing,
+    this.onSubmenuReady,
     this.onMorphProgress,
     required this.onDismissed,
     required this.onEntryDisposeReady,
@@ -820,6 +825,9 @@ class _AppMenu<T> extends StatefulWidget {
   final List<AppMenuItem<T>> items;
   final double maxHeight;
   final Rect anchor;
+  final Rect? openAnchor;
+  final Rect? parentAnchor;
+  final double openContentScale;
   final double anchorRadius;
   final double minWidth;
   final Size overlaySize;
@@ -829,6 +837,8 @@ class _AppMenu<T> extends StatefulWidget {
   final bool centerHorizontally;
   final bool isSubmenu;
   final bool openedByDwell;
+  final bool Function()? isParentClosing;
+  final VoidCallback? onSubmenuReady;
   final ValueNotifier<double>? onMorphProgress;
   final ValueChanged<T?> onDismissed;
   final void Function({bool deferHostCleanup}) onEntryDisposeReady;
@@ -970,6 +980,27 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     Tween<double>(begin: 0.0, end: 0.25),
   );
 
+  /// 抵消子菜单宽度形变（`dx = finalLocalRect.left`）对首行右侧箭头与尾标产生的水平位移，
+  /// 使右对齐子菜单展开/收起及弹簧过冲全程箭头水平锁死，仅原地旋转。
+  double _computeSubmenuTrailingShiftX() {
+    if (_closingWithParent) return 0.0;
+    final target = _targetRect;
+    if (target == null) return 0.0;
+    final wxRect = math.max(0.0, _widthMorph.value);
+    final activeAnchor = _closing
+        ? widget.anchor
+        : (widget.openAnchor ?? widget.anchor);
+    final baseWidth = lerpDouble(activeAnchor.width, target.width, wxRect)!;
+    final rawAvg = ((_widthMorph.value + _heightMorph.value) * 0.5).clamp(
+      0.0,
+      1.0,
+    );
+    final openScale = _closing
+        ? 1.0
+        : (lerpDouble(widget.openContentScale, 1.0, rawAvg) ?? 1.0);
+    return baseWidth / math.max(0.1, openScale) - target.width;
+  }
+
   bool get _hasOpenChild =>
       _childSession != null &&
       !_childSession!.closing &&
@@ -1032,6 +1063,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
   int? _pressedScrollableIndex;
   bool _committed = false;
   bool _closing = false;
+  bool _closingWithParent = false;
   bool _disposed = false;
   _ActiveMenuSession? _pendingPreviousClosing;
   double _pressLiftTarget = 0.0;
@@ -1362,12 +1394,22 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
         : 0.0;
     final rowRect = _itemRects[index];
     final rowTopInCard = rowRect.top - scrollY;
-    final anchorRect = Rect.fromLTWH(
+    final restAnchorRect = Rect.fromLTWH(
       target.left,
       math.max(8.0, target.top + rowTopInCard - 4.0),
       target.width,
       rowRect.height + 8.0,
     );
+    final rowChildLocal = Rect.fromLTWH(
+      0.0,
+      rowTopInCard - 4.0,
+      target.width,
+      rowRect.height + 8.0,
+    );
+    final morphRo = _morphBoxKey.currentContext?.findRenderObject();
+    final visualStart = morphRo is RenderMenuMorphBox
+        ? morphRo.visualChildRectInHost(rowChildLocal)
+        : (rect: restAnchorRect, scale: 1.0);
 
     _submenuDwellTimer?.cancel();
     _hoveredIndex = null;
@@ -1439,7 +1481,10 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
       session: childSession,
       items: childItems,
       maxHeight: widget.maxHeight,
-      anchor: anchorRect,
+      anchor: restAnchorRect,
+      openAnchor: visualStart.rect,
+      parentAnchor: widget.anchor,
+      openContentScale: visualStart.scale,
       anchorRadius: 20.0,
       minWidth: target.width + _submenuExtraWidth,
       overlaySize: widget.overlaySize,
@@ -1449,6 +1494,16 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
       centerHorizontally: false,
       isSubmenu: true,
       openedByDwell: dwellPointer != null,
+      isParentClosing: () => _closing || widget.session.closing,
+      onSubmenuReady: () {
+        if (_disposed || !mounted) return;
+        if (!identical(_childSession, childSession)) return;
+        if (_coveredSubmenuIndex != index) {
+          setState(() {
+            _coveredSubmenuIndex = index;
+          });
+        }
+      },
       onMorphProgress: _childMorphProgress,
       onDismissed: (T? picked) {
         if (picked != null && !widget.session.closing) {
@@ -1464,7 +1519,6 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     setState(() {
       _childSession = childSession;
       _childMenu = childWidget;
-      _coveredSubmenuIndex = index;
       _coveredSubmenuTop = rowTopInCard;
     });
   }
@@ -1558,15 +1612,19 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
         _sameRects(rects, _itemRects)) {
       return;
     }
+    final firstReady = _targetRect == null;
     final needRebuildForLayout =
-        _targetRect == null || targetChanged || scrollable != _isScrollable;
-    if (_targetRect == null && !closing) {
+        firstReady || targetChanged || scrollable != _isScrollable;
+    if (firstReady && !closing) {
       _needsMeasure = true;
     }
     _menuSize = clampedSize;
     _targetRect = computedTarget;
     _itemRects = rects;
     _isScrollable = scrollable;
+    if (firstReady && !closing) {
+      widget.onSubmenuReady?.call();
+    }
     if (_pendingPreviousClosing != null) {
       final prev = _pendingPreviousClosing;
       _pendingPreviousClosing = null;
@@ -1667,8 +1725,16 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     );
   }
 
-  void _hidePill() {
+  void _hidePill({bool fast = false}) {
     if (_pillPresence.value <= 0.001 && !_pillPresence.isAnimating) return;
+    if (fast) {
+      _pillPresence.animateTo(
+        0.0,
+        duration: const Duration(milliseconds: 55),
+        curve: Curves.easeOut,
+      );
+      return;
+    }
     _pillPresence.animateWith(
       SpringSimulation(_presenceSpring, _pillPresence.value, 0.0, 0.0),
     );
@@ -1845,9 +1911,10 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     final item = widget.items[index];
     if (item.isDivider || !item.enabled) return;
     if (widget.isSubmenu && index == 0) {
-      // 长按停留刚把二级菜单展开就立刻在标题上松手：保持展开，不要瞬间又收起。
+      // 长按停留刚把二级菜单展开就立刻在标题上松手：保持展开，不要瞬间又收起，同时清掉按压残留选中框。
       if (_openedByDwell) {
         _openedByDwell = false;
+        _updateHoverState(null, hapticOnSwitch: false);
         return;
       }
       widget.session.dismiss();
@@ -1856,10 +1923,6 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     if (item.isSubmenu) {
       _pushSubmenu(index, item);
       return;
-    }
-    if (_isScrollable && _pressedScrollableIndex != index) {
-      _pressedScrollableIndex = index;
-      _highlightedIndex.value = index;
     }
     _committed = true;
     widget.session.dismiss(result: item.value);
@@ -1886,11 +1949,17 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     }
     _closePeakMorph = _rawMorphProgress;
     _closing = true;
+    _closingWithParent =
+        widget.isSubmenu &&
+        (picked != null || (widget.isParentClosing?.call() ?? false));
     _submenuDwellTimer?.cancel();
     _committed = true;
     _activePointer = null;
     _handoffPointer = null;
     _handoffPosition = null;
+    _hoveredIndex = null;
+    _pressedScrollableIndex = null;
+    _highlightedIndex.value = null;
     _detachGlobalPointerRouter();
     widget.onDismissed(picked);
 
@@ -1900,6 +1969,8 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     if (immediate || !hasStarted || !_tickersEnabled) {
       _pendingPreviousClosing?.cleanupEntry(deferHostCleanup: defer);
       _pendingPreviousClosing = null;
+      _pillPresence.stop();
+      _pillPresence.value = 0.0;
       _widthMorph.stop();
       _heightMorph.stop();
       _pressLift.stop();
@@ -1908,6 +1979,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
       return;
     }
 
+    _hidePill(fast: true);
     _setPressLift(0.0);
     _springRubberHome();
 
@@ -2241,9 +2313,13 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
         pressLift: _pressLift,
         rubberOffset: _rubberOffset,
         isClosing: () => _closing,
+        isClosingWithParent: () => _closingWithParent,
         isCleaned: () => widget.session.cleaned,
         getClosePeakMorph: _effectiveFadeMorph,
         anchor: widget.anchor,
+        openAnchor: widget.openAnchor,
+        parentAnchor: widget.parentAnchor,
+        openContentScale: widget.openContentScale,
         targetRect: targetRect,
         anchorRadius: widget.anchorRadius,
         cardRadius: 20.0,
@@ -2342,12 +2418,19 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
         color: divider.color,
       );
     }
+    final isSubmenuHeader = widget.isSubmenu && index == 0;
     return _MenuTile<T>(
       item: item,
       index: index,
       highlightedIndex: _highlightedIndex,
       showCapsule: _isScrollable,
-      arrowTurns: widget.isSubmenu && index == 0 ? _submenuArrowTurns : null,
+      arrowTurns: isSubmenuHeader ? _submenuArrowTurns : null,
+      trailingShiftListenable: isSubmenuHeader
+          ? _morphGeometryListenable
+          : null,
+      resolveTrailingShiftX: isSubmenuHeader
+          ? _computeSubmenuTrailingShiftX
+          : null,
       onTap: () {
         if (_suppressNextTileTap) {
           _suppressNextTileTap = false;
@@ -2373,9 +2456,13 @@ class _MenuMorphBox extends SingleChildRenderObjectWidget {
     required this.pressLift,
     required this.rubberOffset,
     required this.isClosing,
+    this.isClosingWithParent = _alwaysFalse,
     required this.isCleaned,
     required this.getClosePeakMorph,
     required this.anchor,
+    this.openAnchor,
+    this.parentAnchor,
+    this.openContentScale = 1.0,
     required this.targetRect,
     required this.anchorRadius,
     required this.cardRadius,
@@ -2389,15 +2476,21 @@ class _MenuMorphBox extends SingleChildRenderObjectWidget {
     required super.child,
   });
 
+  static bool _alwaysFalse() => false;
+
   final Listenable morphListenable;
   final ValueListenable<double> widthMorph;
   final ValueListenable<double> heightMorph;
   final ValueListenable<double> pressLift;
   final ValueListenable<Offset> rubberOffset;
   final bool Function() isClosing;
+  final bool Function() isClosingWithParent;
   final bool Function() isCleaned;
   final double Function() getClosePeakMorph;
   final Rect anchor;
+  final Rect? openAnchor;
+  final Rect? parentAnchor;
+  final double openContentScale;
   final Rect targetRect;
   final double anchorRadius;
   final double cardRadius;
@@ -2417,9 +2510,13 @@ class _MenuMorphBox extends SingleChildRenderObjectWidget {
     pressLift: pressLift,
     rubberOffset: rubberOffset,
     isClosing: isClosing,
+    isClosingWithParent: isClosingWithParent,
     isCleaned: isCleaned,
     getClosePeakMorph: getClosePeakMorph,
     anchor: anchor,
+    openAnchor: openAnchor,
+    parentAnchor: parentAnchor,
+    openContentScale: openContentScale,
     targetRect: targetRect,
     anchorRadius: anchorRadius,
     cardRadius: cardRadius,
@@ -2444,9 +2541,13 @@ class _MenuMorphBox extends SingleChildRenderObjectWidget {
       pressLift: pressLift,
       rubberOffset: rubberOffset,
       isClosing: isClosing,
+      isClosingWithParent: isClosingWithParent,
       isCleaned: isCleaned,
       getClosePeakMorph: getClosePeakMorph,
       anchor: anchor,
+      openAnchor: openAnchor,
+      parentAnchor: parentAnchor,
+      openContentScale: openContentScale,
       targetRect: targetRect,
       anchorRadius: anchorRadius,
       cardRadius: cardRadius,
@@ -2506,9 +2607,13 @@ class RenderMenuMorphBox extends RenderProxyBox {
     required this._pressLift,
     required this._rubberOffset,
     required this._isClosing,
+    this._isClosingWithParent = _MenuMorphBox._alwaysFalse,
     required this._isCleaned,
     required this._getClosePeakMorph,
     required this._anchor,
+    this._openAnchor,
+    this._parentAnchor,
+    this._openContentScale = 1.0,
     required this._targetRect,
     required this._anchorRadius,
     required this._cardRadius,
@@ -2527,9 +2632,13 @@ class RenderMenuMorphBox extends RenderProxyBox {
   ValueListenable<double> _pressLift;
   ValueListenable<Offset> _rubberOffset;
   bool Function() _isClosing;
+  bool Function() _isClosingWithParent;
   bool Function() _isCleaned;
   double Function() _getClosePeakMorph;
   Rect _anchor;
+  Rect? _openAnchor;
+  Rect? _parentAnchor;
+  double _openContentScale;
   Rect _targetRect;
   double _anchorRadius;
   double _cardRadius;
@@ -2608,9 +2717,13 @@ class RenderMenuMorphBox extends RenderProxyBox {
     required ValueListenable<double> pressLift,
     required ValueListenable<Offset> rubberOffset,
     required bool Function() isClosing,
+    bool Function() isClosingWithParent = _MenuMorphBox._alwaysFalse,
     required bool Function() isCleaned,
     required double Function() getClosePeakMorph,
     required Rect anchor,
+    Rect? openAnchor,
+    Rect? parentAnchor,
+    double openContentScale = 1.0,
     required Rect targetRect,
     required double anchorRadius,
     required double cardRadius,
@@ -2638,6 +2751,9 @@ class RenderMenuMorphBox extends RenderProxyBox {
         !identical(_pressLift, pressLift) ||
         !identical(_rubberOffset, rubberOffset) ||
         _anchor != anchor ||
+        _openAnchor != openAnchor ||
+        _parentAnchor != parentAnchor ||
+        _openContentScale != openContentScale ||
         _targetRect != targetRect ||
         _anchorRadius != anchorRadius ||
         _cardRadius != cardRadius ||
@@ -2654,9 +2770,13 @@ class RenderMenuMorphBox extends RenderProxyBox {
     _pressLift = pressLift;
     _rubberOffset = rubberOffset;
     _isClosing = isClosing;
+    _isClosingWithParent = isClosingWithParent;
     _isCleaned = isCleaned;
     _getClosePeakMorph = getClosePeakMorph;
     _anchor = anchor;
+    _openAnchor = openAnchor;
+    _parentAnchor = parentAnchor;
+    _openContentScale = openContentScale;
     _targetRect = targetRect;
     _anchorRadius = anchorRadius;
     _cardRadius = cardRadius;
@@ -2713,6 +2833,22 @@ class RenderMenuMorphBox extends RenderProxyBox {
     return Offset((local.dx - tx) / scale, (local.dy - ty) / scale);
   }
 
+  ({Rect rect, double scale}) visualChildRectInHost(Rect childLocalRect) {
+    final frame = _computeMorphFrame();
+    final scale = frame.contentScale;
+    final tx = frame.childTransform.storage[12];
+    final ty = frame.childTransform.storage[13];
+    return (
+      rect: Rect.fromLTWH(
+        _targetRect.left + tx + childLocalRect.left * scale,
+        _targetRect.top + ty + childLocalRect.top * scale,
+        childLocalRect.width * scale,
+        childLocalRect.height * scale,
+      ),
+      scale: scale,
+    );
+  }
+
   _MenuMorphFrame _computeMorphFrame() {
     final wx = _widthMorph.value;
     final wy = _heightMorph.value;
@@ -2720,7 +2856,10 @@ class RenderMenuMorphBox extends RenderProxyBox {
     final wyRect = math.max(0.0, wy);
     final rawAvg = (wx + wy) * 0.5;
     final clampedAvg = rawAvg.clamp(0.0, 1.0);
-    final fadeMorph = _isClosing()
+    final closing = _isClosing();
+    final closingWithParent = _isSubmenu && closing && _isClosingWithParent();
+    final submenuInline = _isSubmenu && !closingWithParent;
+    final fadeMorph = closing
         ? math.min(clampedAvg, _getClosePeakMorph())
         : clampedAvg;
 
@@ -2728,19 +2867,26 @@ class RenderMenuMorphBox extends RenderProxyBox {
     final shellU = (fadeMorph / 0.18).clamp(0.0, 1.0);
     final shellAlpha = cleaned
         ? 0.0
-        : _isSubmenu
+        : submenuInline
         ? 1.0
+        : closingWithParent
+        ? Curves.easeOut.transform(fadeMorph)
         : Curves.easeOut.transform(shellU);
 
     final contentU = ((fadeMorph - 0.06) / 0.42).clamp(0.0, 1.0);
     final contentAlpha = cleaned
         ? 0.0
-        : _isSubmenu
+        : submenuInline
         ? 1.0
         : Curves.easeOutCubic.transform(contentU);
 
     final targetSize = _targetRect.size;
-    final anchorLocal = _anchor.shift(-_targetRect.topLeft);
+    final activeAnchor = closingWithParent
+        ? (_parentAnchor ?? _anchor)
+        : closing
+        ? _anchor
+        : (_openAnchor ?? _anchor);
+    final anchorLocal = activeAnchor.shift(-_targetRect.topLeft);
     final rawLeft = lerpDouble(anchorLocal.left, 0.0, wxRect)!;
     final rawRight = lerpDouble(anchorLocal.right, targetSize.width, wxRect)!;
     final rawTop = lerpDouble(anchorLocal.top, 0.0, wyRect)!;
@@ -2775,7 +2921,7 @@ class RenderMenuMorphBox extends RenderProxyBox {
 
     final clampedStartRadius = _anchorRadius.clamp(
       0.0,
-      math.min(_anchor.width, _anchor.height) * 0.5,
+      math.min(activeAnchor.width, activeAnchor.height) * 0.5,
     );
     final rawRadius = lerpDouble(clampedStartRadius, _cardRadius, clampedAvg)!;
     final morphRadius = rawRadius.clamp(
@@ -2789,15 +2935,17 @@ class RenderMenuMorphBox extends RenderProxyBox {
 
     final startContentScale =
         (math.min(
-                      _anchor.width / math.max(1.0, targetSize.width),
-                      _anchor.height / math.max(1.0, targetSize.height),
+                      activeAnchor.width / math.max(1.0, targetSize.width),
+                      activeAnchor.height / math.max(1.0, targetSize.height),
                     ) *
                     0.35 +
                 0.58)
             .clamp(0.60, 0.86);
     final scaleMorph = rawAvg.clamp(-0.04, 1.15);
-    final openScale = _isSubmenu
-        ? 1.0
+    final openScale = submenuInline
+        ? (closing
+              ? 1.0
+              : (lerpDouble(_openContentScale, 1.0, clampedAvg) ?? 1.0))
         : (lerpDouble(startContentScale, 1.0, scaleMorph) ?? 1.0);
     final contentScale = math.max(0.1, openScale * interactiveScale);
 
@@ -2806,10 +2954,10 @@ class RenderMenuMorphBox extends RenderProxyBox {
       lerpDouble(finalLocalRect.left, finalLocalRect.right, ax)!,
       lerpDouble(finalLocalRect.top, finalLocalRect.bottom, ay)!,
     );
-    final dx = _isSubmenu
+    final dx = submenuInline
         ? finalLocalRect.left
         : rectAnchor.dx - contentScale * childAnchor.dx;
-    final dy = _isSubmenu
+    final dy = submenuInline
         ? (_alignY < 0
               ? finalLocalRect.top
               : finalLocalRect.bottom - contentScale * targetSize.height)
@@ -3049,6 +3197,8 @@ class _MenuTile<T> extends StatefulWidget {
     required this.highlightedIndex,
     required this.showCapsule,
     this.arrowTurns,
+    this.trailingShiftListenable,
+    this.resolveTrailingShiftX,
     required this.onTap,
     required this.onPressChanged,
   });
@@ -3061,6 +3211,8 @@ class _MenuTile<T> extends StatefulWidget {
   /// 已选中的常态条目保持自身高亮与对勾指示，无需常驻胶囊。
   final bool showCapsule;
   final Animation<double>? arrowTurns;
+  final Listenable? trailingShiftListenable;
+  final double Function()? resolveTrailingShiftX;
   final VoidCallback onTap;
   final ValueChanged<bool> onPressChanged;
 
@@ -3121,6 +3273,48 @@ class _MenuTileState<T> extends State<_MenuTile<T>> {
     final Widget? chevronIcon = showChevron
         ? Icon(Icons.chevron_right_rounded, size: 18, color: iconColor)
         : null;
+    final Widget? rotatedChevron = chevronIcon == null
+        ? null
+        : widget.arrowTurns != null
+        ? RotationTransition(turns: widget.arrowTurns!, child: chevronIcon)
+        : chevronIcon;
+    final Widget? trailingGroup;
+    if (item.trailing != null && rotatedChevron != null) {
+      trailingGroup = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          const SizedBox(width: 12),
+          item.trailing!,
+          const SizedBox(width: 10),
+          rotatedChevron,
+        ],
+      );
+    } else if (item.trailing != null) {
+      trailingGroup = Padding(
+        padding: const EdgeInsets.only(left: 12),
+        child: item.trailing!,
+      );
+    } else if (rotatedChevron != null) {
+      trailingGroup = Padding(
+        padding: const EdgeInsets.only(left: 10),
+        child: rotatedChevron,
+      );
+    } else {
+      trailingGroup = null;
+    }
+    final Widget? trailingSlot =
+        trailingGroup != null &&
+            widget.trailingShiftListenable != null &&
+            widget.resolveTrailingShiftX != null
+        ? AnimatedBuilder(
+            animation: widget.trailingShiftListenable!,
+            child: trailingGroup,
+            builder: (context, child) {
+              final dx = widget.resolveTrailingShiftX!();
+              return Transform.translate(offset: Offset(dx, 0), child: child);
+            },
+          )
+        : trailingGroup;
     final row = Row(
       mainAxisSize: showChevron ? MainAxisSize.max : MainAxisSize.min,
       children: <Widget>[
@@ -3155,17 +3349,7 @@ class _MenuTileState<T> extends State<_MenuTile<T>> {
               ),
             ),
           ),
-        if (item.trailing != null) ...<Widget>[
-          const SizedBox(width: 12),
-          item.trailing!,
-        ],
-        if (chevronIcon != null) ...<Widget>[
-          const SizedBox(width: 10),
-          if (widget.arrowTurns != null)
-            RotationTransition(turns: widget.arrowTurns!, child: chevronIcon)
-          else
-            chevronIcon,
-        ],
+        ?trailingSlot,
       ],
     );
     final tileBody = Padding(
