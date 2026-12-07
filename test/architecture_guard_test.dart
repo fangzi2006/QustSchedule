@@ -1324,6 +1324,36 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
             'Broken backticked paths in FILE_MAP.md:\n${missingPaths.join('\n')}',
       );
     });
+
+    test(
+      'every Markdown relative link in AGENTS.md & docs/dev/INDEX.md exists',
+      () {
+        final linkPattern = RegExp(r'\]\(([^)#\s]+)(?:#[^)]*)?\)');
+        final missing = <String>[];
+        for (final relDoc in const <String>['AGENTS.md', 'docs/dev/INDEX.md']) {
+          final docFile = File('${root.path}/$relDoc');
+          expect(docFile.existsSync(), isTrue, reason: 'Missing $relDoc');
+          final content = docFile.readAsStringSync();
+          final docDir = docFile.parent;
+          for (final match in linkPattern.allMatches(content)) {
+            final target = match.group(1)!;
+            if (target.startsWith('http://') || target.startsWith('https://')) {
+              continue;
+            }
+            final resolved = docDir.uri.resolve(target).toFilePath();
+            if (!File(resolved).existsSync() &&
+                !Directory(resolved).existsSync()) {
+              missing.add('$relDoc -> $target');
+            }
+          }
+        }
+        expect(
+          missing,
+          isEmpty,
+          reason: 'Broken Markdown links:\n${missing.join('\n')}',
+        );
+      },
+    );
   });
 
   group('7. AppModel facade freeze, line endings & SDK/AGP upgrade audit', () {
@@ -1385,7 +1415,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       },
     );
 
-    test('CI FLUTTER_VERSION and android/gradle.properties flags match AGENTS.md', () {
+    test('CI FLUTTER_VERSION and android/gradle.properties flags match docs/dev/INDEX.md', () {
       final workflow = readRel('.github/workflows/build-release.yml');
       final verMatch = RegExp(r"FLUTTER_VERSION:\s*'([^']+)'")
           .firstMatch(workflow);
@@ -1396,15 +1426,15 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       );
       final flutterVersion = verMatch!.group(1)!;
 
-      final agents = readRel('AGENTS.md');
+      final indexDoc = readRel('docs/dev/INDEX.md');
       expect(
-        agents,
+        indexDoc,
         contains(flutterVersion),
         reason:
             'CI FLUTTER_VERSION ($flutterVersion) changed: re-audit '
             'android/gradle.properties compat flags & '
             'packages/zf_academic/example/secure_storage_flutter.dart, '
-            'then sync AGENTS.md.',
+            'then sync docs/dev/INDEX.md.',
       );
 
       final gradleProps = readRel('android/gradle.properties');
@@ -1414,10 +1444,11 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       ]) {
         if (gradleProps.contains(flag)) {
           expect(
-            agents,
+            indexDoc,
             contains(flag),
             reason:
-                'android/gradle.properties keeps $flag; document it in AGENTS.md.',
+                'android/gradle.properties keeps $flag; document it in '
+                'docs/dev/INDEX.md.',
           );
         }
       }

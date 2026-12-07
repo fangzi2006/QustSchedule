@@ -1,8 +1,8 @@
-# 核心状态、服务、持久化、更新与正方协议层速查 (`CORE_AND_STATE.md`)
+# 核心状态、业务服务与持久化速查 (docs/dev/core/STATE_AND_SERVICES.md)
 
 ## 0. 目录与全局符号速查
 
-[1. 状态架构](#1-状态架构appmodel--libsrcstate) · [2. 并发与互斥不变量](#2-并发与互斥不变量) · [3. 业务服务与缓存](#3-业务服务与缓存) · [4. 排布/校历/调课/工具](#4-排布校历调课与工具库) · [5. 持久化与安全存储](#5-持久化与安全存储) · [6. 应用内更新与安装器](#6-应用内更新与跨平台安装器) · [7. Windows 原生壳](#7-windows-原生壳与安装包) · [8. `zf_academic` 协议层](#8-packageszf_academic-协议层)
+[1. 状态架构](#1-状态架构appmodel--libsrcstate) · [2. 并发与互斥不变量](#2-并发与互斥不变量) · [3. 业务服务与缓存](#3-业务服务与缓存) · [4. 排布/校历/调课/工具](#4-排布校历调课与工具库) · [5. 持久化与安全存储](#5-持久化与安全存储)
 
 | 模块域 | 路径（相对 `qustschedule/`） | 核心符号 | 职责摘要 |
 | :--- | :--- | :--- | :--- |
@@ -33,15 +33,6 @@
 | 会话快照 | `lib/src/session_repository.dart` | `SessionRepository`, `FileSessionRepository`, `LateSessionRepository` | `zf-session.json` Cookie 持久化 |
 | 安全 JSON | `lib/src/safe_json_file.dart` | `SafeJsonFile`, `SafeJsonReadResult`, `isolateJsonDecodeThreshold` (128KB) | 路径串行队列、写合并、`.tmp` 原子替换、`.bak` 自愈、`>=128KB` Isolate 解码 |
 | 诊断中心 | `lib/src/diagnostics/*.dart` | `DiagnosticController`, `DiagnosticSnapshot`, `collectDiagnosticSnapshot()`, `evaluateHealthChecks()`, `encodePrettyJson()` | 250 条环形缓冲、跨会话 `debug-events.json`、单一真源快照采集、存储体检与脱敏 JSON 导出 |
-| 更新状态机 | `lib/src/updater/update_flow_controller.dart` | `UpdateFlowController`, `UpdateFlowStage` | 全局更新状态机：注入 `UpdaterGateway`/`isAndroid`、`_downloadEpoch`/`_isTriggeringInstall` 防竞态、后台下载与权限续装 |
-| 更新服务 | `lib/src/updater/update_service.dart` | `UpdateService`, `CancelToken` | Release 检查、代理轮询、Range 探测、`>=4MB` 3 线程分块与单流降级、旧包清理 |
-| 更新模型 | `lib/src/updater/update_models.dart` | `ReleaseAsset`, `ReleaseInfo`, `UpdateStatus`, `UpdateCheckResult`, `DownloadProgress`, `ProxyTestResult`, `UpdateProxyPreset`, `defaultUpdateProxyUrl`, `kPresetUpdateProxyEntries`, `presetUpdateProxies`, `displayProxyName`, `cleanReleaseBody` | Release 解析、预设代理真源、CI 表清洗、进度/测速模型 |
-| 更新网关 | `lib/src/updater/updater_gateway.dart` | `UpdaterGateway`, `MethodChannelUpdaterGateway` | 隔离 `AppInstaller` 通道与 `url_launcher` 外部浏览器调用 |
-| 安装器 | `lib/src/updater/app_installer.dart` | `AppInstaller` | Android MethodChannel (`defaultChannel`/`isAndroid`)；Windows 便携 `.update_staging` + VBS/CMD + `robocopy` / 安装版静默升级 |
-| 版本比对 | `lib/src/updater/version_comparator.dart` | `compareSemanticVersions`, `isVersionNewer` | 支持 `v`/`V`、`+build`、`-alpha/-beta/-rc` |
-| Android 桥 | `android/.../updater/AppUpdaterBridge.kt` | `AppUpdaterBridge`, `UpdaterWorker` | `com.fangzi.qustschedule/updater`：`UpdaterWorker` 校验文件/`FileProvider` + `postReply` (`@Volatile disposed`) |
-| Windows 壳 | `windows/runner/*`, `windows/packaging/setup.iss` | `wWinMain`, `FlutterWindow`, `Win32Window` | 单实例 Mutex（30×100ms 退避）、最小 `360×520`、深色标题栏 |
-| 正方协议包 | `packages/zf_academic/lib/*` | `ZhengfangClient`, `AcademicHttpClient`, `CookieStore`, `FileCookieStorage`, `ErrorCode`, `AcademicError` | 纯 Dart 零 Flutter 依赖：RSA 表单登录、验证码、课表/学期/考试/成绩、主机白名单与重定向策略 |
 
 ---
 
@@ -287,7 +278,7 @@ class AppModel extends ChangeNotifier {
 | `selectedUpdateProxy` | `String` | `'https://gh-proxy.org'` (`defaultUpdateProxyUrl`) | 兼容旧键 `updateProxyUrl`；`''` 为直连（真源归 `update_models.dart`，由 `preferences_repository.dart` 再导出） | Schema 12：当前更新代理 |
 | `customUpdateProxies` | `List<String>` | `[]` | 过滤空串与 `presetUpdateProxies`（`update_models.dart`） | Schema 12：自定义代理（删当前选中回退默认） |
 | `autoCheckUpdate` | `bool` | `true` (`defaultAutoCheckUpdate`) | `bool` | Schema 12：启动自动检查应用新版本 |
-| `widgetConfig` | `Map<String,dynamic>` | `DesktopWidgetConfigSet.defaults()` | 按 `DesktopWidgetKind` (`today`/`week`/`next`) 存储 | Schema 14：桌面小组件样式（见 `WIDGET.md`） |
+| `widgetConfig` | `Map<String,dynamic>` | `DesktopWidgetConfigSet.defaults()` | 按 `DesktopWidgetKind` (`today`/`week`/`next`) 存储 | Schema 14：桌面小组件样式（见 [`WIDGET.md`](../subsystems/WIDGET.md)） |
 | `timetables` | `List<Map>` | `[defaultTimetable(), defaultSummerTimetable()]` | `_withBuiltinSummerTable` 自动补春夏表；上限 20，传空抛 `ArgumentError` | 作息时间表列表（至少 1 张） |
 | `quickSetup` | `Map<String,dynamic>?` | `null`（未保存不写出） | `QuickSetup.fromJson` | 快捷作息参数记忆 |
 
@@ -303,134 +294,3 @@ class AppModel extends ChangeNotifier {
 - **`FileSessionRepository`**：委托 `FileCookieStorage('${supportDir.path}/zf-session.json')`，同具路径串行、写合并、`>=16KB` Isolate 解码、`.tmp` 原子替换，非 Windows 写入后 `chmod 600`。
 
 ---
-
-## 6. 应用内更新与跨平台安装器
-
-### 6.1 `UpdateFlowController` (`lib/src/updater/update_flow_controller.dart`) & `UpdaterGateway`
-
-- **依赖注入与对外能力**：构造注入 `UpdaterGateway? gateway`（默认 `MethodChannelUpdaterGateway`）与 `@visibleForTesting bool Function()? isAndroid`，并向 `AppModel`/UI 暴露 `checkForUpdates`、`testProxy`、`cleanOldUpdateFiles`、`openExternalUrl`（页面层禁直建 `UpdateService()` 或 `MethodChannel`）。
-- `UpdateFlowStage`：`idle` -> `available` -> `downloading` -> `readyToInstall` / `error`。
-- 事件计数器：`backgroundReadyEvent` / `backgroundErrorEvent`（`!isDialogOpen` 后台终态时 `++`）；`requestCloseEvent`（`executeInstall()` 成功且 `isDialogOpen` 时 `++`）。
-- 同版本保持：`setAvailableUpdate` 若 `release.version` + `targetAsset.name` 相同且处于 `downloading`/`readyToInstall`，保留进度/文件不重置。
-- **竞态与权限防线**：`startDownload()` 在 `_isTriggeringInstall == true` 时直接拦截；`cancelDownload()` 重置 `_isTriggeringInstall = false` 并递增 `_downloadEpoch`；已有 `_downloadedFile` 直接 `readyToInstall`；下载前经 `_service.fetchExpectedSha256` 拉取 `SHA256SUMS`（需 `release != null && _allowAvailableFallback`）。**Android**：下载完查 `_gateway.canRequestPackageInstalls()`（异常按 `false` 处理）置 `_needsPermission`，弹窗打开且已授权立即 `executeInstall()`，未授权则切回前台经 `refreshInstallPermissionAndAutoInstall()` 续装；`executeInstall()` 的 `catch`/`finally` 严格校验 `epoch == _downloadEpoch && !_disposed` 后才写状态。**Windows**：进 `readyToInstall` 绝不自动退出，须用户点击触发 `executeInstall()`。
-
-### 6.2 `UpdateService` (`lib/src/updater/update_service.dart`) & `update_models.dart`
-
-- 常量：`repoOwner = 'fangzi2006'`，`repoName = 'QustSchedule'`；`probeTimeout = 5s`，`apiTimeout = 6s`，`downloadConnectTimeout = 15s`，`downloadIdleTimeout = 30s`；`maxConcurrentChunks = 3`，`minChunkingBytes = 4 * 1024 * 1024`；`browserUserAgent`（Chrome 130 + `QustSchedule/App` 防限流）。
-- 预设代理真源（`update_models.dart` `kPresetUpdateProxyEntries` / `presetUpdateProxies`）：① `'https://gh-proxy.org'` (`主加速节点(默认推荐)`)；② `'https://axisnow.gh-proxy.org'` (`副加速节点`)；③ `'https://gh-proxy.com'` (`加速主站（最稳定但是部分网络环境下速度较慢）`)。`displayProxyName()` 按规范 HTTPS 根地址（无端口/无路径/无用户info）精确匹配 `matchHost`。`_buildCandidates` 构造 `[selectedProxy, ...其余 backupProxies, '']`（末项直连）。
-- 产物匹配 (`findTargetAsset` & `isWindowsPortable`)：`isWindowsPortable()` 检查 `File(Platform.resolvedExecutable).parent` 下无 `unins000.exe` 为 `true`。Windows 便携：`windows-x64` `.zip` -> 任意 `.zip` -> `.exe`/`.zip`；Windows 安装：`setup` `.exe` -> 任意 `.exe` -> `.exe`/`.zip`；Android：`Abi.current()` (`arm64-v8a`/`armeabi-v7a`) 匹配 `archKey` `.apk` -> `arm64` `.apk` -> 任意 `.apk`。
-- `downloadAssetWithFallback`：① 本地同名文件 `length == asset.size > 0` 且 SHA-256 通过直接复用；② Range `bytes=0-0` 探测：`206` 且 `totalBytes >= 4MB` 走 `_downloadMultiChunk`（3 切片 `.part0`~`.part2`，独立 30s 空闲看门狗与边界校验，350ms 测速 EMA `0.7*instant + 0.3*prev`，非取消失败同节点回退 `_downloadSingleUrl`，完后流式合并删片）；`200` 零额外握手直接将 `probeRes` 传 `_downloadSingleStream`；③ 落盘后若 `expectedSha256` 非空校验不通过删文件抛 `StateError`。
-- `cleanOldUpdateFiles`：查更启动时异步清理 `QustSchedule_*.part*`、版本 `<= currentVersion` 旧包及 `AppInstaller.cleanLegacyUpdaterScriptAsync`（残余 `.cmd`/`.vbs`/`.update_staging`）。
-
-### 6.3 `AppInstaller` & `AppUpdaterBridge.kt`
-
-- **Android MethodChannel**：`"com.fangzi.qustschedule/updater"`（`AppInstaller.defaultChannel`，支持 `@visibleForTesting bool? isAndroid`，仅捕获 `MissingPluginException`/`PlatformException`）。
-- **`AppUpdaterBridge.kt` 线程契约**：`installApk` 经 `UpdaterWorker`（`"qust-updater-worker"` 单线程池）异步校验 `File.exists()` 与 `FileProvider.getUriForFile`，`appContext` + `@Volatile disposed` + `postReply` 回主线程 `startActivity`（防 Flutter 3.29+ 主线程 I/O 阻塞与分离后空回调）。
-
-| Method | 参数 | 返回 / 错误码 | 原生行为 (`AppUpdaterBridge.kt`) |
-| :--- | :--- | :--- | :--- |
-| `canRequestPackageInstalls` | 无 | `bool` | Android 8.0 (`O`) 及以上 `canRequestPackageInstalls()`；低版本 `true` |
-| `openInstallSettings` | 无 | `true` / `OPEN_SETTINGS_FAILED` | `Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES` (`package:${context.packageName}`, `FLAG_ACTIVITY_NEW_TASK`) |
-| `installApk` | `{"filePath": String}` | `true` / `INVALID_PATH`, `FILE_NOT_FOUND`, `INSTALL_FAILED` | Android 7.0 (`N`) 及以上 `FileProvider` (`${packageName}.fileprovider`) `content://` URI + `FLAG_GRANT_READ_URI_PERMISSION \| FLAG_ACTIVITY_NEW_TASK` |
-
-- **Windows 自替换重启 (`app_installer.dart`)**：
-
-| 维度 | 便携版 (`.zip` 热更新) | 安装版 (`setup.exe` 静默升级) |
-| :--- | :--- | :--- |
-| 前置准备 | ① `appDir` 创建/删 `.write_test_<ts>.tmp` 验写权限（无权限抛 `FileSystemException`）；② 清空建 `${appDir}\.update_staging`；③ `tar.exe -xf <zip> -C <.update_staging>`；④ 校验 `.update_staging\qustschedule.exe` 非空 | 在 `setupDir`（临时目录）生成脚本 |
-| 脚本名 | `qustschedule_updater.cmd` + `qustschedule_launcher.vbs` (`appDir`) | `qustschedule_setup_updater.cmd` + `qustschedule_setup_launcher.vbs` (`tempDir`) |
-| 隐窗启动 | `wscript.exe` `ProcessStartMode.detached` 跑纯 ASCII VBS `WScript.Shell.Run "cmd.exe /c ""...""", 0, False`（失败回退 `cmd.exe /c`），主进程立即 `exit(0)` | 同左 |
-| PID 轮询 | `buildWindowsPidWaitBlock(pid)`：`tasklist /FI "PID eq <pid>" /FO CSV /NH \| find ",""<pid>"","` + `ping 127.0.0.1 -n 2 >nul`，最多 20 次（约 20s） | 同左 |
-| 替换命令 | `robocopy ".update_staging" "." /E /IS /IT /NFL /NDL /NP /NJH /NJS /R:5 /W:1 >nul 2>nul`；`not errorlevel 8` 删 `.update_staging`；`start "" "qustschedule.exe"` 并自删 `.vbs`/`.cmd` | `start "" "<setupFileName>" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /AUTOSTART=1` 并自删 `.vbs`/`.cmd` |
-
----
-
-## 7. Windows 原生壳与安装包
-
-- **单实例 (`windows/runner/main.cpp`)**：互斥量 `Local\com.fangzi.qustschedule.SingleInstance`；类名 `kWindowClassName = L"FLUTTER_RUNNER_WIN32_WINDOW"`，标题 `kAppWindowTitle = L"\u9752\u79D1\u8bfe\u8868\u901a"`（`\u` 转义防 MSVC CP936 C4819）。`AcquireSingleInstanceMutex` 遇 `ERROR_ALREADY_EXISTS` 循环最多 30 次 × 100ms：① `FindWindowW` 命中则 `ActivateExistingWindow` (`SW_RESTORE`/`SW_SHOW` + `SetForegroundWindow` + `BringWindowToTop`) 并 `EXIT_SUCCESS`；② 未找到则 `WaitForSingleObject(mutex, 100)`，获 `WAIT_OBJECT_0` 或 `WAIT_ABANDONED` 接管启动。
-- **窗口与主题 (`win32_window.cpp`, `flutter_window.cpp`)**：初始 `(10, 10)` `1280×720`（按 `dpi / 96.0` 缩放）；窗口类画刷设为 `#F6F7F9`（对齐 `scaffoldBackgroundColor`），`OnCreate` 立即 `Show()` + `UpdateWindow` 绘制居中 `IDI_APP_ICON`（72dp 按显示器 DPI 缩放）并经 `WM_APP + 1` 将重型引擎初始化推迟至消息循环首条消息，彻底消除双击无响应与假死；Flutter 子窗口以 `SW_HIDE` 挂载防黑屏闪烁（最小化 0×0 客户区回退 `1280×720`），待 `SetNextFrameCallback` 或 `1500ms` 兜底定时器触发后 `RevealChildContent()` 对齐尺寸显示并按前台态聚焦；`WM_GETMINMAXINFO` 最小尺寸 `360×520` 逻辑像素；`UpdateTheme` 读 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme == 0` 启 `DWMWA_USE_IMMERSIVE_DARK_MODE (20)`。
-- **安装包 (`windows/packaging/setup.iss`)**：`AppId={{A7F3E2D1-6B4C-4E8A-9D52-1C3B5E7F9A24}`，`AppMutex=Local\com.fangzi.qustschedule.SingleInstance`，`MyAppExeName="qustschedule.exe"`（**严禁改名**，防 `path_provider`/DPAPI 路径变化丢数据）；`PrivilegesRequired=lowest`，默认 `{localappdata}\Programs\青科课表通`；`[Run]` `Check: ShouldAutoStart` 支持 `/AUTOSTART=1` 静默升级重启；`ssPostInstall` 经 `IsVCRedistInstalled` 查 `SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64\Installed` 缺失引导 `vc_redist.x64.exe`。
-
----
-
-## 8. `packages/zf_academic` 协议层
-
-### 8.1 双入口、最小导出与 `ZfEndpoints` (`types.dart`)
-
-- `package:zf_academic/zf_academic.dart`：100% 纯 Dart（无 `dart:io`/Flutter），仅经 8 个 `show` 子句收窄导出 **43 项公开符号**（禁暴露 `Page` 及内部 HTML/RSA/HTTP 工具）；`example/secure_storage_flutter.dart` 对齐 `flutter_secure_storage` v11。
-- `package:zf_academic/zf_academic_io.dart`：额外导出 `FileCookieStorage`、`DartIoTransport`、`vmZhengfangClient(ZfClientConfig, {DartIoTransport?})`。
-
-| 字段 | 默认值 | `qustZfEndpoints` | 用途 |
-| :--- | :--- | :--- | :--- |
-| `loginPagePath` | `'/xtgl/login_slogin.html'` | 同默认 | 表单登录 GET/POST |
-| `publicKeyPath` | `'/xtgl/login_getPublicKey.html'` | 同默认 | RSA 公钥 JSON (`modulus`, `exponent`) |
-| `captchaPath` | `'/kaptcha'` | 同默认 | 验证码默认路径 |
-| `studentInfoPath` | `'/xtgl/index_cxYhxxIndex.html'` | 同默认 | 学号/姓名 (`?gnmkdm=index`)，回退 `/xtgl/index_initMenu.html` |
-| `schedulePath` | `'/kbcx/xskbcx_cxXsKb.html'` | **`'/kbcx/xskbcx_cxXskbcxIndex.html'`** | 课表页 HTML 与 Referer |
-| `scheduleQueryPath` | `null`（回退 `schedulePath`） | **`'/kbcx/xskbcx_cxXsgrkb.html'`** | 课表 JSON POST |
-| `scheduleGnmkdm` | `'N253508'` | **`'N2151'`** | 课表模块码 |
-| `personal` | `false` | **`true`** | 为 `true` 时 POST 附加 `kzlx:'ck', xsdm:'', kclbdm:'', kclxdm:''` |
-| `gradesPath` | `'/cjcx/cjcx_cxDgXscj.html'` | 同默认 | 成绩页/POST (`doType=query`) |
-| `gradeGnmkdm` | `'N305005'` | 同默认 | 成绩模块码 |
-| `examsPath` | `'/kwgl/kscx_cxXsksxxIndex.html'` | 同默认 | 考试页/POST (`doType=query`) |
-| `examGnmkdm` | `'N358105'` | 同默认 | 考试模块码 |
-
-### 8.2 `ZhengfangClient` (`zhengfang_client.dart`)
-
-1. **生命周期与取消保护**：`close()` 幂等置 `_closed = true`、清空 `_username`/`_csrfTokenLogout`/`last*RawBody`/`last*Rows` 并调用 `_http.close()`；`dispose() => close()`；每个公开请求入口及关键 `await` 后调用 `assertActive()`，关闭后统一抛 `ErrorCode.cancelled`。
-2. **表单登录 (`login` -> `_loginViaForm` -> `_submitFormLogin`)**：
-   - 入口 `_cookies.invalidate()` 递增 `generation`；仅显式配置 `casLoginUrl` 时抛 `ErrorCode.unsupported`，**不在登录热路径主动探测 `/sso/zfiotlogin`**（`/sso/zfiotlogin` 探测仅归 `probe()` 以 `useCookies: false` 只读执行）；若登录页本身 302 跳转外域 CAS 则转抛 `ErrorCode.webLoginRequired`。
-   - GET 登录页提 `input[type=hidden]`（先判缺 `csrftoken` 走 `_guardResponse` 否则 `PAGE_CHANGED`，再校验 `mmsfjm` 须唯一且为 `'0'`/`'1'`）、`csrfTokenLogout`。
-   - `detectCaptcha` 扫 `RANDOMCODE`/`yzm`/`authcode`/`captcha`：命中存 `FormPendingLogin`（`_pendingTtlMs = 300000` 5m，绑 `generation`），拉图经 `sniffMimeType` 验 PNG/GIF/JPEG/BMP/WEBP 魔数返 `CaptchaState`。
-   - `mmsfjm == '1'` 时每次针对新 `JSESSIONID` 实时 GET `publicKeyPath`（**禁跨登录缓存 RSA 公钥**），`zfFormEncryptPassword` 执行 `RSA/ECB/PKCS1Padding` + base64。
-   - 先 POST `/xtgl/login_logoutAccount.html` (`csrfTokenLogout`，忽略异常)；POST `login_slogin.html?time=<ms>` 用 `postPairs` 发双同名 `('mm', mm)`（`#mm` + `#hidMm`）。
-   - 仍为 `isLoginPage` 时 `_classifyLoginFailure` 区分 `invalidCredentials` / `captchaRequired`（`submitCaptcha` 错码自动 `refreshCaptcha()`）；非登录页遇 `accessForbidden` 立即抛出，其余一律以 `_readIdentity()` 作为会话生效真源（避免登录后 302 落点 404/维护页误杀已签发会话），身份未通过时再按 `postDiagnosis` 上报 `serverError` 或回退 `validationFailed`。
-3. **三态会话 (`checkSession()`)**：返 `SessionState(status, studentId, studentName)`：`authenticated`（读到身份或已登录词）/ `expired`（无 Cookie、`SESSION_EXPIRED` 或 `isLoginPage`）/ `unknown`（非 2xx 或无特征非登录页，**绝不当过期触发重登**）。
-4. **课表路由发现 (`_discoverScheduleRoute`)**：遇 `"没有访问权限"`/`"无访问权限"` (`isPermissionDenied`) 查 `/xtgl/index_initMenu.html` 扫 `clickMenu('N...', '/kbcx/...', ...)` 提取 `gnmkdm`/路径重试；`fetchTerms()` 每次刷新 `lastTermsRawBody` 与 `lastTerms`（`invalidate()` 清空，供上层避免重复拉取）。
-5. **成绩查询 (`fetchGrades`)**：先 `listRowsOrEmpty(body, ['items','data','rows'])`，**`rows.isNotEmpty` 直接返回**；仅 `rows.isEmpty` 时查 `messageOf` 含 `'评价'`/`'评教'` 或正文含 `'教学质量评价'`/`'请先评教'` 抛 `ErrorCode.notEvaluated`；`listRows()`/`requireQueryPage()` 与 `changed(..., httpStatus)` 透传真实 HTTP 状态码。
-
-### 8.3 `AcademicHttpClient` & `respond.dart`
-
-- `DartIoTransport` 固定 `followRedirects = false`，客户端手动逐跳（`_defaultMaxRedirects = 12`），每跳 `_ensureAllowed` 校白名单并收 `Set-Cookie`；带 Cookie 请求启动时记录 `_cookies.generation`，若在途期间会话被 `invalidate()` 递增世代，则丢弃其 `Set-Cookie`、中止后续重试/重定向并抛 `ErrorCode.sessionExpired`，防并发旧请求污染自动重登会话。
-- 站点降频表由 `ZfClientConfig.paceHosts` 注入，客户端经 `_paceHostKey()`/`_buildPaceHosts()` 归一化，内部不硬编码学校域名；`close()` 幂等置 `_closed = true` 并调用 `_assertActive()`（触发 `ErrorCode.cancelled`）。
-- `_upgradeDowngrade`：同主机默认 80 端口 `http` 302 自动升级回 `https`（沿用原端口）。
-- `_looksLikeAuthRedirect`：302 到白名单外 `cas.`/`sso.`/`auth.`/`idp.` 或含 `service=`/`ticket=` 直接转 `ErrorCode.sessionExpired`（不访问外域）。
-- `_reclassifyUntrustedRedirect`：非白名单拦截跳发最多 2 跳无 Cookie 纯 GET 探测，重分类为 `accessForbidden` (403) 或 `serverError` (5xx)。
-- 读请求 (`write == false`) 网络异常延迟 250ms 重试 1 次；写请求 (`write == true`) 禁重试，遇 3xx/5xx 抛 `resultUnknown`。响应体上限 `_defaultMaxBodyBytes = 5 * 1024 * 1024`（超限 `pageChanged`）。
-- `inspectResponse` 优先级：① HTTP `>=500` -> `serverError`；② 标题/正文含服务端崩溃维护词（`访问出错` 且不含 `403`、`bad gateway`、`whitelabel error page`、`系统维护`、`数据库连接异常`）-> `serverError`（**优先于 403**）；③ 防火墙词（`访问出错-403`、`访问策略禁止`、`仅限校园网`、含 `403`+`禁止访问`/`访问策略`）-> `accessForbidden`；④ 其余非 2xx（除 401/403）及通用错误页模板（Tomcat/`ZFSOFT-SERVER`/Nginx 的 `HTTP Status 4xx/5xx`、`4xx/5xx Not Found/Bad Request/...`、`Status Report`）-> `serverError` 并提取/保留真实 `httpStatus`（经 `throwIfResponseAbnormal` / `ZhengfangClient._guardResponse` 统一抛 `ErrorCode.serverError`）；⑤ 其余 `ok`。
-- 增强型 `RequestLog`：每跳附带 `timestampMs`/`durationMs`/`redirectTo`/`contentType`/`responseBytes`/脱敏 `bodyPreview`/`errorCode`/`errorMessage`；超时与网络失败记录 `status = 0`；`ZhengfangClient` 同步缓存 `lastScheduleRemarkRows` (`sjkList`) 与 `lastExams*`/`lastGrades*`。
-
-### 8.4 解析器与确定性 ID (`schedule.dart`, `academic_query.dart`, `urls.dart`, `util.dart`)
-
-- `zfSemesterCodes = {1: '3', 2: '12', 3: '16'}`；`calendarTerm`（本地月）：`month >= 8` 当年第 1 学期，`month == 1` 上年第 1 学期，`2..7` 上年第 2 学期。
-- `periods(value)`：剥非数字，解析 `1..30` 合并连续 `(startPeriod, endPeriod)`；`tryParseWeeks(value)`：归一化全角/连接符/`(周)`/`(全)`，支持单双周（`1..60`，单段跨度 `<=53`），失败返 `[]` 并记 `details` (`id: 'rawWeeks', label: '周次说明'`)。
-- `rowKey([courseKey, name, '$day', '$startPeriod', '$endPeriod', rawWeeks])`：32 位 FNV-1a（初值 `2166136261`，乘数 `16777619`，`\u0000` 分隔）16 进制前缀 + `:` + 非空字段 `|` 串（截断至 `<=96` 字符）。
-- `parseExamTime`：支持 `YYYY-MM-DD HH:mm-HH:mm`、括号/`~`/`至`/中文年月日/单点/纯日期；`ExamItem.effectiveEndTime`：有 `endTime` 直返，仅有 `startTime` 含 `HH:mm` 按 `+2h`，纯日期按当日 `23:59:59.999`。
-
-### 8.5 `ErrorCode` 全量枚举 (`packages/zf_academic/lib/src/errors.dart`)
-
-| 枚举 (`ErrorCode.*`) | `wire` | 触发场景 |
-| :--- | :--- | :--- |
-| `unsupported` | `'UNSUPPORTED'` | CAS 统一认证，或路由发现后仍无权限 |
-| `notOpen` | `'NOT_OPEN'` | 未开放 / 未开始 / 已结束（考试查到静默） |
-| `invalidCredentials` | `'INVALID_CREDENTIALS'` | 账密错误 |
-| `sessionExpired` | `'SESSION_EXPIRED'` | Cookie 失效、登录页、401、302 到外部 CAS（**唯一触发自动重登**；403 不归此码） |
-| `captchaRequired` | `'CAPTCHA_REQUIRED'` | 需验证码、空码、错码或重登取消验证码 |
-| `webLoginRequired` | `'WEB_LOGIN_REQUIRED'` | 验证码控件残缺或需网页人工验证 |
-| `noCapacity` | `'NO_CAPACITY'` | 选课容量满 |
-| `conflict` | `'CONFLICT'` | 选课时间冲突 |
-| `alreadySelected` | `'ALREADY_SELECTED'` | 重复选课 |
-| `creditLimit` | `'CREDIT_LIMIT'` | 超学分上限 |
-| `pageChanged` | `'PAGE_CHANGED'` | 缺 `csrftoken`、非法 `mmsfjm`/RSA 公钥、验证码非图、体 `>5MB`、重定向无 `Location`/>12 跳、JSON 结构异常 |
-| `networkRetryable` | `'NETWORK_RETRYABLE'` | 套接字/DNS 失败、读重试仍断、`asAcademicError` 兜底 |
-| `serverError` | `'SERVER_ERROR'` | 读 429/5xx，或 `inspectResponse` 判非 2xx（除 401/403）及正方/Tomcat/Nginx 错误维护页（保留真实 `httpStatus`） |
-| `accessForbidden` | `'ACCESS_FORBIDDEN'` | HTTP 403，或 `inspectResponse`/探测判防火墙 403 拦截 |
-| `resultUnknown` | `'RESULT_UNKNOWN'` | 写请求 (`write: true`) 断网、3xx 或 5xx |
-| `untrustedUrl` | `'UNTRUSTED_URL'` | 目标不在 `allowedHosts`、端口不匹配或非同主机 80 端口降级 HTTP |
-| `validationFailed` | `'VALIDATION_FAILED'` | URL 无主机、Cookie `version != 1`、登录后无身份、改密未知账号 |
-| `timeout` | `'TIMEOUT'` | 单次请求超 `requestTimeoutMs` (10000ms) |
-| `cancelled` | `'CANCELLED'` | 调用已 `close()`/`dispose()` 的 `ZhengfangClient` |
-| `resourceLimit` | `'RESOURCE_LIMIT'` | 资源超限预留 |
-| `staleContext` | `'STALE_CONTEXT'` | 验证码挂起超 5m (`_pendingTtlMs`) 或 `generation` 递增 |
-| `notEvaluated` | `'NOT_EVALUATED'` | 成绩空列表且提示教学质量评价/请先评教 |
-| `success` | `'SUCCESS'` | JSON 显式 `success: true` / `flag: '1'` / `code: '0'` |
