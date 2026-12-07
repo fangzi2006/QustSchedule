@@ -209,10 +209,14 @@ class _OfficialCourseEditorSheetState
             ? _startPeriod
             : null,
         targetEndPeriod: _endPeriod != anchor.endPeriod ? _endPeriod : null,
-        name: newName != base.name ? newName : null,
-        teacher: newTeacher != base.teacher ? newTeacher : null,
-        location: newLoc != base.location ? newLoc : null,
-        note: newNote.isEmpty ? null : newNote,
+        name: newName != (cp?.name ?? base.name) ? newName : null,
+        teacher: newTeacher != (cp?.teacher ?? base.teacher)
+            ? newTeacher
+            : null,
+        location: newLoc != (cp?.location ?? base.location) ? newLoc : null,
+        note: newNote != (cp?.note ?? '') && newNote.isNotEmpty
+            ? newNote
+            : null,
         baseSnapshot: base,
       );
       await overlay.upsertLessonPatch(patch);
@@ -376,6 +380,7 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
   late int _startPeriod;
   late int _endPeriod;
   late Set<int> _weeks;
+  late int _displayMaxWeek;
   late final TextEditingController _nameCtrl;
   late final TextEditingController _locationCtrl;
   late final TextEditingController _teacherCtrl;
@@ -411,6 +416,7 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
       _teacherCtrl = TextEditingController();
       _noteCtrl = TextEditingController();
     }
+    _displayMaxWeek = _weeks.fold(maxW, (m, w) => w > m ? w : m);
   }
 
   @override
@@ -456,6 +462,11 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
         _weeks.add(w);
       }
     });
+  }
+
+  void _expandWeek() {
+    if (_displayMaxWeek >= maxExtendedWeekCap) return;
+    setState(() => _displayMaxWeek++);
   }
 
   List<String> _conflictNamesInSampleWeek(int sampleWeek) {
@@ -530,7 +541,8 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final maxW = widget.model.maxWeek;
+    final displayMaxW = _displayMaxWeek;
+    final canExpandWeek = displayMaxW < maxExtendedWeekCap;
     final hasSelectedSlots = _weeks.isNotEmpty && _days.isNotEmpty;
     final sampleWeek = _weeks.contains(widget.model.week)
         ? widget.model.week
@@ -644,19 +656,24 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
               _TextQuickAction(
                 label: '全选',
                 onTap: () => setState(
-                  () => _weeks = <int>{for (var w = 1; w <= maxW; w++) w},
+                  () =>
+                      _weeks = <int>{for (var w = 1; w <= displayMaxW; w++) w},
                 ),
               ),
               _TextQuickAction(
                 label: '单周',
                 onTap: () => setState(
-                  () => _weeks = <int>{for (var w = 1; w <= maxW; w += 2) w},
+                  () => _weeks = <int>{
+                    for (var w = 1; w <= displayMaxW; w += 2) w,
+                  },
                 ),
               ),
               _TextQuickAction(
                 label: '双周',
                 onTap: () => setState(
-                  () => _weeks = <int>{for (var w = 2; w <= maxW; w += 2) w},
+                  () => _weeks = <int>{
+                    for (var w = 2; w <= displayMaxW; w += 2) w,
+                  },
                 ),
               ),
             ],
@@ -665,7 +682,7 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
           GridView.builder(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
-            itemCount: maxW,
+            itemCount: displayMaxW + (canExpandWeek ? 1 : 0),
             gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: 6,
               mainAxisSpacing: 6,
@@ -673,6 +690,15 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
               childAspectRatio: 1.8,
             ),
             itemBuilder: (context, index) {
+              if (index == displayMaxW) {
+                return _SelectChip(
+                  label: '+1周',
+                  selected: false,
+                  accent: true,
+                  fontSize: 11.5,
+                  onTap: _expandWeek,
+                );
+              }
               final w = index + 1;
               return _SelectChip(
                 label: '$w',
@@ -914,6 +940,7 @@ class _SelectChip extends StatelessWidget {
   const _SelectChip({
     required this.label,
     required this.selected,
+    this.accent = false,
     required this.fontSize,
     this.height,
     required this.onTap,
@@ -921,6 +948,7 @@ class _SelectChip extends StatelessWidget {
 
   final String label;
   final bool selected;
+  final bool accent;
   final double fontSize;
   final double? height;
   final VoidCallback onTap;
@@ -933,19 +961,29 @@ class _SelectChip extends StatelessWidget {
         label,
         style: TextStyle(
           fontSize: fontSize,
-          fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-          color: selected ? scheme.onPrimary : scheme.onSurface,
+          fontWeight: selected
+              ? FontWeight.w600
+              : (accent ? FontWeight.w500 : FontWeight.w400),
+          color: selected
+              ? scheme.onPrimary
+              : (accent ? scheme.primary : scheme.onSurface),
         ),
       ),
     );
     return Material(
-      color: selected ? scheme.primary : scheme.surfaceContainerLowest,
+      color: selected
+          ? scheme.primary
+          : (accent
+                ? scheme.surfaceContainerHigh.withValues(alpha: 0.45)
+                : scheme.surfaceContainerLowest),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadius.small),
         side: BorderSide(
           color: selected
               ? scheme.primary
-              : scheme.outlineVariant.withValues(alpha: 0.7),
+              : (accent
+                    ? scheme.primary.withValues(alpha: 0.35)
+                    : scheme.outlineVariant.withValues(alpha: 0.7)),
         ),
       ),
       clipBehavior: Clip.antiAlias,
