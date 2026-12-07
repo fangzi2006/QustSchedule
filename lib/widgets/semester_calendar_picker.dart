@@ -3,6 +3,7 @@ library;
 
 import 'package:flutter/material.dart';
 
+import '../src/schedule_engine/projection_engine.dart' show maxExtendedWeekCap;
 import '../src/term_calendar.dart';
 import '../theme/app_theme.dart';
 import 'app_bottom_sheet.dart';
@@ -100,7 +101,7 @@ class _SemesterDatePickerSheetState extends State<_SemesterDatePickerSheet> {
     ).difference(DateTime.utc(termMon.year, termMon.month, termMon.day)).inDays;
     if (diff < 0) return 0;
     final w = diff ~/ 7 + 1;
-    return w <= widget.maxWeek ? w : 0;
+    return w <= maxExtendedWeekCap ? w : 0;
   }
 
   @override

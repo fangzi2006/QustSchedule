@@ -152,11 +152,18 @@ class ScheduleController extends ChangeNotifier {
       if (tw != null && tw > maxW) maxW = tw;
     }
     final termStart = _termStart;
-    if (_prefs.showExamsInSchedule && termStart != null && _termId.isNotEmpty) {
-      final exams =
-          _currentTermExamsReader?.call(_termId) ?? const <ExamItem>[];
-      final examMax = maxExamWeekOf(exams, termStart);
-      if (examMax > maxW) maxW = examMax;
+    if (termStart != null) {
+      final dayOverrideMax = maxDayOverrideWeekOf(
+        _overlay.overlay.dayOverrides,
+        termStart,
+      );
+      if (dayOverrideMax > maxW) maxW = dayOverrideMax;
+      if (_prefs.showExamsInSchedule && _termId.isNotEmpty) {
+        final exams =
+            _currentTermExamsReader?.call(_termId) ?? const <ExamItem>[];
+        final examMax = maxExamWeekOf(exams, termStart);
+        if (examMax > maxW) maxW = examMax;
+      }
     }
     return maxW;
   }

@@ -1160,5 +1160,34 @@ void main() {
       ];
       expect(maxExamWeekOf(farFuture, termStart), maxExamWeekCap);
     });
+
+    test('maxDayOverrideWeekOf 统计整天调课目标最大周次并受上限保护', () {
+      const rules = <DayOverrideRule>[
+        DayOverrideRule(
+          id: 'h1',
+          mode: DayOverrideMode.holiday,
+          startDateIso: '2027-02-01',
+          endDateIso: '2027-02-10',
+        ),
+        DayOverrideRule(
+          id: 'm1',
+          mode: DayOverrideMode.moveDate,
+          startDateIso: '2026-12-28',
+          targetDateIso: '2027-01-11',
+        ),
+      ];
+      expect(maxDayOverrideWeekOf(rules, termStart), 20);
+      expect(
+        maxDayOverrideWeekOf(const <DayOverrideRule>[
+          DayOverrideRule(
+            id: 'm_far',
+            mode: DayOverrideMode.moveDate,
+            startDateIso: '2026-12-28',
+            targetDateIso: '2029-01-01',
+          ),
+        ], termStart),
+        maxExtendedWeekCap,
+      );
+    });
   });
 }

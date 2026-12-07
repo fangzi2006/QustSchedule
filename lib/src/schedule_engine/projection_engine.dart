@@ -803,6 +803,25 @@ List<DayOverrideRule> migrateLegacyReschedules({
 // ---------------------------------------------------------------------------
 
 const int maxExamWeekCap = 30;
+const int maxExtendedWeekCap = 52;
+
+/// 整天调课（`moveDate`）目标日期覆盖的最大教学周（受 [cap] 保护）。
+int maxDayOverrideWeekOf(
+  List<DayOverrideRule> rules,
+  DateTime termStart, {
+  int cap = maxExtendedWeekCap,
+}) {
+  if (rules.isEmpty) return 0;
+  final m = mondayOf(termStart);
+  final mUtc = DateTime.utc(m.year, m.month, m.day);
+  var maxW = 0;
+  for (final r in rules) {
+    if (r.mode != DayOverrideMode.moveDate) continue;
+    final dst = _parseIsoDateUtc(r.targetDateIso ?? '');
+    if (dst != null) maxW = math.max(maxW, _weekOfUtc(mUtc, dst));
+  }
+  return math.min(maxW, cap);
+}
 
 /// 投影后的单场周课表考试（[startPeriod] == 0 表示落在作息间隙外，归入顶部兜底条）。
 class ProjectedExam {
