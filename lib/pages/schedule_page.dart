@@ -1348,6 +1348,7 @@ class _WeekView extends StatelessWidget {
                   rowHeight: rowHeight,
                   gridHeight: gridHeight,
                   timeColumnWidth: timeColumnWidth,
+                  resolved: resolved,
                   timeLabels: _buildTimeLabels(context, rows, rowHeight),
                   courseBlocks: _buildClusterBlocks(
                     context,
@@ -1771,6 +1772,7 @@ class _InteractiveGridBody extends StatefulWidget {
     required this.rowHeight,
     required this.gridHeight,
     required this.timeColumnWidth,
+    required this.resolved,
     required this.timeLabels,
     required this.courseBlocks,
   });
@@ -1782,6 +1784,7 @@ class _InteractiveGridBody extends StatefulWidget {
   final double rowHeight;
   final double gridHeight;
   final double timeColumnWidth;
+  final ResolvedWeekView resolved;
   final List<Widget> timeLabels;
   final List<Widget> courseBlocks;
 
@@ -1792,10 +1795,22 @@ class _InteractiveGridBody extends StatefulWidget {
 class _InteractiveGridBodyState extends State<_InteractiveGridBody> {
   (int day, int period)? _selectedEmptyCell;
 
+  bool _isCellOccupied(int day, int period) {
+    final clusters = widget.resolved.clustersByDay[day];
+    if (clusters == null) return false;
+    for (final c in clusters) {
+      if (period >= c.startPeriod && period <= c.endPeriod) return true;
+    }
+    return false;
+  }
+
   @override
   void didUpdateWidget(covariant _InteractiveGridBody oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.week != widget.week && _selectedEmptyCell != null) {
+    final selected = _selectedEmptyCell;
+    if (selected != null &&
+        (oldWidget.week != widget.week ||
+            _isCellOccupied(selected.$1, selected.$2))) {
       _selectedEmptyCell = null;
     }
   }
@@ -1807,6 +1822,12 @@ class _InteractiveGridBodyState extends State<_InteractiveGridBody> {
         ((pos.dx - widget.timeColumnWidth) / widget.dayWidth).floor() + 1;
     final period = (pos.dy / widget.rowHeight).floor() + 1;
     if (day < 1 || day > 7 || period < 1 || period > widget.rows) return;
+    if (_isCellOccupied(day, period)) {
+      if (_selectedEmptyCell != null) {
+        setState(() => _selectedEmptyCell = null);
+      }
+      return;
+    }
     setState(() {
       if (_selectedEmptyCell == (day, period)) {
         _selectedEmptyCell = null;
@@ -1840,7 +1861,6 @@ class _InteractiveGridBodyState extends State<_InteractiveGridBody> {
             ),
           ),
           ...widget.timeLabels,
-          ...widget.courseBlocks,
           if (selected != null)
             Positioned(
               left:
@@ -1884,6 +1904,7 @@ class _InteractiveGridBodyState extends State<_InteractiveGridBody> {
                 ),
               ),
             ),
+          ...widget.courseBlocks,
         ],
       ),
     );

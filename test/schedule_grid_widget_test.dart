@@ -1674,5 +1674,65 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('所选2周均空闲'), findsOneWidget);
     });
+
+    testWidgets('网格轻触：有课格子边缘缝隙不浮现加号，空白格正常浮现且被占用后自动清除', (tester) async {
+      final model = buildModel();
+      model.hydrateForTest(
+        schedule: const Schedule(
+          termId: '2026-2027-1',
+          maxWeeks: 16,
+          entries: <ScheduleEntry>[
+            ScheduleEntry(
+              id: 'math',
+              name: '高等数学',
+              day: 1,
+              startPeriod: 1,
+              endPeriod: 2,
+              weeks: <int>[1],
+            ),
+          ],
+        ),
+        week: 1,
+        termStart: DateTime(2026, 3, 2),
+      );
+
+      await tester.pumpWidget(wrap(SchedulePage(model: model)));
+      await tester.pumpAndSettle();
+
+      // 找到第 1 天第 1-2 节的课程卡片，其外围 2px 即卡片与网格边框之间的缝隙。
+      final blockRect = tester.getRect(find.byType(CourseBlock));
+      final gapPoint = Offset(blockRect.left - 1.0, blockRect.top - 1.0);
+
+      // 1) 点击有课格子的缝隙：不应出现加号预选框
+      await tester.tapAt(gapPoint);
+      await tester.pump();
+      expect(find.byIcon(Icons.add_rounded), findsNothing);
+
+      // 2) 点击空白格（同日第 3 节附近）：正常出现加号预选框
+      final emptyPoint = Offset(blockRect.center.dx, blockRect.bottom + 20.0);
+      await tester.tapAt(emptyPoint);
+      await tester.pump();
+      expect(find.byIcon(Icons.add_rounded), findsOneWidget);
+
+      // 3) 再次点击有课格子缝隙：顺手收起之前空白格的加号预选框，且不出现在有课格子上
+      await tester.tapAt(gapPoint);
+      await tester.pump();
+      expect(find.byIcon(Icons.add_rounded), findsNothing);
+
+      // 4) 选中空白格（周一第 3 节）后，该格被新课占据时自动清除加号
+      await tester.tapAt(emptyPoint);
+      await tester.pump();
+      expect(find.byIcon(Icons.add_rounded), findsOneWidget);
+
+      await model.scheduleOverlay.addCustomCourse(
+        name: '自习',
+        day: 1,
+        startPeriod: 3,
+        endPeriod: 3,
+        weeks: const <int>[1],
+      );
+      await tester.pump();
+      expect(find.byIcon(Icons.add_rounded), findsNothing);
+    });
   });
 }
