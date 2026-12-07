@@ -293,14 +293,14 @@ class _ReschedulePageState extends State<ReschedulePage> {
                                 '${lp.name ?? lp.baseSnapshot.name} · 第${lp.origin.week}周',
                               ),
                               subtitle: Text(_describeLessonPatch(lp)),
-                              trailing: TextButton(
+                              trailing: _buildRestoreButton(
+                                label: lp.hidden ? '恢复' : '还原',
                                 onPressed: () => _removeWithUndo(
                                   () => model.scheduleOverlay.removeLessonPatch(
                                     lp.id,
                                   ),
                                   lp.hidden ? '已恢复该次课程' : '已还原该次课程修改',
                                 ),
-                                child: Text(lp.hidden ? '恢复' : '还原'),
                               ),
                             ),
                           ),
@@ -311,14 +311,14 @@ class _ReschedulePageState extends State<ReschedulePage> {
                                 '${cp.name ?? cp.baseName ?? cp.courseUid} · 整门课',
                               ),
                               subtitle: Text(_describeCoursePatch(cp)),
-                              trailing: TextButton(
+                              trailing: _buildRestoreButton(
+                                label: cp.hidden ? '恢复' : '还原',
                                 onPressed: () => _removeWithUndo(
                                   () => model.scheduleOverlay.removeCoursePatch(
                                     cp.courseUid,
                                   ),
                                   cp.hidden ? '已恢复整门课程' : '已还原整门课程修改',
                                 ),
-                                child: Text(cp.hidden ? '恢复' : '还原'),
                               ),
                             ),
                           ),
@@ -389,6 +389,19 @@ class _ReschedulePageState extends State<ReschedulePage> {
       },
     );
   }
+
+  Widget _buildRestoreButton({
+    required String label,
+    required VoidCallback onPressed,
+  }) => TactileActionButton(
+    variant: TactileActionVariant.text,
+    padding: EdgeInsets.zero,
+    minimumSize: const Size(32, 32),
+    visualDensity: VisualDensity.standard,
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    onPressed: onPressed,
+    label: Text(label),
+  );
 
   String _describeCoursePatch(CoursePatch cp) {
     if (cp.hidden) return '已整门隐藏';

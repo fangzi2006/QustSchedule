@@ -703,13 +703,21 @@ void main() {
         await tester.tap(find.widgetWithText(TextButton, '取消'));
         await tester.pumpAndSettle();
 
-        // 2. 调课页右侧删除按钮直接删除，不弹出修改底部弹窗。
+        // 2. 调课页右侧删除按钮直接删除，不弹出修改底部弹窗；还原按钮与删除按钮右缘/水平中线对齐。
         final rescheduleModel = buildModel();
         rescheduleModel.hydrateForTest(schedule: sparseSchedule(), week: 1);
         await rescheduleModel.scheduleOverlay.addDayOverride(
           mode: DayOverrideMode.moveDate,
           startDateIso: '2026-10-01',
           targetDateIso: '2026-10-08',
+        );
+        await rescheduleModel.scheduleOverlay.upsertCoursePatch(
+          const CoursePatch(
+            id: 'cp-1',
+            courseUid: 'uid-math',
+            location: '教一 201',
+            baseName: '高等数学',
+          ),
         );
         await tester.pumpWidget(
           MaterialApp(
@@ -719,10 +727,27 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        final deleteBtnFinder = find.ancestor(
+          of: find.byIcon(Icons.delete_outline_rounded),
+          matching: find.byType(TactileIconButton),
+        );
+        final restoreBtnFinder = find.ancestor(
+          of: find.text('还原'),
+          matching: find.byType(TactileActionButton),
+        );
+        final deleteRect = tester.getRect(deleteBtnFinder.first);
+        final restoreRect = tester.getRect(restoreBtnFinder.first);
+        expect(restoreRect.right, closeTo(deleteRect.right, 0.5));
+        expect(restoreRect.center.dx, closeTo(deleteRect.center.dx, 0.5));
+
         await tester.tap(find.byIcon(Icons.delete_outline_rounded).first);
         await tester.pumpAndSettle();
         expect(rescheduleModel.scheduleOverlay.overlay.dayOverrides, isEmpty);
         expect(find.byType(BottomSheet), findsNothing);
+
+        await tester.tap(find.text('还原'));
+        await tester.pumpAndSettle();
+        expect(rescheduleModel.scheduleOverlay.overlay.coursePatches, isEmpty);
 
         // 3. 教务地址页内置默认地址无删除按钮；自定义地址右侧删除按钮只弹「删除教务地址」，不触发「切换教务地址」。
         final schoolModel = buildModel();
