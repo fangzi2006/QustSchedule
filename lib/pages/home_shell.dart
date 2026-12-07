@@ -75,6 +75,9 @@ class _HomeShellState extends State<HomeShell> {
   late int _lastUpdateReadyEvent;
   late int _lastUpdateErrorEvent;
   final ValueNotifier<bool> _academicBuiltNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _academicActiveNotifier = ValueNotifier<bool>(
+    false,
+  );
   final ValueNotifier<bool> _settingsBuiltNotifier = ValueNotifier<bool>(false);
   late Listenable _statusPopupListenable;
 
@@ -112,6 +115,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     _academicBuiltNotifier.dispose();
+    _academicActiveNotifier.dispose();
     _settingsBuiltNotifier.dispose();
     widget.model.updateFlow.removeListener(_onUpdateFlowChanged);
     _dockOccupiedHeight.dispose();
@@ -168,12 +172,17 @@ class _HomeShellState extends State<HomeShell> {
   /// 缓存实例后切页只动翻页器的位置，页面内容一个字节都不重建。
   late final Widget _schedulePage = SchedulePage(model: widget.model);
 
-  /// 学业页与设置页：仿 FlClash 按需首次挂载并常驻保活，不在冷启动首秒抢帧预建；
+  /// 学业页与设置页：仿 FlClash 按需首次挂载并单次实例化常驻保活，不在冷启动首秒抢帧预建；
   /// 首次触碰底栏或切页时经局部 ValueNotifier 挂载，不触发 HomeShell 整树重建。
+  Widget? _academicPage;
   Widget? _settingsPage;
 
   void _ensureAcademicPage() {
-    if (!_academicBuiltNotifier.value) {
+    if (_academicPage == null) {
+      _academicPage = AcademicPage(
+        model: widget.model,
+        isActiveListenable: _academicActiveNotifier,
+      );
       _academicBuiltNotifier.value = true;
     }
   }
@@ -217,15 +226,12 @@ class _HomeShellState extends State<HomeShell> {
                 index: _index,
                 pages: <Widget>[
                   _schedulePage,
-                  // 还没建时给个空位：空闲预建或首次切入时局部挂载并常驻，
-                  // 离屏态传 isActive: false 避免未切入学业页就提前发网。
+                  // 还没建时给个空位：首次切入时局部挂载并单次实例化常驻，
+                  // 经 _academicActiveNotifier 零重建感知切入/离屏。
                   ValueListenableBuilder<bool>(
                     valueListenable: _academicBuiltNotifier,
                     builder: (_, built, _) => built
-                        ? AcademicPage(
-                            model: widget.model,
-                            isActive: _index == 1,
-                          )
+                        ? (_academicPage ?? const SizedBox.shrink())
                         : const SizedBox.shrink(),
                   ),
                   ValueListenableBuilder<bool>(
@@ -298,6 +304,7 @@ class _HomeShellState extends State<HomeShell> {
       dockState.animateToIndex(targetIndex);
     } else {
       _pagerKey.currentState?.setActiveIndex(targetIndex);
+      _academicActiveNotifier.value = targetIndex == 1;
       setState(() => _index = targetIndex);
       _pagerKey.currentState?.jumpToPage(targetIndex);
     }
@@ -316,6 +323,7 @@ class _HomeShellState extends State<HomeShell> {
     if (index == _index) return;
     // 同步通知轨道更新各页菜单活跃态，避免离场页在下一帧 build 前的空窗期内误展开菜单。
     _pagerKey.currentState?.setActiveIndex(index);
+    _academicActiveNotifier.value = index == 1;
     setState(() => _index = index);
   }
 
@@ -392,7 +400,9 @@ class _ShellPagerState extends State<_ShellPager> {
 
   late int _activeIndex = widget.index;
   bool _interactionBlocked = false;
-  static const double _restingDelta = 0.001;
+  // 略大于 FloatingDock._slideTolerance(distance: 2e-3) * maxPage(2)，
+  // 确保弹簧收敛停稳后 100% 解除所有离场页的 SnapshotWidget 快照。
+  static const double _restingDelta = 0.005;
   late final List<ValueNotifier<bool>> _pageActiveNotifiers =
       <ValueNotifier<bool>>[
         for (var i = 0; i < widget.pages.length; i++)

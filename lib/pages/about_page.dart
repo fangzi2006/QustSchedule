@@ -189,178 +189,195 @@ class _AboutPageState extends State<AboutPage> {
             leading: const TactileBackButton(),
             title: const Text('关于青科课表通'),
           ),
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-            children: [
-              // 顶部头部卡片：App 图标、标题、当前版本与内联「检查更新」按钮
-              Card(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 24,
+          body: TransitionCacheExtentBuilder(
+            builder: (context, scrollCacheExtent) => ListView(
+              scrollCacheExtent: scrollCacheExtent,
+              addAutomaticKeepAlives: false,
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+              children: [
+                // 顶部头部卡片：App 图标、标题、当前版本与内联「检查更新」按钮
+                Card(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
                   ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 24,
+                    ),
+                    child: Column(
+                      children: [
+                        // App 官方图标
+                        Container(
+                          width: 72,
+                          height: 72,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(18),
+                            boxShadow: [
+                              BoxShadow(
+                                color: theme.colorScheme.primary.withValues(
+                                  alpha: 0.18,
+                                ),
+                                blurRadius: 12,
+                                offset: const Offset(0, 4),
+                              ),
+                            ],
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(18),
+                            child: Builder(
+                              builder: (context) {
+                                final cachePx =
+                                    (72 *
+                                            MediaQuery.devicePixelRatioOf(
+                                              context,
+                                            ))
+                                        .round();
+                                final safePx = cachePx > 0 ? cachePx : 72;
+                                return Image.asset(
+                                  'assets/logo.png',
+                                  width: 72,
+                                  height: 72,
+                                  cacheWidth: safePx,
+                                  cacheHeight: safePx,
+                                  fit: BoxFit.contain,
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          '青科课表通',
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'v$appVersionFull',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.hintColor,
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        // 内联「检查更新」按钮
+                        TactileActionButton(
+                          variant: TactileActionVariant.tonal,
+                          onPressed: _checkingUpdate ? null : _checkUpdate,
+                          icon: _checkingUpdate
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.refresh_rounded, size: 18),
+                          label: Text(_checkingUpdate ? '正在检查更新...' : '检查更新'),
+                        ),
+                        if (_updateStatusText != null) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            _updateStatusText!,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: _lastCheckHadError
+                                  ? theme.colorScheme.error
+                                  : theme.colorScheme.primary,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                // 其余选项保持原样，规整于卡片中
+                Card(
                   child: Column(
                     children: [
-                      // App 官方图标
-                      Container(
-                        width: 72,
-                        height: 72,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(18),
-                          boxShadow: [
-                            BoxShadow(
-                              color: theme.colorScheme.primary.withValues(
-                                alpha: 0.18,
-                              ),
-                              blurRadius: 12,
-                              offset: const Offset(0, 4),
+                      ListTile(
+                        leading: const Icon(Icons.tune_rounded, size: 20),
+                        title: const Text('更新代理设置'),
+                        subtitle: Text(
+                          '首选: ${displayProxyName(widget.model.selectedUpdateProxy)}',
+                        ),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                UpdateProxyPage(model: widget.model),
+                          ),
+                        ),
+                      ),
+                      const Divider(height: 0, indent: 56),
+                      ListTile(
+                        leading: const Icon(Icons.history_rounded, size: 20),
+                        title: const Text('更新日志'),
+                        subtitle: const Text('各版本详细说明与改进记录'),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () => ChangelogPage.open(context),
+                      ),
+                      const Divider(height: 0, indent: 56),
+                      ListTile(
+                        leading: const Icon(Icons.code_rounded, size: 20),
+                        title: const Text('项目主页与源码'),
+                        subtitle: const Text(kProjectHomeUrl),
+                        trailing: const Icon(
+                          Icons.open_in_new_rounded,
+                          size: 18,
+                        ),
+                        onTap: () => _openProjectLink(context),
+                      ),
+                      const Divider(height: 0, indent: 56),
+                      ListTile(
+                        leading: const Icon(
+                          Icons.description_outlined,
+                          size: 20,
+                        ),
+                        title: const Text('开源许可'),
+                        subtitle: const Text('第三方组件许可'),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () => showLicensePage(
+                          context: context,
+                          applicationName: '青科课表通',
+                          applicationVersion: appVersionFull,
+                        ),
+                      ),
+                      const Divider(height: 0, indent: 56),
+                      ListTile(
+                        leading: const Icon(Icons.gavel_outlined, size: 20),
+                        title: const Text('开源协议'),
+                        subtitle: const Text('GNU GPL v3 · 协议全文'),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () => LicenseTextPage.open(context),
+                      ),
+                      const Divider(height: 0, indent: 56),
+                      ListTile(
+                        leading: const Icon(
+                          Icons.bug_report_outlined,
+                          size: 20,
+                        ),
+                        title: const Text('调试信息'),
+                        subtitle: const Text('原始响应、解析结果、请求记录'),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => DebugPage(
+                              model: widget.model,
+                              reminders: widget.reminders,
+                              desktopWidgets: widget.desktopWidgets,
                             ),
-                          ],
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(18),
-                          child: Builder(
-                            builder: (context) {
-                              final cachePx =
-                                  (72 * MediaQuery.devicePixelRatioOf(context))
-                                      .round();
-                              final safePx = cachePx > 0 ? cachePx : 72;
-                              return Image.asset(
-                                'assets/logo.png',
-                                width: 72,
-                                height: 72,
-                                cacheWidth: safePx,
-                                cacheHeight: safePx,
-                                fit: BoxFit.contain,
-                              );
-                            },
                           ),
                         ),
                       ),
-                      const SizedBox(height: 14),
-                      Text(
-                        '青科课表通',
-                        style: theme.textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 0.5,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'v$appVersionFull',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.hintColor,
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      // 内联「检查更新」按钮
-                      TactileActionButton(
-                        variant: TactileActionVariant.tonal,
-                        onPressed: _checkingUpdate ? null : _checkUpdate,
-                        icon: _checkingUpdate
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.refresh_rounded, size: 18),
-                        label: Text(_checkingUpdate ? '正在检查更新...' : '检查更新'),
-                      ),
-                      if (_updateStatusText != null) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          _updateStatusText!,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: _lastCheckHadError
-                                ? theme.colorScheme.error
-                                : theme.colorScheme.primary,
-                          ),
-                        ),
-                      ],
                     ],
                   ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              // 其余选项保持原样，规整于卡片中
-              Card(
-                child: Column(
-                  children: [
-                    ListTile(
-                      leading: const Icon(Icons.tune_rounded, size: 20),
-                      title: const Text('更新代理设置'),
-                      subtitle: Text(
-                        '首选: ${displayProxyName(widget.model.selectedUpdateProxy)}',
-                      ),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => UpdateProxyPage(model: widget.model),
-                        ),
-                      ),
-                    ),
-                    const Divider(height: 0, indent: 56),
-                    ListTile(
-                      leading: const Icon(Icons.history_rounded, size: 20),
-                      title: const Text('更新日志'),
-                      subtitle: const Text('各版本详细说明与改进记录'),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: () => ChangelogPage.open(context),
-                    ),
-                    const Divider(height: 0, indent: 56),
-                    ListTile(
-                      leading: const Icon(Icons.code_rounded, size: 20),
-                      title: const Text('项目主页与源码'),
-                      subtitle: const Text(kProjectHomeUrl),
-                      trailing: const Icon(Icons.open_in_new_rounded, size: 18),
-                      onTap: () => _openProjectLink(context),
-                    ),
-                    const Divider(height: 0, indent: 56),
-                    ListTile(
-                      leading: const Icon(Icons.description_outlined, size: 20),
-                      title: const Text('开源许可'),
-                      subtitle: const Text('第三方组件许可'),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: () => showLicensePage(
-                        context: context,
-                        applicationName: '青科课表通',
-                        applicationVersion: appVersionFull,
-                      ),
-                    ),
-                    const Divider(height: 0, indent: 56),
-                    ListTile(
-                      leading: const Icon(Icons.gavel_outlined, size: 20),
-                      title: const Text('开源协议'),
-                      subtitle: const Text('GNU GPL v3 · 协议全文'),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: () => LicenseTextPage.open(context),
-                    ),
-                    const Divider(height: 0, indent: 56),
-                    ListTile(
-                      leading: const Icon(Icons.bug_report_outlined, size: 20),
-                      title: const Text('调试信息'),
-                      subtitle: const Text('原始响应、解析结果、请求记录'),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => DebugPage(
-                            model: widget.model,
-                            reminders: widget.reminders,
-                            desktopWidgets: widget.desktopWidgets,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         );
       },

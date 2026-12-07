@@ -166,6 +166,10 @@ class CourseBlock extends StatelessWidget {
     required ScheduleEntry entry,
     required ({int index, int total}) slot,
     required CourseBlockLayoutSnapshot snapshot,
+    double coveredTopInset = 0,
+    double coveredBottomInset = 0,
+    double? overrideHeight,
+    double borderWidth = 1.0,
   }) {
     if (entry.day < 1 || entry.day > 7) return;
     final start = entry.startPeriod < 1 ? 1 : entry.startPeriod;
@@ -180,11 +184,12 @@ class CourseBlock extends StatelessWidget {
     final cellWidth = snapshot.dayWidth - 4;
     final rawWidth = cellWidth / slot.total - (slot.total > 1 ? gap : 0);
     final outerWidth = rawWidth < 24 ? 24.0 : rawWidth;
-    final outerHeight = rawHeight < 26 ? 26.0 : rawHeight;
+    final outerHeight = overrideHeight ?? (rawHeight < 26 ? 26.0 : rawHeight);
 
-    // 精确扣除 Container 的 padding (3*2) 与 BoxDecoration Border.all(width: 1) 的边框占位 (1*2)
-    const chromeInsetX = _paddingX * 2 + 2.0;
-    const chromeInsetY = _paddingY * 2 + 2.0;
+    // 与 build() 保持像素同构：扣除内边距、描边以及被上方重叠卡片压住的内缩高度。
+    final chromeInsetX = _paddingX * 2 + borderWidth * 2;
+    final chromeInsetY =
+        _paddingY * 2 + borderWidth * 2 + coveredTopInset + coveredBottomInset;
     final innerWidth = outerWidth - chromeInsetX;
     final innerHeight = outerHeight - chromeInsetY;
     if (innerWidth <= 0 || innerHeight <= 0) return;

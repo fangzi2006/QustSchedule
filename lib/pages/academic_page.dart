@@ -9,6 +9,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:zf_academic/zf_academic.dart';
 
@@ -27,6 +28,7 @@ class AcademicPage extends StatefulWidget {
     super.key,
     required this.model,
     this.isActive = true,
+    this.isActiveListenable,
     @visibleForTesting this.nowProvider,
   });
 
@@ -34,6 +36,9 @@ class AcademicPage extends StatefulWidget {
 
   /// 当前标签页是否处于激活展示态；离屏预挂载时传入 `false`，延迟到真正切入再触发网络加载。
   final bool isActive;
+
+  /// 可选活跃状态通知源：由宿主（如 HomeShell）传入时可缓存页面实例且零重建感知切换。
+  final ValueListenable<bool>? isActiveListenable;
 
   /// 仅测试注入时钟用；生产环境默认使用 [DateTime.now]。
   @visibleForTesting
@@ -50,8 +55,15 @@ class _AcademicPageState extends State<AcademicPage> {
   _ExamPresentation? _presentation;
   Timer? _transitionTimer;
   late final AppLifecycleListener _lifecycle;
+  ValueListenable<TickerModeData>? _tickerModeNotifier;
+  bool _tickersEnabled = true;
+  bool _wasEffectivelyActive = false;
 
   DateTime _now() => widget.nowProvider?.call() ?? DateTime.now();
+
+  bool get _isTabActive => widget.isActiveListenable?.value ?? widget.isActive;
+
+  bool get _isEffectivelyActive => _isTabActive && _tickersEnabled;
 
   late Listenable _pageListenable;
 
@@ -66,8 +78,23 @@ class _AcademicPageState extends State<AcademicPage> {
       onShow: _onAppForeground,
       onResume: _onAppForeground,
     );
-    if (widget.isActive) {
+    widget.isActiveListenable?.addListener(_syncEffectiveActivity);
+    _wasEffectivelyActive = _isEffectivelyActive;
+    if (_wasEffectivelyActive) {
       _scheduleInitialLoadCheck();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextTicker = TickerMode.getValuesNotifier(context);
+    if (!identical(nextTicker, _tickerModeNotifier)) {
+      _tickerModeNotifier?.removeListener(_onTickerModeChanged);
+      _tickerModeNotifier = nextTicker;
+      _tickerModeNotifier!.addListener(_onTickerModeChanged);
+      _tickersEnabled = nextTicker.value.enabled;
+      _syncEffectiveActivity();
     }
   }
 
@@ -80,22 +107,47 @@ class _AcademicPageState extends State<AcademicPage> {
         model.scheduleState,
       ]);
     }
-    if (!oldWidget.isActive && widget.isActive) {
-      _scheduleInitialLoadCheck();
-      _onAppForeground();
+    if (oldWidget.isActiveListenable != widget.isActiveListenable) {
+      oldWidget.isActiveListenable?.removeListener(_syncEffectiveActivity);
+      widget.isActiveListenable?.addListener(_syncEffectiveActivity);
     }
+    _syncEffectiveActivity();
   }
 
   @override
   void dispose() {
+    _tickerModeNotifier?.removeListener(_onTickerModeChanged);
+    widget.isActiveListenable?.removeListener(_syncEffectiveActivity);
     _transitionTimer?.cancel();
     _lifecycle.dispose();
     super.dispose();
   }
 
+  void _onTickerModeChanged() {
+    if (!mounted) return;
+    _tickersEnabled = _tickerModeNotifier?.value.enabled ?? true;
+    _syncEffectiveActivity();
+  }
+
+  /// 仿 FlClash ActivePollingMixin：离开当前页或被二级页遮挡时立即停掉跃迁定时器，
+  /// 重新回到前台活跃态时恢复检查并重新对齐下一次跃迁时刻。
+  void _syncEffectiveActivity() {
+    final active = _isEffectivelyActive;
+    if (active == _wasEffectivelyActive) return;
+    _wasEffectivelyActive = active;
+    if (!active) {
+      _transitionTimer?.cancel();
+      _transitionTimer = null;
+      return;
+    }
+    _scheduleInitialLoadCheck();
+    _onAppForeground();
+  }
+
   void _onAppForeground() {
+    if (!mounted || !_isEffectivelyActive) return;
     final p = _presentation;
-    if (!mounted || p == null) return;
+    if (p == null) return;
     final now = _now();
     if (!p.isFresh(model.exams, now)) {
       _transitionTimer?.cancel();
@@ -110,14 +162,16 @@ class _AcademicPageState extends State<AcademicPage> {
   void _armTimer(DateTime now, DateTime? target) {
     _transitionTimer?.cancel();
     _transitionTimer = null;
-    if (target == null) return;
+    if (target == null || !_isEffectivelyActive) return;
     final raw = target.difference(now);
     final delay = raw > Duration.zero
         ? raw + const Duration(milliseconds: 50)
         : const Duration(milliseconds: 200);
     _transitionTimer = Timer(delay, () {
       _transitionTimer = null;
-      if (mounted) setState(() => _presentation = null);
+      if (mounted && _isEffectivelyActive) {
+        setState(() => _presentation = null);
+      }
     });
   }
 
@@ -126,7 +180,7 @@ class _AcademicPageState extends State<AcademicPage> {
     _loadCheckScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadCheckScheduled = false;
-      if (!mounted || !widget.isActive) return;
+      if (!mounted || !_isTabActive) return;
       if (model.exams.isEmpty &&
           model.grades.isEmpty &&
           !model.academicLoading &&

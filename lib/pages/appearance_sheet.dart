@@ -190,13 +190,12 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
                       borderRadius: const BorderRadius.vertical(
                         top: Radius.circular(24),
                       ),
-                      boxShadow: <BoxShadow>[
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.10),
-                          blurRadius: 20,
-                          offset: const Offset(0, -4),
+                      border: Border(
+                        top: BorderSide(
+                          color: scheme.outlineVariant.withValues(alpha: 0.45),
+                          width: 0.5,
                         ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
@@ -427,26 +426,21 @@ class _AutoFitChip extends StatelessWidget {
         ? scheme.primaryContainer.withValues(alpha: 0.75)
         : scheme.surfaceContainerHighest.withValues(alpha: 0.65);
 
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        splashFactory: NoSplash.splashFactory,
-        highlightColor: Colors.transparent,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOutCubic,
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: scheme.primary.withValues(alpha: selected ? 0.35 : 0.0),
+          ),
+        ),
+        child: Padding(
           padding: EdgeInsets.symmetric(
             horizontal: selected ? 8 : 9,
             vertical: 3,
-          ),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: scheme.primary.withValues(alpha: selected ? 0.35 : 0.0),
-            ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -488,9 +482,9 @@ class _DisplaySwitchRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return InkWell(
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: () => onChanged(!value),
-      borderRadius: BorderRadius.circular(12),
       child: SizedBox(
         height: 46,
         child: Row(

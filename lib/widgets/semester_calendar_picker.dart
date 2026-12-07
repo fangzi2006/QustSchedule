@@ -160,113 +160,185 @@ class _SemesterDatePickerSheetState extends State<_SemesterDatePickerSheet> {
             ],
           ),
           const SizedBox(height: 6),
-          for (final row in rows)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Row(
-                children: <Widget>[
-                  SizedBox(
-                    width: 46,
-                    child: Builder(
-                      builder: (_) {
-                        final w = _weekNumForRow(row);
-                        return Text(
-                          w > 0 ? '第$w周' : '',
-                          textAlign: TextAlign.center,
-                          maxLines: 1,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.hintColor,
-                            fontSize: 10.5,
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                  for (final date in row)
-                    Expanded(
-                      child: date == null
-                          ? const SizedBox(height: 40)
-                          : _DayCell(
-                              date: date,
-                              selected: date == widget.initialDate,
-                              isToday: date == today,
-                              hasCourse: widget.hasCourseOnDate(date),
-                              scheme: scheme,
-                              onTap: () => Navigator.of(context).pop(date),
-                            ),
-                    ),
-                ],
-              ),
+          RepaintBoundary(
+            child: _CalendarMonthGrid(
+              rows: rows,
+              initialDate: widget.initialDate,
+              today: today,
+              scheme: scheme,
+              hintColor: theme.hintColor,
+              labelSmall: theme.textTheme.labelSmall,
+              weekNumForRow: _weekNumForRow,
+              hasCourseOnDate: widget.hasCourseOnDate,
+              onSelectDate: (date) => Navigator.of(context).pop(date),
             ),
+          ),
         ],
       ),
     );
   }
 }
 
-class _DayCell extends StatelessWidget {
-  const _DayCell({
-    required this.date,
-    required this.selected,
-    required this.isToday,
-    required this.hasCourse,
+/// 整月日期网格：共享 1 个手势识别器、1 个 MouseRegion 与预构建样式，
+/// 消除 35~42 个日期格各自创建 InkWell / BoxDecoration 的首帧开销。
+class _CalendarMonthGrid extends StatelessWidget {
+  const _CalendarMonthGrid({
+    required this.rows,
+    required this.initialDate,
+    required this.today,
     required this.scheme,
-    required this.onTap,
+    required this.hintColor,
+    required this.labelSmall,
+    required this.weekNumForRow,
+    required this.hasCourseOnDate,
+    required this.onSelectDate,
   });
 
-  final DateTime date;
-  final bool selected;
-  final bool isToday;
-  final bool hasCourse;
+  final List<List<DateTime?>> rows;
+  final DateTime initialDate;
+  final DateTime today;
   final ColorScheme scheme;
-  final VoidCallback onTap;
+  final Color hintColor;
+  final TextStyle? labelSmall;
+  final int Function(List<DateTime?> row) weekNumForRow;
+  final bool Function(DateTime date) hasCourseOnDate;
+  final ValueChanged<DateTime> onSelectDate;
+
+  static const double _weekColWidth = 46.0;
+  static const double _cellHeight = 40.0;
+  static const double _rowBottomGap = 4.0;
+  static const int _columns = 7;
 
   @override
   Widget build(BuildContext context) {
-    final bg = selected
-        ? scheme.primary
-        : isToday
-        ? scheme.primary.withValues(alpha: 0.14)
-        : Colors.transparent;
-    final fg = selected
-        ? scheme.onPrimary
-        : isToday
-        ? scheme.primary
-        : scheme.onSurface;
-    return InkWell(
-      borderRadius: BorderRadius.circular(AppRadius.small),
-      onTap: onTap,
-      child: Container(
-        height: 40,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(AppRadius.small),
-        ),
+    final radius = BorderRadius.circular(AppRadius.small);
+    final selectedDec = BoxDecoration(
+      color: scheme.primary,
+      borderRadius: radius,
+    );
+    final todayDec = BoxDecoration(
+      color: scheme.primary.withValues(alpha: 0.14),
+      borderRadius: radius,
+    );
+    final selectedText = TextStyle(
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+      color: scheme.onPrimary,
+    );
+    final todayText = TextStyle(
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+      color: scheme.primary,
+    );
+    final normalText = TextStyle(
+      fontSize: 13,
+      fontWeight: FontWeight.w400,
+      color: scheme.onSurface,
+    );
+    final dotSelected = BoxDecoration(
+      shape: BoxShape.circle,
+      color: scheme.onPrimary,
+    );
+    final dotNormal = BoxDecoration(
+      shape: BoxShape.circle,
+      color: scheme.primary,
+    );
+    final weekLabelStyle = labelSmall?.copyWith(
+      color: hintColor,
+      fontSize: 10.5,
+    );
+
+    Widget buildDayCell(DateTime date) {
+      final selected = date == initialDate;
+      final isToday = date == today;
+      final hasCourse = hasCourseOnDate(date);
+      final content = SizedBox(
+        height: _cellHeight,
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
             Text(
               '${date.day}',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: selected || isToday
-                    ? FontWeight.w600
-                    : FontWeight.w400,
-                color: fg,
-              ),
+              style: selected
+                  ? selectedText
+                  : (isToday ? todayText : normalText),
             ),
             const SizedBox(height: 2),
-            Container(
-              width: 4,
-              height: 4,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: hasCourse
-                    ? (selected ? scheme.onPrimary : scheme.primary)
-                    : Colors.transparent,
+            if (hasCourse)
+              DecoratedBox(
+                decoration: selected ? dotSelected : dotNormal,
+                child: const SizedBox(width: 4, height: 4),
+              )
+            else
+              const SizedBox(width: 4, height: 4),
+          ],
+        ),
+      );
+      if (selected || isToday) {
+        return DecoratedBox(
+          decoration: selected ? selectedDec : todayDec,
+          child: content,
+        );
+      }
+      return content;
+    }
+
+    const rowStride = _cellHeight + _rowBottomGap;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapUp: (details) {
+          final box = context.findRenderObject() as RenderBox?;
+          final gridWidth = (box?.size.width ?? 0) - _weekColWidth;
+          final cellWidth = gridWidth / _columns;
+          if (cellWidth <= 0) return;
+          final dx = details.localPosition.dx - _weekColWidth;
+          if (dx < 0) return;
+          final col = (dx / cellWidth).floor();
+          final rowIdx = (details.localPosition.dy / rowStride).floor();
+          if (col < 0 ||
+              col >= _columns ||
+              rowIdx < 0 ||
+              rowIdx >= rows.length) {
+            return;
+          }
+          final localY = details.localPosition.dy - rowIdx * rowStride;
+          if (localY > _cellHeight) return;
+          final picked = rows[rowIdx][col];
+          if (picked != null) {
+            onSelectDate(picked);
+          }
+        },
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            for (final row in rows)
+              Padding(
+                padding: const EdgeInsets.only(bottom: _rowBottomGap),
+                child: Row(
+                  children: <Widget>[
+                    SizedBox(
+                      width: _weekColWidth,
+                      child: Text(
+                        () {
+                          final w = weekNumForRow(row);
+                          return w > 0 ? '第$w周' : '';
+                        }(),
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        style: weekLabelStyle,
+                      ),
+                    ),
+                    for (final date in row)
+                      Expanded(
+                        child: date == null
+                            ? const SizedBox(height: _cellHeight)
+                            : buildDayCell(date),
+                      ),
+                  ],
+                ),
               ),
-            ),
           ],
         ),
       ),

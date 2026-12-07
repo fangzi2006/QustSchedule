@@ -10,7 +10,8 @@ import '../src/term_calendar.dart';
 import '../theme/app_theme.dart';
 import 'app_bottom_sheet.dart';
 import 'app_snack_bar.dart';
-import 'course_detail_sheet.dart' show kDayLabels, resolveOfficialBase;
+import 'course_detail_sheet.dart'
+    show compressWeeks, kDayLabels, resolveOfficialBase;
 import 'semester_calendar_picker.dart';
 import 'tactile_button.dart';
 import 'time_wheel_picker.dart' show showPeriodRangeWheel;
@@ -410,6 +411,11 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
     _nameCtrl,
     _slotRevision,
   ]);
+  Map<int, List<({int day, String name})>> _occupiedByWeek =
+      const <int, List<({int day, String name})>>{};
+  Set<int> _occupiedWeeks = const <int>{};
+  bool _occupiedDirty = true;
+  bool _showConflictDetails = false;
 
   bool get _isEditing => widget.initial != null;
 
@@ -464,6 +470,7 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
     if (picked == null || !mounted) return;
     _startPeriod = picked.start;
     _endPeriod = picked.end;
+    _occupiedDirty = true;
     _slotRevision.value++;
   }
 
@@ -475,6 +482,7 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
     } else {
       _days.add(d);
     }
+    _occupiedDirty = true;
     _slotRevision.value++;
   }
 
@@ -495,21 +503,82 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
   void _expandWeek() {
     if (_displayMaxWeek >= maxExtendedWeekCap) return;
     _displayMaxWeek++;
+    _occupiedDirty = true;
     _slotRevision.value++;
   }
 
-  List<String> _conflictNamesInSampleWeek(int sampleWeek) {
-    if (_days.isEmpty || _weeks.isEmpty) return const <String>[];
-    final view = widget.model.scheduleState.resolvedWeekFor(sampleWeek);
-    final names = <String>{};
-    for (final other in view.items) {
-      if (other.customCourseId == widget.initial?.id) continue;
-      if (!_days.contains(other.day)) continue;
-      if (!(other.endPeriod < _startPeriod || other.startPeriod > _endPeriod)) {
-        names.add(other.name);
+  void _ensureOccupiedCache() {
+    if (!_occupiedDirty) return;
+    _occupiedDirty = false;
+    if (_days.isEmpty) {
+      _occupiedByWeek = const <int, List<({int day, String name})>>{};
+      _occupiedWeeks = const <int>{};
+      return;
+    }
+    final byWeek = <int, List<({int day, String name})>>{};
+    final editId = widget.initial?.id;
+    for (var w = 1; w <= _displayMaxWeek; w++) {
+      final view = widget.model.scheduleState.resolvedWeekFor(w);
+      List<({int day, String name})>? hits;
+      for (final other in view.items) {
+        if (editId != null && other.customCourseId == editId) continue;
+        if (!_days.contains(other.day)) continue;
+        if (!(other.endPeriod < _startPeriod ||
+            other.startPeriod > _endPeriod)) {
+          (hits ??= <({int day, String name})>[]).add((
+            day: other.day,
+            name: other.name,
+          ));
+        }
+      }
+      if (hits != null) {
+        byWeek[w] = hits;
       }
     }
-    return names.toList();
+    _occupiedByWeek = byWeek;
+    _occupiedWeeks = byWeek.keys.toSet();
+  }
+
+  _MultiWeekConflictSummary _computeConflictSummary() {
+    _ensureOccupiedCache();
+    if (_days.isEmpty || _weeks.isEmpty || _occupiedByWeek.isEmpty) {
+      return const _MultiWeekConflictSummary.empty();
+    }
+    final selectedSorted = _weeks.toList()..sort();
+    final conflictWeeks = <int>[];
+    final courseNames = <String>{};
+    final grouped = <(int, String), Set<int>>{};
+    for (final w in selectedSorted) {
+      final hits = _occupiedByWeek[w];
+      if (hits == null || hits.isEmpty) continue;
+      conflictWeeks.add(w);
+      for (final hit in hits) {
+        courseNames.add(hit.name);
+        (grouped[(hit.day, hit.name)] ??= <int>{}).add(w);
+      }
+    }
+    if (conflictWeeks.isEmpty) {
+      return const _MultiWeekConflictSummary.empty();
+    }
+    final details = <_ConflictDetailGroup>[
+      for (final entry in grouped.entries)
+        _ConflictDetailGroup(
+          day: entry.key.$1,
+          courseName: entry.key.$2,
+          weeks: entry.value.toList()..sort(),
+        ),
+    ]..sort((a, b) {
+        final dayCmp = a.day.compareTo(b.day);
+        if (dayCmp != 0) return dayCmp;
+        final weekCmp = a.weeks.first.compareTo(b.weeks.first);
+        if (weekCmp != 0) return weekCmp;
+        return a.courseName.compareTo(b.courseName);
+      });
+    return _MultiWeekConflictSummary(
+      conflictWeeks: conflictWeeks,
+      courseNames: courseNames.toList(),
+      details: details,
+    );
   }
 
   Future<void> _save() async {
@@ -631,10 +700,8 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
             builder: (context, _, _) {
               final displayMaxW = _displayMaxWeek;
               final canExpandWeek = displayMaxW < maxExtendedWeekCap;
-              final sampleWeek = _weeks.contains(widget.model.week)
-                  ? widget.model.week
-                  : (_weeks.isEmpty ? widget.model.week : _weeks.first);
-              final conflicts = _conflictNamesInSampleWeek(sampleWeek);
+              final summary = _computeConflictSummary();
+              final showDetails = _showConflictDetails && summary.hasConflict;
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -657,13 +724,19 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
                     ),
                     onTap: _pickPeriod,
                   ),
-                  if (_days.isNotEmpty && _weeks.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 8),
-                    _ConflictStatusLine(
-                      conflicts: conflicts,
-                      idleText: '第$sampleWeek周该时段空闲',
-                    ),
-                  ],
+                  const SizedBox(height: 8),
+                  _MultiWeekConflictBar(
+                    selectedDayCount: _days.length,
+                    selectedWeeks: _weeks,
+                    summary: summary,
+                    expanded: showDetails,
+                    onToggleExpanded: summary.hasConflict
+                        ? () {
+                            _showConflictDetails = !showDetails;
+                            _slotRevision.value++;
+                          }
+                        : null,
+                  ),
                   const SizedBox(height: 16),
                   Row(
                     children: <Widget>[
@@ -704,6 +777,7 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
                       displayMaxWeek: displayMaxW,
                       canExpandWeek: canExpandWeek,
                       selectedWeeks: _weeks,
+                      occupiedWeeks: _occupiedWeeks,
                       onToggleWeek: _toggleWeek,
                       onExpandWeek: _expandWeek,
                     ),
@@ -981,52 +1055,49 @@ class _DaySelectorRow extends StatelessWidget {
       color: scheme.onSurface,
     );
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final totalWidth = constraints.maxWidth;
-        final cellWidth = (totalWidth - _gap * (_count - 1)) / _count;
-        return MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapUp: (details) {
-              if (cellWidth <= 0) return;
-              final step = cellWidth + _gap;
-              final idx = (details.localPosition.dx / step).floor();
-              if (idx < 0 || idx >= _count) return;
-              final localX = details.localPosition.dx - idx * step;
-              if (localX <= cellWidth) {
-                onToggleDay(idx + 1);
-              }
-            },
-            child: Row(
-              children: <Widget>[
-                for (var d = 1; d <= _count; d++) ...<Widget>[
-                  if (d > 1) const SizedBox(width: _gap),
-                  Expanded(
-                    child: DecoratedBox(
-                      decoration: selectedDays.contains(d)
-                          ? selectedDec
-                          : normalDec,
-                      child: SizedBox(
-                        height: _height,
-                        child: Center(
-                          child: Text(
-                            kDayLabels[d - 1],
-                            style: selectedDays.contains(d)
-                                ? selectedStyle
-                                : normalStyle,
-                          ),
-                        ),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapUp: (details) {
+          final box = context.findRenderObject() as RenderBox?;
+          final totalWidth = box?.size.width ?? 0;
+          final cellWidth = (totalWidth - _gap * (_count - 1)) / _count;
+          if (cellWidth <= 0) return;
+          final step = cellWidth + _gap;
+          final idx = (details.localPosition.dx / step).floor();
+          if (idx < 0 || idx >= _count) return;
+          final localX = details.localPosition.dx - idx * step;
+          if (localX <= cellWidth) {
+            onToggleDay(idx + 1);
+          }
+        },
+        child: Row(
+          children: <Widget>[
+            for (var d = 1; d <= _count; d++) ...<Widget>[
+              if (d > 1) const SizedBox(width: _gap),
+              Expanded(
+                child: DecoratedBox(
+                  decoration: selectedDays.contains(d)
+                      ? selectedDec
+                      : normalDec,
+                  child: SizedBox(
+                    height: _height,
+                    child: Center(
+                      child: Text(
+                        kDayLabels[d - 1],
+                        style: selectedDays.contains(d)
+                            ? selectedStyle
+                            : normalStyle,
                       ),
                     ),
                   ),
-                ],
-              ],
-            ),
-          ),
-        );
-      },
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }
@@ -1038,6 +1109,7 @@ class _WeekGrid extends StatelessWidget {
     required this.displayMaxWeek,
     required this.canExpandWeek,
     required this.selectedWeeks,
+    required this.occupiedWeeks,
     required this.onToggleWeek,
     required this.onExpandWeek,
   });
@@ -1045,6 +1117,7 @@ class _WeekGrid extends StatelessWidget {
   final int displayMaxWeek;
   final bool canExpandWeek;
   final Set<int> selectedWeeks;
+  final Set<int> occupiedWeeks;
   final ValueChanged<int> onToggleWeek;
   final VoidCallback onExpandWeek;
 
@@ -1055,6 +1128,7 @@ class _WeekGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final colors = AppColors.of(context);
     final radius = BorderRadius.circular(AppRadius.small);
     final selectedDec = BoxDecoration(
       color: scheme.primary,
@@ -1086,6 +1160,21 @@ class _WeekGrid extends StatelessWidget {
       fontWeight: FontWeight.w500,
       color: scheme.primary,
     );
+    final normalDot = DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.conflictDot,
+        shape: BoxShape.circle,
+      ),
+      child: const SizedBox(width: 5, height: 5),
+    );
+    final selectedDot = DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.conflictDot,
+        shape: BoxShape.circle,
+        border: Border.all(color: scheme.onPrimary, width: 0.9),
+      ),
+      child: const SizedBox(width: 6, height: 6),
+    );
 
     final total = displayMaxWeek + (canExpandWeek ? 1 : 0);
     final rows = (total + _columns - 1) ~/ _columns;
@@ -1103,62 +1192,72 @@ class _WeekGrid extends StatelessWidget {
       }
       final w = index + 1;
       final selected = selectedWeeks.contains(w);
+      final occupied = occupiedWeeks.contains(w);
+      final label = Center(
+        child: Text('$w', style: selected ? selectedStyle : normalStyle),
+      );
       return DecoratedBox(
         decoration: selected ? selectedDec : normalDec,
         child: SizedBox(
           height: _cellHeight,
-          child: Center(
-            child: Text('$w', style: selected ? selectedStyle : normalStyle),
-          ),
+          child: occupied
+              ? Stack(
+                  children: <Widget>[
+                    label,
+                    Positioned(
+                      top: 3,
+                      right: 3,
+                      child: selected ? selectedDot : normalDot,
+                    ),
+                  ],
+                )
+              : label,
         ),
       );
     }
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final totalWidth = constraints.maxWidth;
-        final cellWidth = (totalWidth - _gap * (_columns - 1)) / _columns;
-        return MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapUp: (details) {
-              if (cellWidth <= 0) return;
-              final stepX = cellWidth + _gap;
-              final stepY = _cellHeight + _gap;
-              final col = (details.localPosition.dx / stepX).floor();
-              final row = (details.localPosition.dy / stepY).floor();
-              if (col < 0 || col >= _columns || row < 0 || row >= rows) return;
-              final localX = details.localPosition.dx - col * stepX;
-              final localY = details.localPosition.dy - row * stepY;
-              if (localX > cellWidth || localY > _cellHeight) return;
-              final index = row * _columns + col;
-              if (index >= total) return;
-              if (index == displayMaxWeek) {
-                onExpandWeek();
-              } else {
-                onToggleWeek(index + 1);
-              }
-            },
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                for (var r = 0; r < rows; r++) ...<Widget>[
-                  if (r > 0) const SizedBox(height: _gap),
-                  Row(
-                    children: <Widget>[
-                      for (var c = 0; c < _columns; c++) ...<Widget>[
-                        if (c > 0) const SizedBox(width: _gap),
-                        Expanded(child: buildCell(r * _columns + c)),
-                      ],
-                    ],
-                  ),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapUp: (details) {
+          final box = context.findRenderObject() as RenderBox?;
+          final totalWidth = box?.size.width ?? 0;
+          final cellWidth = (totalWidth - _gap * (_columns - 1)) / _columns;
+          if (cellWidth <= 0) return;
+          final stepX = cellWidth + _gap;
+          final stepY = _cellHeight + _gap;
+          final col = (details.localPosition.dx / stepX).floor();
+          final row = (details.localPosition.dy / stepY).floor();
+          if (col < 0 || col >= _columns || row < 0 || row >= rows) return;
+          final localX = details.localPosition.dx - col * stepX;
+          final localY = details.localPosition.dy - row * stepY;
+          if (localX > cellWidth || localY > _cellHeight) return;
+          final index = row * _columns + col;
+          if (index >= total) return;
+          if (index == displayMaxWeek) {
+            onExpandWeek();
+          } else {
+            onToggleWeek(index + 1);
+          }
+        },
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            for (var r = 0; r < rows; r++) ...<Widget>[
+              if (r > 0) const SizedBox(height: _gap),
+              Row(
+                children: <Widget>[
+                  for (var c = 0; c < _columns; c++) ...<Widget>[
+                    if (c > 0) const SizedBox(width: _gap),
+                    Expanded(child: buildCell(r * _columns + c)),
+                  ],
                 ],
-              ],
-            ),
-          ),
-        );
-      },
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }
@@ -1190,6 +1289,213 @@ class _TextQuickAction extends StatelessWidget {
   );
 }
 
+class _ConflictDetailGroup {
+  const _ConflictDetailGroup({
+    required this.day,
+    required this.courseName,
+    required this.weeks,
+  });
+
+  final int day;
+  final String courseName;
+  final List<int> weeks;
+}
+
+class _MultiWeekConflictSummary {
+  const _MultiWeekConflictSummary({
+    required this.conflictWeeks,
+    required this.courseNames,
+    required this.details,
+  });
+
+  const _MultiWeekConflictSummary.empty()
+    : conflictWeeks = const <int>[],
+      courseNames = const <String>[],
+      details = const <_ConflictDetailGroup>[];
+
+  final List<int> conflictWeeks;
+  final List<String> courseNames;
+  final List<_ConflictDetailGroup> details;
+
+  bool get hasConflict => conflictWeeks.isNotEmpty;
+}
+
+String _clipCourseName(String name, {required int maxChars}) {
+  final runes = name.runes;
+  if (runes.length <= maxChars) return name;
+  return '${String.fromCharCodes(runes.take(maxChars))}…';
+}
+
+String _formatMultiWeekConflictLine({
+  required Set<int> selectedWeeks,
+  required _MultiWeekConflictSummary summary,
+}) {
+  final count = summary.conflictWeeks.length;
+  final names = summary.courseNames;
+  if (count == 1) {
+    final week = summary.conflictWeeks.first;
+    if (names.length == 1) {
+      final first = _clipCourseName(names.first, maxChars: 8);
+      return '第$week周与「$first」叠卡';
+    }
+    final first = _clipCourseName(names.first, maxChars: 6);
+    return '第$week周与「$first」等${names.length}门叠卡';
+  }
+  final allConflict = count == selectedWeeks.length;
+  if (names.length == 1) {
+    final first = _clipCourseName(names.first, maxChars: 8);
+    return allConflict ? '所选$count周均与「$first」叠卡' : '共$count周与「$first」叠卡';
+  }
+  final first = _clipCourseName(names.first, maxChars: 6);
+  return allConflict
+      ? '所选$count周均有冲突（$first等${names.length}门）'
+      : '共$count周有冲突（$first等${names.length}门）';
+}
+
+class _MultiWeekConflictBar extends StatelessWidget {
+  const _MultiWeekConflictBar({
+    required this.selectedDayCount,
+    required this.selectedWeeks,
+    required this.summary,
+    required this.expanded,
+    this.onToggleExpanded,
+  });
+
+  final int selectedDayCount;
+  final Set<int> selectedWeeks;
+  final _MultiWeekConflictSummary summary;
+  final bool expanded;
+  final VoidCallback? onToggleExpanded;
+
+  static const int _maxVisibleDetailRows = 6;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = AppColors.of(context);
+
+    final IconData icon;
+    final Color color;
+    final String text;
+    if (selectedDayCount == 0 || selectedWeeks.isEmpty) {
+      icon = Icons.info_outline_rounded;
+      color = theme.hintColor;
+      text = selectedDayCount == 0 && selectedWeeks.isEmpty
+          ? '请选择上课星期与周次'
+          : (selectedDayCount == 0 ? '请选择上课星期' : '请选择上课周次');
+    } else if (!summary.hasConflict) {
+      icon = Icons.check_circle_outline_rounded;
+      color = colors.success;
+      text = selectedWeeks.length == 1
+          ? '第${selectedWeeks.first}周该时段空闲'
+          : '所选${selectedWeeks.length}周均空闲';
+    } else {
+      icon = Icons.layers_outlined;
+      color = colors.warning;
+      text = _formatMultiWeekConflictLine(
+        selectedWeeks: selectedWeeks,
+        summary: summary,
+      );
+    }
+
+    final headerRow = Row(
+      children: <Widget>[
+        Icon(icon, size: 14, color: color),
+        const SizedBox(width: 5),
+        Expanded(
+          child: Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall?.copyWith(color: color),
+          ),
+        ),
+        if (onToggleExpanded != null) ...<Widget>[
+          const SizedBox(width: 6),
+          Text(
+            expanded ? '收起' : '明细',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: color,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          Icon(
+            expanded
+                ? Icons.keyboard_arrow_up_rounded
+                : Icons.keyboard_arrow_down_rounded,
+            size: 16,
+            color: color,
+          ),
+        ],
+      ],
+    );
+
+    final header = onToggleExpanded == null
+        ? headerRow
+        : MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onToggleExpanded,
+              child: headerRow,
+            ),
+          );
+
+    if (!expanded || !summary.hasConflict) return header;
+
+    final showDayPrefix = selectedDayCount > 1;
+    final visible = summary.details.take(_maxVisibleDetailRows).toList();
+    final remaining = summary.details.length - visible.length;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        header,
+        const SizedBox(height: 6),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            color: colors.warning.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(AppRadius.small),
+            border: Border.all(color: colors.warning.withValues(alpha: 0.25)),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                for (var i = 0; i < visible.length; i++) ...<Widget>[
+                  if (i > 0) const SizedBox(height: 4),
+                  Text(
+                    showDayPrefix
+                        ? '周${kDayLabels[visible[i].day - 1]} · ${compressWeeks(visible[i].weeks)} · ${visible[i].courseName}'
+                        : '${compressWeeks(visible[i].weeks)} · ${visible[i].courseName}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.warning,
+                    ),
+                  ),
+                ],
+                if (remaining > 0) ...<Widget>[
+                  const SizedBox(height: 4),
+                  Text(
+                    '另有 $remaining 项冲突…',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.warning.withValues(alpha: 0.8),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _ConflictStatusLine extends StatelessWidget {
   const _ConflictStatusLine({required this.conflicts, required this.idleText});
 
@@ -1212,6 +1518,8 @@ class _ConflictStatusLine extends StatelessWidget {
         Expanded(
           child: Text(
             isIdle ? idleText : '将与「${conflicts.join('、')}」叠卡显示',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodySmall?.copyWith(
               color: isIdle ? colors.success : colors.warning,
             ),

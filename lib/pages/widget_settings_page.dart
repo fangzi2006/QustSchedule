@@ -1116,13 +1116,7 @@ class _KindSegmentedHeader extends StatelessWidget {
                   borderRadius: BorderRadius.circular(AppRadius.pill),
                   filled: false,
                   onTap: () => onSelect(kind),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    curve: Curves.easeOutCubic,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
+                  child: DecoratedBox(
                     decoration: BoxDecoration(
                       color: active
                           ? scheme.primaryContainer
@@ -1135,19 +1129,25 @@ class _KindSegmentedHeader extends StatelessWidget {
                       ),
                       boxShadow: _kPillShadows,
                     ),
-                    child: Center(
-                      child: Text(
-                        kind.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: active
-                              ? FontWeight.w600
-                              : FontWeight.w500,
-                          color: active
-                              ? scheme.onPrimaryContainer
-                              : scheme.onSurface,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      child: Center(
+                        child: Text(
+                          kind.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: active
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                            color: active
+                                ? scheme.onPrimaryContainer
+                                : scheme.onSurface,
+                          ),
                         ),
                       ),
                     ),
@@ -1233,39 +1233,37 @@ class _PresetStrip extends StatelessWidget {
     return SingleChildScrollView(
       clipBehavior: Clip.none,
       scrollDirection: Axis.horizontal,
-      child: IntrinsicHeight(
-        child: _ZOrderedRow(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            for (var index = 0; index < widgetStylePresets.length; index++) ...[
-              if (index > 0) const SizedBox(width: 8),
-              _ZOrderedItem(
-                child: () {
-                  final spec = widgetStylePresets[index];
-                  final active = currentPreset == spec.preset;
-                  return TactileSurfaceButton(
-                    minSize: const Size(0, 56),
-                    borderRadius: BorderRadius.circular(AppRadius.medium),
-                    filled: false,
-                    onTap: () => onSelect(spec.preset),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 160),
-                      curve: Curves.easeOutCubic,
+      child: _ZOrderedRow(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          for (var index = 0; index < widgetStylePresets.length; index++) ...[
+            if (index > 0) const SizedBox(width: 8),
+            _ZOrderedItem(
+              child: () {
+                final spec = widgetStylePresets[index];
+                final active = currentPreset == spec.preset;
+                return TactileSurfaceButton(
+                  minSize: const Size(0, 56),
+                  borderRadius: BorderRadius.circular(AppRadius.medium),
+                  filled: false,
+                  onTap: () => onSelect(spec.preset),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: active
+                          ? scheme.primaryContainer
+                          : scheme.surfaceContainerLowest,
+                      borderRadius: BorderRadius.circular(AppRadius.medium),
+                      border: Border.all(
+                        color: active
+                            ? scheme.primary.withValues(alpha: 0.16)
+                            : scheme.outlineVariant.withValues(alpha: 0.28),
+                      ),
+                      boxShadow: _kPresetShadows,
+                    ),
+                    child: Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 14,
                         vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: active
-                            ? scheme.primaryContainer
-                            : scheme.surfaceContainerLowest,
-                        borderRadius: BorderRadius.circular(AppRadius.medium),
-                        border: Border.all(
-                          color: active
-                              ? scheme.primary.withValues(alpha: 0.16)
-                              : scheme.outlineVariant.withValues(alpha: 0.28),
-                        ),
-                        boxShadow: _kPresetShadows,
                       ),
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
@@ -1297,12 +1295,12 @@ class _PresetStrip extends StatelessWidget {
                         ],
                       ),
                     ),
-                  );
-                }(),
-              ),
-            ],
+                  ),
+                );
+              }(),
+            ),
           ],
-        ),
+        ],
       ),
     );
   }
