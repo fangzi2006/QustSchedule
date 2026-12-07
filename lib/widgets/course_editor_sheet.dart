@@ -4,6 +4,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../src/app_model.dart';
+import '../src/route_settled.dart';
 import '../src/schedule_engine/projection_engine.dart';
 import '../src/schedule_engine/schedule_overlay.dart';
 import '../src/term_calendar.dart';
@@ -308,8 +309,12 @@ class _OfficialCourseEditorSheetState
                     ),
                     const SizedBox(height: 8),
                     _ConflictStatusLine(
-                      conflicts: conflicts,
-                      idleText: '该时段空闲',
+                      tone: conflicts.isEmpty
+                          ? _SlotTone.idle
+                          : _SlotTone.conflict,
+                      text: conflicts.isEmpty
+                          ? '该时段空闲'
+                          : '将与「${conflicts.join('、')}」叠卡显示',
                     ),
                     const SizedBox(height: 14),
                   ],
@@ -415,7 +420,9 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
       const <int, List<({int day, String name})>>{};
   Set<int> _occupiedWeeks = const <int>{};
   bool _occupiedDirty = true;
+  bool _allWeeksWarmed = false;
   bool _showConflictDetails = false;
+  RouteSettledHandle? _settleHandle;
 
   bool get _isEditing => widget.initial != null;
 
@@ -451,7 +458,23 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _settleHandle ??= scheduleAfterRouteSettled(
+      context: context,
+      isMounted: () => mounted,
+      task: () {
+        if (_allWeeksWarmed) return;
+        _allWeeksWarmed = true;
+        _occupiedDirty = true;
+        _slotRevision.value++;
+      },
+    );
+  }
+
+  @override
   void dispose() {
+    _settleHandle?.cancel();
     _slotRevision.dispose();
     _nameCtrl.dispose();
     _locationCtrl.dispose();
@@ -470,6 +493,7 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
     if (picked == null || !mounted) return;
     _startPeriod = picked.start;
     _endPeriod = picked.end;
+    _allWeeksWarmed = true;
     _occupiedDirty = true;
     _slotRevision.value++;
   }
@@ -482,6 +506,7 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
     } else {
       _days.add(d);
     }
+    _allWeeksWarmed = true;
     _occupiedDirty = true;
     _slotRevision.value++;
   }
@@ -492,17 +517,26 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
     } else {
       _weeks.add(w);
     }
+    if (!_allWeeksWarmed) {
+      _allWeeksWarmed = true;
+      _occupiedDirty = true;
+    }
     _slotRevision.value++;
   }
 
   void _setWeeks(Set<int> next) {
     _weeks = next;
+    if (!_allWeeksWarmed) {
+      _allWeeksWarmed = true;
+      _occupiedDirty = true;
+    }
     _slotRevision.value++;
   }
 
   void _expandWeek() {
     if (_displayMaxWeek >= maxExtendedWeekCap) return;
     _displayMaxWeek++;
+    _allWeeksWarmed = true;
     _occupiedDirty = true;
     _slotRevision.value++;
   }
@@ -517,66 +551,89 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
     }
     final byWeek = <int, List<({int day, String name})>>{};
     final editId = widget.initial?.id;
-    for (var w = 1; w <= _displayMaxWeek; w++) {
-      final view = widget.model.scheduleState.resolvedWeekFor(w);
-      List<({int day, String name})>? hits;
-      for (final other in view.items) {
-        if (editId != null && other.customCourseId == editId) continue;
-        if (!_days.contains(other.day)) continue;
-        if (!(other.endPeriod < _startPeriod ||
-            other.startPeriod > _endPeriod)) {
-          (hits ??= <({int day, String name})>[]).add((
-            day: other.day,
-            name: other.name,
-          ));
-        }
-      }
-      if (hits != null) {
-        byWeek[w] = hits;
-      }
+    // 首帧滑入期间仅查已选周次（通常即当前已缓存周），避开入场动画期集中投影全学期。
+    final targetWeeks = _allWeeksWarmed
+        ? Iterable<int>.generate(_displayMaxWeek, (i) => i + 1)
+        : _weeks;
+    for (final w in targetWeeks) {
+      final hits = <({int day, String name})>[
+        for (final other in widget.model.scheduleState.resolvedWeekFor(w).items)
+          if ((editId == null || other.customCourseId != editId) &&
+              _days.contains(other.day) &&
+              !(other.endPeriod < _startPeriod ||
+                  other.startPeriod > _endPeriod))
+            (day: other.day, name: other.name),
+      ];
+      if (hits.isNotEmpty) byWeek[w] = hits;
     }
     _occupiedByWeek = byWeek;
     _occupiedWeeks = byWeek.keys.toSet();
   }
 
-  _MultiWeekConflictSummary _computeConflictSummary() {
+  ({String text, _SlotTone tone, bool hasConflict, List<String> details})
+  _buildConflictFeedback() {
     _ensureOccupiedCache();
-    if (_days.isEmpty || _weeks.isEmpty || _occupiedByWeek.isEmpty) {
-      return const _MultiWeekConflictSummary.empty();
+    if (_days.isEmpty || _weeks.isEmpty) {
+      return (
+        text: _days.isEmpty && _weeks.isEmpty
+            ? '请选择上课星期与周次'
+            : (_days.isEmpty ? '请选择上课星期' : '请选择上课周次'),
+        tone: _SlotTone.hint,
+        hasConflict: false,
+        details: const <String>[],
+      );
     }
-    final selectedSorted = _weeks.toList()..sort();
     final conflictWeeks = <int>[];
-    final courseNames = <String>{};
-    final grouped = <(int, String), Set<int>>{};
-    for (final w in selectedSorted) {
+    final names = <String>{};
+    final grouped = _showConflictDetails ? <(int, String), List<int>>{} : null;
+    for (final w in _weeks.toList()..sort()) {
       final hits = _occupiedByWeek[w];
-      if (hits == null || hits.isEmpty) continue;
+      if (hits == null) continue;
       conflictWeeks.add(w);
       for (final hit in hits) {
-        courseNames.add(hit.name);
-        (grouped[(hit.day, hit.name)] ??= <int>{}).add(w);
+        names.add(hit.name);
+        if (grouped != null) {
+          final list = grouped[(hit.day, hit.name)] ??= <int>[];
+          if (list.isEmpty || list.last != w) list.add(w);
+        }
       }
     }
     if (conflictWeeks.isEmpty) {
-      return const _MultiWeekConflictSummary.empty();
+      return (
+        text: _weeks.length == 1
+            ? '第${_weeks.first}周该时段空闲'
+            : '所选${_weeks.length}周均空闲',
+        tone: _SlotTone.idle,
+        hasConflict: false,
+        details: const <String>[],
+      );
     }
-    final details = <_ConflictDetailGroup>[
-      for (final entry in grouped.entries)
-        _ConflictDetailGroup(
-          day: entry.key.$1,
-          courseName: entry.key.$2,
-          weeks: entry.value.toList()..sort(),
-        ),
-    ]..sort((a, b) {
-        final dayCmp = a.day.compareTo(b.day);
-        if (dayCmp != 0) return dayCmp;
-        final weekCmp = a.weeks.first.compareTo(b.weeks.first);
-        if (weekCmp != 0) return weekCmp;
-        return a.courseName.compareTo(b.courseName);
-      });
-    return _MultiWeekConflictSummary(
-      conflictWeeks: conflictWeeks,
-      courseNames: courseNames.toList(),
+    final details = <String>[];
+    if (grouped != null) {
+      final entries = grouped.entries.toList()
+        ..sort((a, b) {
+          final d = a.key.$1.compareTo(b.key.$1);
+          if (d != 0) return d;
+          final w = a.value.first.compareTo(b.value.first);
+          return w != 0 ? w : a.key.$2.compareTo(b.key.$2);
+        });
+      final showDay = _days.length > 1;
+      for (final e in entries) {
+        details.add(
+          showDay
+              ? '周${kDayLabels[e.key.$1 - 1]} · ${compressWeeks(e.value)} · ${e.key.$2}'
+              : '${compressWeeks(e.value)} · ${e.key.$2}',
+        );
+      }
+    }
+    return (
+      text: _formatMultiWeekConflict(
+        selectedCount: _weeks.length,
+        conflictWeeks: conflictWeeks,
+        courseNames: names.toList(),
+      ),
+      tone: _SlotTone.conflict,
+      hasConflict: true,
       details: details,
     );
   }
@@ -700,8 +757,8 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
             builder: (context, _, _) {
               final displayMaxW = _displayMaxWeek;
               final canExpandWeek = displayMaxW < maxExtendedWeekCap;
-              final summary = _computeConflictSummary();
-              final showDetails = _showConflictDetails && summary.hasConflict;
+              final feedback = _buildConflictFeedback();
+              final expanded = _showConflictDetails && feedback.hasConflict;
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -725,14 +782,14 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
                     onTap: _pickPeriod,
                   ),
                   const SizedBox(height: 8),
-                  _MultiWeekConflictBar(
-                    selectedDayCount: _days.length,
-                    selectedWeeks: _weeks,
-                    summary: summary,
-                    expanded: showDetails,
-                    onToggleExpanded: summary.hasConflict
+                  _ConflictStatusLine(
+                    tone: feedback.tone,
+                    text: feedback.text,
+                    detailLines: feedback.details,
+                    expanded: expanded,
+                    onToggleExpanded: feedback.hasConflict
                         ? () {
-                            _showConflictDetails = !showDetails;
+                            _showConflictDetails = !expanded;
                             _slotRevision.value++;
                           }
                         : null,
@@ -1289,116 +1346,60 @@ class _TextQuickAction extends StatelessWidget {
   );
 }
 
-class _ConflictDetailGroup {
-  const _ConflictDetailGroup({
-    required this.day,
-    required this.courseName,
-    required this.weeks,
-  });
+enum _SlotTone { hint, idle, conflict }
 
-  final int day;
-  final String courseName;
-  final List<int> weeks;
-}
+String _clipName(String s, int max) =>
+    s.runes.length <= max ? s : '${String.fromCharCodes(s.runes.take(max))}…';
 
-class _MultiWeekConflictSummary {
-  const _MultiWeekConflictSummary({
-    required this.conflictWeeks,
-    required this.courseNames,
-    required this.details,
-  });
-
-  const _MultiWeekConflictSummary.empty()
-    : conflictWeeks = const <int>[],
-      courseNames = const <String>[],
-      details = const <_ConflictDetailGroup>[];
-
-  final List<int> conflictWeeks;
-  final List<String> courseNames;
-  final List<_ConflictDetailGroup> details;
-
-  bool get hasConflict => conflictWeeks.isNotEmpty;
-}
-
-String _clipCourseName(String name, {required int maxChars}) {
-  final runes = name.runes;
-  if (runes.length <= maxChars) return name;
-  return '${String.fromCharCodes(runes.take(maxChars))}…';
-}
-
-String _formatMultiWeekConflictLine({
-  required Set<int> selectedWeeks,
-  required _MultiWeekConflictSummary summary,
+String _formatMultiWeekConflict({
+  required int selectedCount,
+  required List<int> conflictWeeks,
+  required List<String> courseNames,
 }) {
-  final count = summary.conflictWeeks.length;
-  final names = summary.courseNames;
-  if (count == 1) {
-    final week = summary.conflictWeeks.first;
-    if (names.length == 1) {
-      final first = _clipCourseName(names.first, maxChars: 8);
-      return '第$week周与「$first」叠卡';
-    }
-    final first = _clipCourseName(names.first, maxChars: 6);
-    return '第$week周与「$first」等${names.length}门叠卡';
+  final n = conflictWeeks.length;
+  final single = courseNames.length == 1;
+  final first = _clipName(courseNames.first, single ? 8 : 6);
+  if (n == 1) {
+    final w = conflictWeeks.first;
+    return single
+        ? '第$w周与「$first」叠卡'
+        : '第$w周与「$first」等${courseNames.length}门叠卡';
   }
-  final allConflict = count == selectedWeeks.length;
-  if (names.length == 1) {
-    final first = _clipCourseName(names.first, maxChars: 8);
-    return allConflict ? '所选$count周均与「$first」叠卡' : '共$count周与「$first」叠卡';
-  }
-  final first = _clipCourseName(names.first, maxChars: 6);
-  return allConflict
-      ? '所选$count周均有冲突（$first等${names.length}门）'
-      : '共$count周有冲突（$first等${names.length}门）';
+  final prefix = n == selectedCount ? '所选$n周均' : '共$n周';
+  return single
+      ? '$prefix与「$first」叠卡'
+      : '$prefix有冲突（$first等${courseNames.length}门）';
 }
 
-class _MultiWeekConflictBar extends StatelessWidget {
-  const _MultiWeekConflictBar({
-    required this.selectedDayCount,
-    required this.selectedWeeks,
-    required this.summary,
-    required this.expanded,
+class _ConflictStatusLine extends StatelessWidget {
+  const _ConflictStatusLine({
+    required this.tone,
+    required this.text,
+    this.detailLines = const <String>[],
+    this.expanded = false,
     this.onToggleExpanded,
   });
 
-  final int selectedDayCount;
-  final Set<int> selectedWeeks;
-  final _MultiWeekConflictSummary summary;
+  final _SlotTone tone;
+  final String text;
+  final List<String> detailLines;
   final bool expanded;
   final VoidCallback? onToggleExpanded;
 
-  static const int _maxVisibleDetailRows = 6;
+  static const int _maxVisibleDetails = 6;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = AppColors.of(context);
+    final (icon, color) = switch (tone) {
+      _SlotTone.hint => (Icons.info_outline_rounded, theme.hintColor),
+      _SlotTone.idle => (Icons.check_circle_outline_rounded, colors.success),
+      _SlotTone.conflict => (Icons.layers_outlined, colors.warning),
+    };
+    final style = theme.textTheme.bodySmall?.copyWith(color: color);
 
-    final IconData icon;
-    final Color color;
-    final String text;
-    if (selectedDayCount == 0 || selectedWeeks.isEmpty) {
-      icon = Icons.info_outline_rounded;
-      color = theme.hintColor;
-      text = selectedDayCount == 0 && selectedWeeks.isEmpty
-          ? '请选择上课星期与周次'
-          : (selectedDayCount == 0 ? '请选择上课星期' : '请选择上课周次');
-    } else if (!summary.hasConflict) {
-      icon = Icons.check_circle_outline_rounded;
-      color = colors.success;
-      text = selectedWeeks.length == 1
-          ? '第${selectedWeeks.first}周该时段空闲'
-          : '所选${selectedWeeks.length}周均空闲';
-    } else {
-      icon = Icons.layers_outlined;
-      color = colors.warning;
-      text = _formatMultiWeekConflictLine(
-        selectedWeeks: selectedWeeks,
-        summary: summary,
-      );
-    }
-
-    final headerRow = Row(
+    Widget header = Row(
       children: <Widget>[
         Icon(icon, size: 14, color: color),
         const SizedBox(width: 5),
@@ -1407,17 +1408,14 @@ class _MultiWeekConflictBar extends StatelessWidget {
             text,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodySmall?.copyWith(color: color),
+            style: style,
           ),
         ),
         if (onToggleExpanded != null) ...<Widget>[
           const SizedBox(width: 6),
           Text(
             expanded ? '收起' : '明细',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: color,
-              fontWeight: FontWeight.w500,
-            ),
+            style: style?.copyWith(fontWeight: FontWeight.w500),
           ),
           Icon(
             expanded
@@ -1429,24 +1427,20 @@ class _MultiWeekConflictBar extends StatelessWidget {
         ],
       ],
     );
+    if (onToggleExpanded != null) {
+      header = MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onToggleExpanded,
+          child: header,
+        ),
+      );
+    }
+    if (!expanded || detailLines.isEmpty) return header;
 
-    final header = onToggleExpanded == null
-        ? headerRow
-        : MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: onToggleExpanded,
-              child: headerRow,
-            ),
-          );
-
-    if (!expanded || !summary.hasConflict) return header;
-
-    final showDayPrefix = selectedDayCount > 1;
-    final visible = summary.details.take(_maxVisibleDetailRows).toList();
-    final remaining = summary.details.length - visible.length;
-
+    final visible = detailLines.take(_maxVisibleDetails).toList();
+    final remaining = detailLines.length - visible.length;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1468,60 +1462,22 @@ class _MultiWeekConflictBar extends StatelessWidget {
                 for (var i = 0; i < visible.length; i++) ...<Widget>[
                   if (i > 0) const SizedBox(height: 4),
                   Text(
-                    showDayPrefix
-                        ? '周${kDayLabels[visible[i].day - 1]} · ${compressWeeks(visible[i].weeks)} · ${visible[i].courseName}'
-                        : '${compressWeeks(visible[i].weeks)} · ${visible[i].courseName}',
+                    visible[i],
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.warning,
-                    ),
+                    style: style,
                   ),
                 ],
                 if (remaining > 0) ...<Widget>[
                   const SizedBox(height: 4),
                   Text(
                     '另有 $remaining 项冲突…',
-                    style: theme.textTheme.bodySmall?.copyWith(
+                    style: style?.copyWith(
                       color: colors.warning.withValues(alpha: 0.8),
                     ),
                   ),
                 ],
               ],
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _ConflictStatusLine extends StatelessWidget {
-  const _ConflictStatusLine({required this.conflicts, required this.idleText});
-
-  final List<String> conflicts;
-  final String idleText;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = AppColors.of(context);
-    final isIdle = conflicts.isEmpty;
-    return Row(
-      children: <Widget>[
-        Icon(
-          isIdle ? Icons.check_circle_outline_rounded : Icons.layers_outlined,
-          size: 14,
-          color: isIdle ? colors.success : colors.warning,
-        ),
-        const SizedBox(width: 5),
-        Expanded(
-          child: Text(
-            isIdle ? idleText : '将与「${conflicts.join('、')}」叠卡显示',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: isIdle ? colors.success : colors.warning,
             ),
           ),
         ),

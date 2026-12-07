@@ -114,7 +114,7 @@
 | [`lib/widgets/calibrate_sheet.dart`](../../lib/widgets/calibrate_sheet.dart) | `showCalibrateSheet()` | 学期周次校准底部抽屉（供课表页与设置页共享） |
 | [`lib/widgets/course_tile.dart`](../../lib/widgets/course_tile.dart) | `CourseBlock`, `CourseBlockLayoutSnapshot` | 课表卡片（`TextPainter` 求解器 + 512 LRU + 空闲预热 + 叠卡与同步冲突徽标） |
 | [`lib/widgets/course_detail_sheet.dart`](../../lib/widgets/course_detail_sheet.dart) | `showEntryDetails()`, `showResolvedCourseDetails()`, `showExamDetails()`, `resolveOfficialBase()`, `compressWeeks()` | 课程/考试详情、教务原课基线解析与原地编辑/隐藏/还原底部抽屉 |
-| [`lib/widgets/course_editor_sheet.dart`](../../lib/widgets/course_editor_sheet.dart) | `showOfficialCourseEditorSheet()`, `showCustomCourseEditorSheet()` | 统一课程编辑抽屉（单次/整门课切换、节次快捷胶囊、实时冲突反馈、自建课/日程） |
+| [`lib/widgets/course_editor_sheet.dart`](../../lib/widgets/course_editor_sheet.dart) | `showOfficialCourseEditorSheet()`, `showCustomCourseEditorSheet()` | 统一课程编辑抽屉（单次/整门课切换、节次快捷胶囊、多周全量冲突摘要与周次圆点、自建课/日程） |
 | [`lib/widgets/overlap_and_conflict_sheets.dart`](../../lib/widgets/overlap_and_conflict_sheets.dart) | `showOverlapClusterSheet()`, `showDayOverrideEditorSheet()`, `showSyncConflictCenterSheet()` | 重叠叠卡选择器（支持置顶）、放假/整天调课编辑抽屉、数据同步冲突三方对照决策抽屉 |
 | [`lib/widgets/semester_calendar_picker.dart`](../../lib/widgets/semester_calendar_picker.dart) | `showSemesterDatePicker()` | 带学期周次与有课圆点的月历选择抽屉 |
 | [`lib/widgets/week_pager.dart`](../../lib/widgets/week_pager.dart) | `WeekPager`, `WeekPagerController` | 周视图翻页器（跨 4+ 周 180ms 跳页 + 邻周预热） |

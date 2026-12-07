@@ -1577,5 +1577,102 @@ void main() {
       await tester.pumpAndSettle();
       expect(model.maxWeek, 19);
     });
+
+    testWidgets('添加自定义课程抽屉全量检测多周冲突、截断长课名、支持展开明细并防空态跳动', (tester) async {
+      final model = buildModel();
+      addTearDown(model.dispose);
+      model.hydrateForTest(
+        schedule: const Schedule(
+          termId: '2026-2027-1',
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[
+            ScheduleEntry(
+              id: 'e_tue_long',
+              name: '高等数学与工程线性代数综合实验',
+              teacher: '王老师',
+              location: 'A101',
+              day: 2,
+              startPeriod: 1,
+              endPeriod: 2,
+              weeks: <int>[2, 3, 4],
+            ),
+            ScheduleEntry(
+              id: 'e_thu_other',
+              name: '大学英语',
+              teacher: '赵老师',
+              location: 'B203',
+              day: 4,
+              startPeriod: 1,
+              endPeriod: 2,
+              weeks: <int>[4, 5],
+            ),
+          ],
+        ),
+        week: 1,
+        termStart: DateTime(2026, 8, 31),
+      );
+
+      await tester.pumpWidget(
+        wrap(
+          Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => showCustomCourseEditorSheet(
+                  context,
+                  model: model,
+                  prefillDay: 2,
+                  prefillStartPeriod: 1,
+                  prefillWeek: 1,
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+
+      // 1) 仅选第 1 周且无冲突：显示单周空闲
+      expect(find.text('第1周该时段空闲'), findsOneWidget);
+
+      // 2) 全选 1..18 周：第 1 周虽空，但 2-4 周有长课名冲突，不能误报空闲
+      await tester.ensureVisible(find.text('全选'));
+      await tester.tap(find.text('全选'));
+      await tester.pumpAndSettle();
+      expect(find.text('共3周与「高等数学与工程线…」叠卡'), findsOneWidget);
+      expect(find.text('明细'), findsOneWidget);
+
+      // 3) 点击明细展开：单选星期时不带「周X」前缀
+      await tester.tap(find.text('明细'));
+      await tester.pumpAndSettle();
+      expect(find.text('收起'), findsOneWidget);
+      expect(find.text('2-4 周 · 高等数学与工程线性代数综合实验'), findsOneWidget);
+
+      // 4) 追加勾选周四：多门课冲突 + 明细带星期前缀
+      await tester.ensureVisible(find.text('四'));
+      await tester.tap(find.text('四'));
+      await tester.pumpAndSettle();
+      expect(find.text('共4周有冲突（高等数学与工…等2门）'), findsOneWidget);
+      expect(find.text('周二 · 2-4 周 · 高等数学与工程线性代数综合实验'), findsOneWidget);
+      expect(find.text('周四 · 4-5 周 · 大学英语'), findsOneWidget);
+
+      // 5) 切回单选空闲周（第 1 周）与未选周态：状态条不消失（防抖动）
+      await tester.tap(find.text('本周'));
+      await tester.pumpAndSettle();
+      expect(find.text('第1周该时段空闲'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('1'));
+      await tester.tap(find.text('1'));
+      await tester.pumpAndSettle();
+      expect(find.text('请选择上课周次'), findsOneWidget);
+
+      // 6) 选两周且均空闲（第 6、7 周）：正向多周空闲提示
+      await tester.tap(find.text('6'));
+      await tester.tap(find.text('7'));
+      await tester.pumpAndSettle();
+      expect(find.text('所选2周均空闲'), findsOneWidget);
+    });
   });
 }
