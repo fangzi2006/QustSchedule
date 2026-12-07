@@ -38,13 +38,15 @@ class ScrollableBottomSheetFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      top: false,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * maxHeightFactor,
+    return RepaintBoundary(
+      child: SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * maxHeightFactor,
+          ),
+          child: SingleChildScrollView(padding: padding, child: child),
         ),
-        child: SingleChildScrollView(padding: padding, child: child),
       ),
     );
   }

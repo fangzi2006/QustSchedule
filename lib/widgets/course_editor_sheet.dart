@@ -682,34 +682,12 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
             ],
           ),
           const SizedBox(height: 8),
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: displayMaxW + (canExpandWeek ? 1 : 0),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 6,
-              mainAxisSpacing: 6,
-              crossAxisSpacing: 6,
-              childAspectRatio: 1.8,
-            ),
-            itemBuilder: (context, index) {
-              if (index == displayMaxW) {
-                return _SelectChip(
-                  label: '+1周',
-                  selected: false,
-                  accent: true,
-                  fontSize: 11.5,
-                  onTap: _expandWeek,
-                );
-              }
-              final w = index + 1;
-              return _SelectChip(
-                label: '$w',
-                selected: _weeks.contains(w),
-                fontSize: 12,
-                onTap: () => _toggleWeek(w),
-              );
-            },
+          _WeekGrid(
+            displayMaxWeek: displayMaxW,
+            canExpandWeek: canExpandWeek,
+            selectedWeeks: _weeks,
+            onToggleWeek: _toggleWeek,
+            onExpandWeek: _expandWeek,
           ),
           const SizedBox(height: 18),
           ValueListenableBuilder<TextEditingValue>(
@@ -939,6 +917,68 @@ class _FieldTile extends StatelessWidget {
   }
 }
 
+class _WeekGrid extends StatelessWidget {
+  const _WeekGrid({
+    required this.displayMaxWeek,
+    required this.canExpandWeek,
+    required this.selectedWeeks,
+    required this.onToggleWeek,
+    required this.onExpandWeek,
+  });
+
+  final int displayMaxWeek;
+  final bool canExpandWeek;
+  final Set<int> selectedWeeks;
+  final ValueChanged<int> onToggleWeek;
+  final VoidCallback onExpandWeek;
+
+  static const int _columns = 6;
+
+  @override
+  Widget build(BuildContext context) {
+    final total = displayMaxWeek + (canExpandWeek ? 1 : 0);
+    final rows = (total + _columns - 1) ~/ _columns;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        for (var r = 0; r < rows; r++) ...<Widget>[
+          if (r > 0) const SizedBox(height: 6),
+          Row(
+            children: <Widget>[
+              for (var c = 0; c < _columns; c++) ...<Widget>[
+                if (c > 0) const SizedBox(width: 6),
+                Expanded(child: _buildCell(r * _columns + c, total)),
+              ],
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildCell(int index, int total) {
+    if (index >= total) return const SizedBox(height: 32);
+    if (index == displayMaxWeek) {
+      return _SelectChip(
+        label: '+1周',
+        selected: false,
+        accent: true,
+        fontSize: 11.5,
+        height: 32,
+        onTap: onExpandWeek,
+      );
+    }
+    final w = index + 1;
+    return _SelectChip(
+      label: '$w',
+      selected: selectedWeeks.contains(w),
+      fontSize: 12,
+      height: 32,
+      onTap: () => onToggleWeek(w),
+    );
+  }
+}
+
 class _SelectChip extends StatelessWidget {
   const _SelectChip({
     required this.label,
@@ -973,28 +1013,31 @@ class _SelectChip extends StatelessWidget {
         ),
       ),
     );
-    return Material(
-      color: selected
-          ? scheme.primary
-          : (accent
-                ? scheme.surfaceContainerHigh.withValues(alpha: 0.45)
-                : scheme.surfaceContainerLowest),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadius.small),
-        side: BorderSide(
-          color: selected
-              ? scheme.primary
-              : (accent
-                    ? scheme.primary.withValues(alpha: 0.35)
-                    : scheme.outlineVariant.withValues(alpha: 0.7)),
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: height != null
-            ? SizedBox(height: height, child: content)
-            : content,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: selected
+                ? scheme.primary
+                : (accent
+                      ? scheme.surfaceContainerHigh.withValues(alpha: 0.45)
+                      : scheme.surfaceContainerLowest),
+            borderRadius: BorderRadius.circular(AppRadius.small),
+            border: Border.all(
+              color: selected
+                  ? scheme.primary
+                  : (accent
+                        ? scheme.primary.withValues(alpha: 0.35)
+                        : scheme.outlineVariant.withValues(alpha: 0.7)),
+            ),
+          ),
+          child: height != null
+              ? SizedBox(height: height, child: content)
+              : content,
+        ),
       ),
     );
   }
@@ -1007,17 +1050,20 @@ class _TextQuickAction extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => InkWell(
-    borderRadius: BorderRadius.circular(AppRadius.micro),
-    onTap: onTap,
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w500,
-          color: Theme.of(context).colorScheme.primary,
+  Widget build(BuildContext context) => MouseRegion(
+    cursor: SystemMouseCursors.click,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            color: Theme.of(context).colorScheme.primary,
+          ),
         ),
       ),
     ),
