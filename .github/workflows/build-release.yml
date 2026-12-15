@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - master
+      - 'refactor/**'
     # 只有改了源码 / 测试 / 平台工程 / 依赖 / 工作流才触发；改文档不触发。
     paths:
       - 'lib/**'
