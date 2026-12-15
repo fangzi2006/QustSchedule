@@ -29,7 +29,7 @@
 | [`lib/src/schedule_service.dart`](../../lib/src/schedule_service.dart) | `ScheduleService`, `ScheduleStageCallback` | 课表/学期抓取；10s 超时；`_reloginFlight` 单飞锁；10m×2 熔断；`readSavedCredentials()`/`_fallbackAccountKeys()` |
 | [`lib/src/schedule_cache.dart`](../../lib/src/schedule_cache.dart) | `ScheduleCache`, `File/InMemory/LateScheduleCache`, `CachedSchedule` | `zf-schedule-cache.json` (`SafeJsonFile`) |
 | [`lib/src/academic_service.dart`](../../lib/src/academic_service.dart) | `AcademicService`, `GradeStats` | 考试/成绩抓取、未评教保历史成绩、静默同步、加权 GPA |
-| [`lib/src/academic_cache.dart`](../../lib/src/academic_cache.dart) | `ExamCache`, `GradesCache`, `File/InMemory/Late*Cache`, `CachedTerm*` | 按 `termId` 分桶的 `zf-exam-cache.json` / `zf-grades-cache.json` |
+| [`lib/src/academic_cache.dart`](../../lib/src/academic_cache.dart) | `ExamCache`, `GradesCache` (`markNotEvaluated`), `File/InMemory/Late*Cache`, `CachedTerm*` | 按 `termId` 分桶的 `zf-exam-cache.json` / `zf-grades-cache.json`（单次原子更新 + 无关学期原始透传） |
 | [`lib/src/term_selector_helper.dart`](../../lib/src/term_selector_helper.dart) | `parseEnrollmentYear()`, `estimateCurrentAcademicYear()`, `filterTerms()`, `resolveSemesterCode()`, `formatTermPrimaryLabel()` | 10 位学号推导入学年与学期选项过滤 |
 | [`lib/src/backends.dart`](../../lib/src/backends.dart) | `ScheduleBackend`, `ZfBackend`, `defaultBackendFactory` | 教务客户端抽象（供测试替身注入） |
 | [`lib/src/school.dart`](../../lib/src/school.dart) | `SchoolProfile`, `qustProfile`, `qustLines`, `presetSchoolUrls`, `defaultSchool`, `defaultAcademicPaceHosts`, `schoolLabel()`, `sameSchool()`, `normalizeSchoolKeyUrl()`, `buildAccountKey()` | 默认教务线路、站点降频配置、URL 规范化与凭据键拼接 |
@@ -42,7 +42,7 @@
 | [`lib/src/route_settled.dart`](../../lib/src/route_settled.dart) | `runInBackground()`, `scheduleAfterRouteSettled()`, `RouteSettledHandle`, `RouteSettledStateMixin`, `TransitionCacheExtentBuilder`, `isRouteInteractive()`, `isWidgetInBuildPhase()`, `RouteActivitySubscription` | 路由落稳协调、路由活跃度唯一订阅源、入场视口 `cacheExtent` 门控与后台 Isolate 卸载 |
 | [`lib/src/background_isolate_io.dart`](../../lib/src/background_isolate_io.dart) | `runIsolateComputation()` | VM `Isolate.run` 实现 |
 | [`lib/src/background_isolate_stub.dart`](../../lib/src/background_isolate_stub.dart) | `runIsolateComputation()` | 非 VM 环境 `Future.microtask` 降级 |
-| [`lib/src/safe_json_file.dart`](../../lib/src/safe_json_file.dart) | `SafeJsonFile`, `SafeJsonReadResult`, `isolateJsonDecodeThreshold` (16KB) | 路径串行锁 + 待写合并 + `.tmp`/`.bak` 原子自愈 + `>=16KB` Isolate 解码 |
+| [`lib/src/safe_json_file.dart`](../../lib/src/safe_json_file.dart) | `SafeJsonFile` (`normalizeLockKey`), `SafeJsonReadResult`, `isolateJsonDecodeThreshold` (128KB) | Windows 归一化路径串行锁 + 待写合并 + 单次 `flush` `.tmp`/`.bak` 原子自愈 + `>=128KB` Isolate 解码 |
 | [`lib/src/preferences_repository.dart`](../../lib/src/preferences_repository.dart) | `Preferences`, `preferencesSchema` (17), `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance()` | `app_prefs.json` Schema 17 持久化与迁移 |
 | [`lib/src/credentials_repository.dart`](../../lib/src/credentials_repository.dart) | `SecureCredentialStore` | Keystore / DPAPI 凭据加密存储 |
 | [`lib/src/session_repository.dart`](../../lib/src/session_repository.dart) | `SessionRepository`, `File/InMemory/LateSessionRepository` | `zf-session.json` Cookie 快照持久化 |
@@ -69,7 +69,7 @@
 | 文件 | 核心导出 | 职责 |
 |---|---|---|
 | [`lib/src/diagnostics/diagnostic_models.dart`](../../lib/src/diagnostics/diagnostic_models.dart) | `DiagnosticEvent`, `DiagLevel`, `DiagnosticCategory`, `HealthStatus`, `HealthCheckItem`, `redactSensitiveText()`, `redactSensitiveMap()` | 纯 Dart 诊断数据模型与隐私脱敏纯函数 |
-| [`lib/src/diagnostics/diagnostic_controller.dart`](../../lib/src/diagnostics/diagnostic_controller.dart) | `DiagnosticController` | 内存 250 条环形缓冲、跨会话 `debug-events.json` 持久化、存储体检与文件导出 |
+| [`lib/src/diagnostics/diagnostic_controller.dart`](../../lib/src/diagnostics/diagnostic_controller.dart) | `DiagnosticController` (`persistNonErrorEvents`, `flushIfDirty`) | 内存 250 条环形缓冲；正式版仅 `error`/显式刷新/脏态退后台退出写盘 `debug-events.json`；存储体检与文件导出 |
 | [`lib/src/diagnostics/diagnostic_collector.dart`](../../lib/src/diagnostics/diagnostic_collector.dart) | `DiagnosticSnapshot`, `collectDiagnosticSnapshot()`, `evaluateHealthChecks()`, `encodePrettyJson()` | 单一真源快照采集器，同时驱动调试页 UI、自动健康体检与脱敏 JSON 诊断包导出 |
 | [`lib/src/diagnostics/file_export_gateway.dart`](../../lib/src/diagnostics/file_export_gateway.dart) | `FileExportResult`, `FileExportGateway`, `MethodChannelFileExportGateway` | `qustschedule/file_export` 通道网关（Android SAF 自选保存） |
 

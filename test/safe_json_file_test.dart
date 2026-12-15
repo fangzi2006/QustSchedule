@@ -151,6 +151,78 @@ void main() {
       expect(healed.recoveredFromBackup, isTrue);
       expect((healed.data as Map)['ver'], 1);
     });
+
+    test('主文件已破损再写入新版本时保留旧完好 .bak 不被坏数据覆盖，且不残留 .bak.tmp', () async {
+      final file = File('${tempDir.path}/preserve_bak.json');
+      final store = SafeJsonFile(file);
+
+      await store.writeJson(() => <String, Object?>{'version': 1});
+      await store.writeJson(() => <String, Object?>{'version': 2});
+      expect(File('${file.path}.bak.tmp').existsSync(), isFalse);
+
+      // 模拟外部破坏主文件（此时 .bak 仍是完好的 version=1）
+      file.writeAsStringSync('{corrupted primary payload');
+      await store.writeJson(() => <String, Object?>{'version': 3});
+
+      final current = await store.readJson(isValid: (d) => d is Map);
+      expect((current.data as Map)['version'], 3);
+      // .bak 必须仍保持完好的 version=1，未被破损主文件覆盖
+      final bakDecoded = jsonDecode(
+        store.backupFile.readAsStringSync(),
+      ) as Map<String, dynamic>;
+      expect(bakDecoded['version'], 1);
+      expect(File('${file.path}.bak.tmp').existsSync(), isFalse);
+    });
+
+    test('normalizeLockKey 在 Windows 下归一化斜杠与大小写，跨路径写法并发写入不冲突', () async {
+      expect(
+        SafeJsonFile.normalizeLockKey(
+          'C:/Users/Test//App_Prefs.JSON',
+          isWindows: true,
+        ),
+        r'c:\users\test\app_prefs.json',
+      );
+      expect(
+        SafeJsonFile.normalizeLockKey(
+          r'\\Server\Share//Sub/File.JSON',
+          isWindows: true,
+        ),
+        r'\\server\share\sub\file.json',
+      );
+      expect(
+        SafeJsonFile.normalizeLockKey('/tmp/AppPrefs.json', isWindows: false),
+        '/tmp/AppPrefs.json',
+      );
+
+      if (Platform.isWindows) {
+        final forwardPath =
+            '${tempDir.path.replaceAll('\\', '/')}/MixedCase.json';
+        final backUpperPath =
+            '${tempDir.path.replaceAll('/', '\\')}\\MIXEDCASE.JSON';
+        final storeA = SafeJsonFile(File(forwardPath));
+        final storeB = SafeJsonFile(File(backUpperPath));
+
+        await Future.wait(<Future<void>>[
+          for (var i = 1; i <= 10; i++)
+            (i.isEven ? storeA : storeB).updateJson(
+              isValid: (d) => d is Map,
+              transform: (current) {
+                final map = current is Map
+                    ? Map<String, Object?>.from(current)
+                    : <String, Object?>{};
+                map['k$i'] = i;
+                return map;
+              },
+            ),
+        ]);
+
+        final result = await storeA.readJson(isValid: (d) => d is Map);
+        final map = result.data as Map;
+        for (var i = 1; i <= 10; i++) {
+          expect(map['k$i'], i);
+        }
+      }
+    });
   });
 
   group('Preferences 抗损坏、并发排队与错误提示联动', () {

@@ -130,14 +130,7 @@ class AcademicService {
     } on AcademicError catch (e) {
       if (e.code == ErrorCode.notEvaluated &&
           (shouldCache == null || shouldCache())) {
-        final existing = await gradesCache.load(termId);
-        if (shouldCache == null || shouldCache()) {
-          await gradesCache.save(
-            termId,
-            existing?.items ?? const <GradeItem>[],
-            isNotEvaluated: true,
-          );
-        }
+        await gradesCache.markNotEvaluated(termId);
       }
       rethrow;
     }

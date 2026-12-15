@@ -28,11 +28,11 @@
 | 稳定哈希 | `lib/src/stable_hash.dart` | `coursePaletteColorCount`, `fnv1a32`, `fnv1a32Hex`, `courseColorIndex` | 纯 Dart FNV-1a 32 位哈希与 9 色板索引（供主题/提醒/小组件共享） |
 | 路由落稳 | `lib/src/route_settled.dart` | `runInBackground`, `RouteSettledHandle`, `scheduleAfterRouteSettled`, `RouteSettledStateMixin`, `TransitionCacheExtentBuilder`, `isRouteInteractive`, `isWidgetInBuildPhase`, `RouteActivitySubscription` | 入场与后台 Isolate 并行；重子树在非 `offstage` 且 `completed` 时粘性挂载；统一三路路由活跃度订阅源 |
 | 动态版本 | `lib/src/app_version.dart` | `appVersion`, `appVersionFull`, `loadAppVersion` | 从 `pubspec.yaml` 资产解析版本 |
-| 偏好存储 | `lib/src/preferences_repository.dart` | `Preferences`, `preferencesSchema` (16), `defaultAutoFitCellHeight`, `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance` | `app_prefs.json` Schema 16 读写、迁移、合并外观落盘、`didResetFromCorruption` |
+| 偏好存储 | `lib/src/preferences_repository.dart` | `Preferences`, `preferencesSchema` (17), `defaultAutoFitCellHeight`, `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance` | `app_prefs.json` Schema 17 读写、迁移、合并外观落盘、复用单 `SafeJsonFile`、`didResetFromCorruption` |
 | 安全凭据 | `lib/src/credentials_repository.dart` | `SecureCredentialStore` | `flutter_secure_storage` v11 (Keystore/DPAPI)，SHA-256 键名存账密 |
 | 会话快照 | `lib/src/session_repository.dart` | `SessionRepository`, `FileSessionRepository`, `LateSessionRepository` | `zf-session.json` Cookie 持久化 |
-| 安全 JSON | `lib/src/safe_json_file.dart` | `SafeJsonFile`, `SafeJsonReadResult`, `isolateJsonDecodeThreshold` (128KB) | 路径串行队列、写合并、`.tmp` 原子替换、`.bak` 自愈、`>=128KB` Isolate 解码 |
-| 诊断中心 | `lib/src/diagnostics/*.dart` | `DiagnosticController`, `DiagnosticSnapshot`, `collectDiagnosticSnapshot()`, `evaluateHealthChecks()`, `encodePrettyJson()` | 250 条环形缓冲、跨会话 `debug-events.json`、单一真源快照采集、存储体检与脱敏 JSON 导出 |
+| 安全 JSON | `lib/src/safe_json_file.dart` | `SafeJsonFile`, `SafeJsonFile.normalizeLockKey`, `SafeJsonReadResult`, `isolateJsonDecodeThreshold` (128KB) | Windows 归一化路径串行队列、写合并、单次 `flush` `.tmp` 原子替换 + 元数据轮转 `.bak` 自愈、`>=128KB` Isolate 解码 |
+| 诊断中心 | `lib/src/diagnostics/*.dart` | `DiagnosticController` (`persistNonErrorEvents`, `flushIfDirty`), `DiagnosticSnapshot`, `collectDiagnosticSnapshot()`, `evaluateHealthChecks()`, `encodePrettyJson()` | 250 条内存环形缓冲；正式版仅 `error`/显式刷新/脏态退后台退出写盘 `debug-events.json`（调试模式常态防抖落盘）；存储体检与脱敏导出 |
 
 ---
 
@@ -171,7 +171,7 @@ class AppModel extends ChangeNotifier {
 | `_schoolSwitchInFlight` / `_schoolSwitchSeq` | `AppModel` | 覆盖读安全存储到新校登录完整窗口防连点重入；`_resetAuthFlight()` 递增 `_schoolSwitchSeq` 作废在途切校。 |
 | `_inFlight` / `_clientFlight` | `ScheduleService` | `_inFlight` 合并并发 `getSchedule()`；`_clientFlight` 合并 `_ensureClient()` 首次构造与 `bootstrap()`。 |
 | `_academicLoadSeq` / `_networkSyncedRevision` | `AcademicController` | `loadAcademicData()` / `resetOnSignOut()` 自增 `_academicLoadSeq`；`restoreCachedData` 额外校验 `_networkSyncedRevision` 防冷启动旧读盘结果覆盖已落盘的新网络同步。 |
-| `SafeJsonFile._queues` & `_pendingWrites` | `SafeJsonFile` | 以 `file.absolute.path` 为键串行化 `readJson`/`writeJson`/`updateJson`/`clear`；`writeJson(coalesce: true)` 最多保留 1 在写 + 1 待写 `_PendingWrite`（原地替换 `buildPayload`）；读/改/清立即封口或取消待写。 |
+| `SafeJsonFile._queues` & `_pendingWrites` | `SafeJsonFile` | 以 `SafeJsonFile.normalizeLockKey(file.absolute.path)`（Windows 统一反斜杠并转小写）为键串行化 `readJson`/`writeJson`/`updateJson`/`clear`；`writeJson(coalesce: true)` 最多保留 1 在写 + 1 待写 `_PendingWrite`（原地替换 `buildPayload`）；读/改/清立即封口或取消待写。 |
 
 ---
 
@@ -203,8 +203,8 @@ class AppModel extends ChangeNotifier {
 | 类 | 文件名 | 顶层 JSON 与校验 | 损坏处理 |
 | :--- | :--- | :--- | :--- |
 | `FileScheduleCache` | `zf-schedule-cache.json` | `{"baseUrl": 非空, "fetchedAt": ISO8601, "schedule": {"termId": 非空, "maxWeeks": int, "entries": [...], "remarks": [...]}}` | `hadUnrecoverableCorruption` 时 `clear()` 并返 `null` |
-| `FileExamCache` | `zf-exam-cache.json` | `{"updatedAt": ISO8601, "terms": {"<termId>": {"termId", "fetchedAt", "items": [ExamItem]}}}` | 同上；共享 `_TermJsonCacheStore`，单学期写入走 `SafeJsonFile.updateJson` |
-| `FileGradesCache` | `zf-grades-cache.json` | `{"updatedAt": ISO8601, "terms": {"<termId>": {"termId", "fetchedAt", "isNotEvaluated": bool, "items": [GradeItem]}}}` | 同上 |
+| `FileExamCache` | `zf-exam-cache.json` | `{"updatedAt": ISO8601, "terms": {"<termId>": {"termId", "fetchedAt", "items": [ExamItem]}}}` | 同上；共享 `_TermJsonCacheStore`，单学期写入走 `SafeJsonFile.updateJson` 且无关学期原始 JSON 透传 |
+| `FileGradesCache` | `zf-grades-cache.json` | `{"updatedAt": ISO8601, "terms": {"<termId>": {"termId", "fetchedAt", "isNotEvaluated": bool, "items": [GradeItem]}}}` | 同上；`markNotEvaluated(termId)` 在单次 `updateJson` 内保留既有成绩并置 `isNotEvaluated: true` |
 
 ### 3.4 学期选择与学校线路 (`term_selector_helper.dart`, `school.dart`)
 
@@ -285,8 +285,9 @@ class AppModel extends ChangeNotifier {
 ### 5.2 `SafeJsonFile` (`lib/src/safe_json_file.dart`)
 
 - `isolateJsonDecodeThreshold = 128 * 1024`（`>= 128KB` 走 `Isolate.run(() => jsonDecode(rawText))`，中小缓存原地解码免冷启动 Isolate 创建开销）。
-- **原子写入 (`_writeEncodedLocked`)**：① `keepBackup == true` 且主文件存在且 JSON 完好时，写 `${path}.bak.tmp` (`flush: true`) 原子改名 `.bak`（主文件已坏则跳过备份，保护旧 `.bak`）；② 写 `${path}.tmp` (`flush: true`) 原子改名主文件，`finally` 清临时文件。
-- **读取自愈 (`_readLocked`)**：主文件缺失/解析失败/`isValid == false` 时尝试 `.bak`；`.bak` 完好则经 `.tmp` 覆写修复主文件并返 `SafeJsonReadResult(data, recoveredFromBackup: true)`；均坏返 `SafeJsonReadResult(data: null, hadUnrecoverableCorruption: true)`。
+- **锁键归一化**：`SafeJsonFile.normalizeLockKey()` 在 Windows 下统一反斜杠、折叠冗余分隔符并转小写，防止同文件不同路径写法并发冲突；`Preferences` 在实例生命周期内复用单个 `SafeJsonFile`。
+- **单次 fsync 原子写入 (`_writeEncodedLocked`)**：① 仅写 `${path}.tmp` (`flush: true`) 一次；② `keepBackup == true` 且主文件存在时，若匹配进程内已验证签名（`size` + `modifiedMicros`）直接元数据重命名 `file -> .bak`（零重读/零解码/零二次 fsync），否则兜底解析校验（主文件已坏则跳过轮转，保护旧 `.bak`）；③ 原子改名 `${path}.tmp -> file` 并更新已验证签名，若替换失败且已轮转则尝试从 `.bak` 还原，`finally` 清 `.tmp`。
+- **读取自愈 (`_readLocked`)**：主文件缺失/解析失败/`isValid == false` 时尝试 `.bak`；`.bak` 完好则经 `.tmp` 覆写修复主文件、记录已验证签名并返 `SafeJsonReadResult(data, recoveredFromBackup: true)`；均坏返 `SafeJsonReadResult(data: null, hadUnrecoverableCorruption: true)`。
 
 ### 5.3 凭据与会话仓库 (`credentials_repository.dart`, `session_repository.dart`)
 

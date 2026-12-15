@@ -29,6 +29,22 @@ class SafeJsonReadResult {
   final bool hadUnrecoverableCorruption;
 }
 
+class _FileSignature {
+  const _FileSignature({required this.size, required this.modifiedMicros});
+
+  factory _FileSignature.fromStat(FileStat stat) => _FileSignature(
+    size: stat.size,
+    modifiedMicros: stat.modified.microsecondsSinceEpoch,
+  );
+
+  final int size;
+  final int modifiedMicros;
+
+  bool matches(FileStat stat) =>
+      stat.size == size &&
+      stat.modified.microsecondsSinceEpoch == modifiedMicros;
+}
+
 class _PendingWrite {
   _PendingWrite(this.buildPayload);
 
@@ -38,25 +54,40 @@ class _PendingWrite {
 }
 
 /// 统一保障本地设置与离线缓存读/改/写安全的文件操作工具：
-/// 1. 同一文件路径下的读取、修改、写入、清空共享同一条串行异步队列，杜绝并发覆写冲突；
+/// 1. 同一文件路径下的读取、修改、写入、清空共享同一条串行异步队列（Windows 归一化大小写与路径分隔符），杜绝并发覆写冲突；
 /// 2. 连续全量写入自动合并为最新一份（最多 1 个写入中 + 1 个最新待写），防止连点堆积长队列；
-/// 3. 写入先落 `.tmp` 并强制 `flush: true`，完整后再原子重命名替换主文件；
+/// 3. 写入先落 `.tmp` 并强制单次 `flush: true`，确认完好后将已知健康的旧主文件元数据级重命名为 `.bak`，再原子替换主文件；
 /// 4. 开启备份时保留最后一份确认完好的 `.bak` 副本；主文件破损或丢失时自动救回并自愈。
 class SafeJsonFile {
-  SafeJsonFile(this.file, {this.keepBackup = true});
+  SafeJsonFile(this.file, {this.keepBackup = true})
+    : _lockKey = normalizeLockKey(file.absolute.path);
 
   final File file;
   final bool keepBackup;
+  final String _lockKey;
 
   File get backupFile => File('${file.path}.bak');
   File get _tempFile => File('${file.path}.tmp');
   File get _backupTempFile => File('${file.path}.bak.tmp');
 
+  static final RegExp _multiBackslash = RegExp(r'\\+');
   static final Map<String, Future<void>> _queues = <String, Future<void>>{};
   static final Map<String, _PendingWrite> _pendingWrites =
       <String, _PendingWrite>{};
+  static final Map<String, _FileSignature> _verifiedPrimaries =
+      <String, _FileSignature>{};
 
-  String get _lockKey => file.absolute.path;
+  /// 归一化串行锁键：Windows 下统一分隔符、折叠多余反斜杠并转小写，
+  /// 避免同文件因 `/` 与 `\` 或大小写不同落入两条并发队列。
+  static String normalizeLockKey(String path, {bool? isWindows}) {
+    final windows = isWindows ?? Platform.isWindows;
+    if (!windows) return path;
+    var normalized = path.replaceAll('/', '\\');
+    final isUnc = normalized.startsWith(r'\\');
+    normalized = normalized.replaceAll(_multiBackslash, '\\');
+    if (isUnc) normalized = '\\$normalized';
+    return normalized.toLowerCase();
+  }
 
   Future<T> _synchronized<T>(Future<T> Function() action) {
     final prev = _queues[_lockKey] ?? Future<void>.value();
@@ -154,6 +185,7 @@ class SafeJsonFile {
       pending.canceled = true;
     }
     return _synchronized(() async {
+      _verifiedPrimaries.remove(_lockKey);
       await _deleteIfExists(file);
       await _deleteIfExists(backupFile);
       await _deleteIfExists(_tempFile);
@@ -166,8 +198,12 @@ class SafeJsonFile {
   }) async {
     final primary = await _tryParseFile(file, isValid: isValid);
     if (primary.parsed != null) {
+      if (primary.signature != null) {
+        _verifiedPrimaries[_lockKey] = primary.signature!;
+      }
       return SafeJsonReadResult(data: primary.parsed);
     }
+    _verifiedPrimaries.remove(_lockKey);
 
     var backupExisted = false;
     if (keepBackup) {
@@ -177,6 +213,10 @@ class SafeJsonFile {
         // 用完好的 `.bak` 自动修复破损或缺失的主文件
         try {
           await _writeTextAtomic(file, _tempFile, backup.rawText!);
+          final healedStat = await file.stat();
+          if (healedStat.type == FileSystemEntityType.file) {
+            _verifiedPrimaries[_lockKey] = _FileSignature.fromStat(healedStat);
+          }
         } catch (_) {}
         return SafeJsonReadResult(
           data: backup.parsed,
@@ -194,21 +234,61 @@ class SafeJsonFile {
 
   Future<void> _writeEncodedLocked(String encoded) async {
     await file.parent.create(recursive: true);
+    final temp = _tempFile;
+    var rotatedToBackup = false;
+    try {
+      // 仅执行 1 次写盘 + flush，待新内容完整落盘后再轮转旧主文件为 .bak。
+      await temp.writeAsString(encoded, flush: true);
 
-    // 若开启备份且当前主文件本身完好，先安全轮转一份 `.bak` 再覆盖主文件
-    if (keepBackup && await file.exists()) {
-      try {
-        final existingText = await file.readAsString();
-        if (existingText.trim().isNotEmpty) {
-          await _decodeJsonMaybeOffload(existingText);
-          await _writeTextAtomic(backupFile, _backupTempFile, existingText);
+      if (keepBackup) {
+        final primaryStat = await file.stat();
+        if (primaryStat.type == FileSystemEntityType.file &&
+            await _isPrimarySafeToBackup(primaryStat)) {
+          try {
+            await file.rename(backupFile.path);
+            rotatedToBackup = true;
+          } catch (_) {
+            // 极少数外部文件占用导致备份重命名失败时，跳过本次轮转仍保证主文件原子更新。
+          }
         }
-      } catch (_) {
-        // 主文件若已破损，保留旧 `.bak` 不被坏数据覆盖
       }
-    }
 
-    await _writeTextAtomic(file, _tempFile, encoded);
+      await temp.rename(file.path);
+      final newStat = await file.stat();
+      if (newStat.type == FileSystemEntityType.file) {
+        _verifiedPrimaries[_lockKey] = _FileSignature.fromStat(newStat);
+      } else {
+        _verifiedPrimaries.remove(_lockKey);
+      }
+    } catch (_) {
+      _verifiedPrimaries.remove(_lockKey);
+      // 若旧主文件已挪至 .bak 但新 .tmp 替换主文件失败，尽量从 .bak 还原主文件。
+      if (rotatedToBackup && !await file.exists()) {
+        try {
+          await backupFile.copy(file.path);
+        } catch (_) {}
+      }
+      rethrow;
+    } finally {
+      await _deleteIfExists(temp);
+    }
+  }
+
+  Future<bool> _isPrimarySafeToBackup(FileStat primaryStat) async {
+    if (primaryStat.size <= 0) return false;
+    final verified = _verifiedPrimaries[_lockKey];
+    if (verified != null && verified.matches(primaryStat)) {
+      return true;
+    }
+    try {
+      final existingText = await file.readAsString();
+      if (existingText.trim().isEmpty) return false;
+      await _decodeJsonMaybeOffload(existingText);
+      return true;
+    } catch (_) {
+      // 主文件若已破损，保留旧 `.bak` 不被坏数据覆盖。
+      return false;
+    }
   }
 
   static Future<Object?> _decodeJsonMaybeOffload(String rawText) {
@@ -218,23 +298,31 @@ class SafeJsonFile {
     return Future<Object?>.value(jsonDecode(rawText));
   }
 
-  static Future<({bool existed, String? rawText, Object? parsed})>
+  static Future<
+    ({bool existed, String? rawText, Object? parsed, _FileSignature? signature})
+  >
   _tryParseFile(File target, {bool Function(Object? decoded)? isValid}) async {
     try {
-      if (!await target.exists()) {
-        return (existed: false, rawText: null, parsed: null);
+      final stat = await target.stat();
+      if (stat.type != FileSystemEntityType.file) {
+        return (existed: false, rawText: null, parsed: null, signature: null);
       }
       final rawText = await target.readAsString();
       if (rawText.trim().isEmpty) {
-        return (existed: true, rawText: rawText, parsed: null);
+        return (existed: true, rawText: rawText, parsed: null, signature: null);
       }
       final decoded = await _decodeJsonMaybeOffload(rawText);
       if (isValid != null && !isValid(decoded)) {
-        return (existed: true, rawText: rawText, parsed: null);
+        return (existed: true, rawText: rawText, parsed: null, signature: null);
       }
-      return (existed: true, rawText: rawText, parsed: decoded);
+      return (
+        existed: true,
+        rawText: rawText,
+        parsed: decoded,
+        signature: _FileSignature.fromStat(stat),
+      );
     } catch (_) {
-      return (existed: true, rawText: null, parsed: null);
+      return (existed: true, rawText: null, parsed: null, signature: null);
     }
   }
 

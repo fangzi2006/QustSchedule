@@ -2096,10 +2096,12 @@ void main() {
       model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
 
       // 1. forceRefresh 且后端返回 notEvaluated：
-      // Controller 仅读 examCache 1 次、gradesCache 1 次（service.fetchGrades 内部另有 1 次读取保持既有行为，总计 <= 2）
+      // Controller 仅读 examCache 1 次、gradesCache 1 次；
+      // service.fetchGrades 改走原子 markNotEvaluated，不再额外调用 load()。
       await model.loadAcademicData(termId: '2026-2027-1', forceRefresh: true);
       expect(countingExam.loadCalls, 1);
-      expect(countingGrades.loadCalls, 2);
+      expect(countingGrades.loadCalls, 1);
+      expect(countingGrades.markNotEvaluatedCalls, 1);
       expect(model.isNotEvaluated, isTrue);
       expect(model.grades, isNotEmpty);
 
@@ -3431,11 +3433,18 @@ class _CountingExamCache extends InMemoryExamCache {
 
 class _CountingGradesCache extends InMemoryGradesCache {
   int loadCalls = 0;
+  int markNotEvaluatedCalls = 0;
 
   @override
   Future<CachedTermGrades?> load(String termId) {
     loadCalls++;
     return super.load(termId);
+  }
+
+  @override
+  Future<void> markNotEvaluated(String termId) {
+    markNotEvaluatedCalls++;
+    return super.markNotEvaluated(termId);
   }
 }
 

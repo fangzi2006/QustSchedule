@@ -129,7 +129,8 @@ class _AppShellState extends State<_AppShell> {
       onShow: () => unawaited(_onShown()),
       onResume: _scheduleForegroundSyncIfNeeded,
       onInactive: _cancelForegroundSyncTimer,
-      onHide: _cancelForegroundSyncTimer,
+      onHide: _onHide,
+      onDetach: () => unawaited(_model.diagnostics.flushIfDirty()),
     );
   }
 
@@ -173,6 +174,11 @@ class _AppShellState extends State<_AppShell> {
   void _cancelForegroundSyncTimer() {
     _foregroundSyncTimer?.cancel();
     _foregroundSyncTimer = null;
+  }
+
+  void _onHide() {
+    _cancelForegroundSyncTimer();
+    unawaited(_model.diagnostics.flushIfDirty());
   }
 
   /// 回到前台：先校正日期/周次，再在真正处于前台活跃态时安排提醒与小组件兜底恢复。

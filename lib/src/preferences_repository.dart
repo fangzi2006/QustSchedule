@@ -111,7 +111,7 @@ class Preferences {
     List<String>? customUpdateProxies,
     bool autoCheckUpdate = defaultAutoCheckUpdate,
     DesktopWidgetConfigSet? widgetConfig,
-    File? file,
+    SafeJsonFile? store,
     bool didResetFromCorruption = false,
   }) : _termStarts = termStarts,
        _timetables = timetables,
@@ -147,7 +147,7 @@ class Preferences {
        _autoCheckUpdate = autoCheckUpdate,
        _widgetConfig = widgetConfig ?? DesktopWidgetConfigSet.defaults(),
        didResetFromCorruption = didResetFromCorruption,
-       _file = file;
+       _store = store;
 
   /// 本地文件与备份均损坏、被迫恢复为出厂默认值时为 `true`。
   final bool didResetFromCorruption;
@@ -224,7 +224,7 @@ class Preferences {
   bool _autoCheckUpdate;
   DesktopWidgetConfigSet _widgetConfig;
 
-  final File? _file;
+  final SafeJsonFile? _store;
 
   /// 内存实例（测试用；不落盘）。可预置学期起始日、时间表与节数。
   factory Preferences.inMemory({
@@ -281,7 +281,7 @@ class Preferences {
     customUpdateProxies: customUpdateProxies,
     autoCheckUpdate: autoCheckUpdate,
     widgetConfig: widgetConfig,
-    file: null,
+    store: null,
   );
 
   static Future<Preferences> open({
@@ -294,15 +294,17 @@ class Preferences {
 
   /// 从指定设置文件安全打开设置（支持 `.bak` 自动恢复与损坏检测）。
   static Future<Preferences> openFile(File file) async {
-    final readResult = await SafeJsonFile(file)
-        .readJson(isValid: (decoded) => decoded is Map<String, dynamic>);
+    final store = SafeJsonFile(file);
+    final readResult = await store.readJson(
+      isValid: (decoded) => decoded is Map<String, dynamic>,
+    );
     final data = readResult.data;
     if (data is Map<String, dynamic>) {
-      return _fromDecodedMap(data, file: file);
+      return _fromDecodedMap(data, store: store);
     }
     return _fromDecodedMap(
       const <String, dynamic>{},
-      file: file,
+      store: store,
       didResetFromCorruption: readResult.hadUnrecoverableCorruption,
     );
   }
@@ -341,23 +343,24 @@ class Preferences {
   /// 读到没有 `timetables` 的旧文件时必须自动补一张默认表，
   /// 否则用户升级后课表没有作息可读。
   static Preferences decode(String text, {File? file}) {
+    final store = file == null ? null : SafeJsonFile(file);
     if (text.trim().isEmpty) {
-      return _fromDecodedMap(const <String, dynamic>{}, file: file);
+      return _fromDecodedMap(const <String, dynamic>{}, store: store);
     }
     try {
       final decoded = jsonDecode(text);
       if (decoded is Map<String, dynamic>) {
-        return _fromDecodedMap(decoded, file: file);
+        return _fromDecodedMap(decoded, store: store);
       }
       return _fromDecodedMap(
         const <String, dynamic>{},
-        file: file,
+        store: store,
         didResetFromCorruption: true,
       );
     } catch (_) {
       return _fromDecodedMap(
         const <String, dynamic>{},
-        file: file,
+        store: store,
         didResetFromCorruption: true,
       );
     }
@@ -365,7 +368,7 @@ class Preferences {
 
   static Preferences _fromDecodedMap(
     Map<String, dynamic> decoded, {
-    File? file,
+    SafeJsonFile? store,
     bool didResetFromCorruption = false,
   }) {
     var termStarts = <String, String>{};
@@ -568,7 +571,7 @@ class Preferences {
       customUpdateProxies: customUpdateProxies,
       autoCheckUpdate: autoCheckUpdate,
       widgetConfig: widgetConfig,
-      file: file,
+      store: store,
       didResetFromCorruption: didResetFromCorruption,
     );
   }
@@ -1133,10 +1136,10 @@ class Preferences {
   };
 
   Future<void> _flush() async {
-    final file = _file;
-    if (file == null) return;
+    final store = _store;
+    if (store == null) return;
     try {
-      await SafeJsonFile(file).writeJson(_toJson);
+      await store.writeJson(_toJson);
       onWriteSuccess?.call();
     } catch (error) {
       onWriteError?.call(error);

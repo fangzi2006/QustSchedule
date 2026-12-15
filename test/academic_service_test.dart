@@ -160,6 +160,42 @@ void main() {
       },
     );
 
+    test(
+      'fetchGrades notEvaluated 路径单次调用 markNotEvaluated 不再重复 load + save',
+      () async {
+        final spyCache = _SpyGradesCache();
+        await spyCache.save('2026-2027-1', const [
+          GradeItem(
+            courseName: '编译原理',
+            credit: 3.0,
+            gradePoint: 4.0,
+            rawScore: '93',
+          ),
+        ]);
+        spyCache.resetCounts();
+
+        final svc = AcademicService(
+          service: scheduleService,
+          examCache: examCache,
+          gradesCache: spyCache,
+        );
+        backend.gradesBehavior = (_, _) =>
+            throw const AcademicError(ErrorCode.notEvaluated, '未评教');
+
+        await expectLater(
+          () => svc.fetchGrades('2026-2027-1'),
+          throwsA(isA<AcademicError>()),
+        );
+
+        expect(spyCache.loadCalls, equals(0));
+        expect(spyCache.saveCalls, equals(0));
+        expect(spyCache.markNotEvaluatedCalls, equals(1));
+        final cached = await spyCache.load('2026-2027-1');
+        expect(cached?.isNotEvaluated, isTrue);
+        expect(cached?.items.single.courseName, equals('编译原理'));
+      },
+    );
+
     test('并发 fetchExams/fetchGrades 会话过期时合并为 1 次自动重登并更新缓存', () async {
       final creds = scheduleService.credentials;
       await creds.save(
@@ -196,4 +232,38 @@ void main() {
       expect(cachedGrades?.items, isNotEmpty);
     });
   });
+}
+
+class _SpyGradesCache extends InMemoryGradesCache {
+  int loadCalls = 0;
+  int saveCalls = 0;
+  int markNotEvaluatedCalls = 0;
+
+  void resetCounts() {
+    loadCalls = 0;
+    saveCalls = 0;
+    markNotEvaluatedCalls = 0;
+  }
+
+  @override
+  Future<CachedTermGrades?> load(String termId) {
+    loadCalls++;
+    return super.load(termId);
+  }
+
+  @override
+  Future<void> save(
+    String termId,
+    List<GradeItem> items, {
+    bool isNotEvaluated = false,
+  }) {
+    saveCalls++;
+    return super.save(termId, items, isNotEvaluated: isNotEvaluated);
+  }
+
+  @override
+  Future<void> markNotEvaluated(String termId) {
+    markNotEvaluatedCalls++;
+    return super.markNotEvaluated(termId);
+  }
 }

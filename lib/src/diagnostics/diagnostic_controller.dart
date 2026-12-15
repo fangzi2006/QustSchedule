@@ -19,24 +19,38 @@ class DiagnosticController extends ChangeNotifier {
     String? sessionId,
     this.exportDirectoryLoader,
     this.fileExportGateway,
+    this.persistNonErrorEvents = kDebugMode,
+    this.flushDelay = _defaultFlushDelay,
   }) : sessionId = sessionId ?? _defaultSessionId();
 
   static const int maxMemoryEvents = 250;
   static const int maxPersistedEventsPerSession = 120;
   static const int maxExportFiles = 5;
-  static const Duration _flushDelay = Duration(seconds: 2);
+  static const Duration _defaultFlushDelay = Duration(seconds: 2);
 
   final String sessionId;
   final Future<Directory?> Function()? exportDirectoryLoader;
   final FileExportGateway? fileExportGateway;
+
+  /// 是否对非 `error` 级事件（`info` / `warning`）启用 2s 防抖自动写盘。
+  ///
+  /// 正式版与 Profile 默认 `false`，仅保留 250 条内存环形缓冲供诊断页与导出使用，
+  /// 仅在发生 `error` 级异常或显式调用 [flushNow] 时写盘 `debug-events.json`；
+  /// 调试模式（`kDebugMode`）默认 `true`。
+  final bool persistNonErrorEvents;
+  final Duration flushDelay;
   int _seq = 0;
   final List<DiagnosticEvent> _events = <DiagnosticEvent>[];
   List<DiagnosticEvent> _previousSessionEvents = const <DiagnosticEvent>[];
   Directory? _supportDir;
   SafeJsonFile? _logFile;
   Timer? _flushTimer;
+  bool _dirtyForAutoFlush = false;
   bool _notifyScheduled = false;
   bool _disposed = false;
+
+  /// 当前是否存在待自动落盘的诊断事件（正式版仅 `error` 级事件触发）。
+  bool get hasPendingAutoFlush => _dirtyForAutoFlush;
 
   static String _defaultSessionId() =>
       DateTime.now().millisecondsSinceEpoch.toRadixString(36);
@@ -58,7 +72,7 @@ class DiagnosticController extends ChangeNotifier {
     await _loadPreviousSession(file);
     if (_disposed) return;
     _logFile = file;
-    if (_events.isNotEmpty) _scheduleFlush();
+    if (_dirtyForAutoFlush) _scheduleFlush();
   }
 
   Future<void> _loadPreviousSession(SafeJsonFile file) async {
@@ -109,7 +123,10 @@ class DiagnosticController extends ChangeNotifier {
       _events.removeRange(0, _events.length - maxMemoryEvents);
     }
     _notifySafely();
-    _scheduleFlush();
+    if (level == DiagLevel.error || persistNonErrorEvents) {
+      _dirtyForAutoFlush = true;
+      _scheduleFlush();
+    }
   }
 
   void _notifySafely() {
@@ -157,7 +174,16 @@ class DiagnosticController extends ChangeNotifier {
   void _scheduleFlush() {
     if (_logFile == null || _disposed) return;
     _flushTimer?.cancel();
-    _flushTimer = Timer(_flushDelay, () => unawaited(flushNow()));
+    _flushTimer = Timer(flushDelay, () => unawaited(flushNow()));
+  }
+
+  /// 若当前存在待自动落盘的事件（如正式版 `error` 级异常或调试模式事件）则立即落盘；
+  /// 正式版仅记录 `info` / `warning` 时为零 I/O 空转。
+  Future<void> flushIfDirty() {
+    if (!_dirtyForAutoFlush || _logFile == null || _disposed) {
+      return Future<void>.value();
+    }
+    return flushNow();
   }
 
   Future<void> flushNow() async {
@@ -165,6 +191,7 @@ class DiagnosticController extends ChangeNotifier {
     _flushTimer = null;
     final file = _logFile;
     if (file == null || _disposed) return;
+    _dirtyForAutoFlush = false;
     final currentSlice = _events.length > maxPersistedEventsPerSession
         ? _events.sublist(_events.length - maxPersistedEventsPerSession)
         : List<DiagnosticEvent>.of(_events);
@@ -194,6 +221,9 @@ class DiagnosticController extends ChangeNotifier {
   void clearMemoryEvents() {
     if (_disposed) return;
     _events.clear();
+    _dirtyForAutoFlush = false;
+    _flushTimer?.cancel();
+    _flushTimer = null;
     notifyListeners();
   }
 
@@ -201,6 +231,7 @@ class DiagnosticController extends ChangeNotifier {
     if (_disposed) return;
     _events.clear();
     _previousSessionEvents = const <DiagnosticEvent>[];
+    _dirtyForAutoFlush = false;
     _flushTimer?.cancel();
     _flushTimer = null;
     try {
@@ -357,6 +388,7 @@ class DiagnosticController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _dirtyForAutoFlush = false;
     _flushTimer?.cancel();
     _flushTimer = null;
     super.dispose();

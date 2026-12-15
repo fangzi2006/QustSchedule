@@ -134,6 +134,111 @@ void main() {
         isTrue,
       );
     });
+
+    test('正式版策略（persistNonErrorEvents=false）仅保留内存缓冲，不因 info/warning 写盘，遇 error 或显式 flush 才落盘', () async {
+      final dir = await Directory.systemTemp.createTemp('qust_diag_release_');
+      addTearDown(() => dir.delete(recursive: true));
+      final logFile = File(
+        '${dir.path}${Platform.pathSeparator}debug-events.json',
+      );
+
+      final ctrl = DiagnosticController(
+        sessionId: 'rel_1',
+        persistNonErrorEvents: false,
+        flushDelay: const Duration(milliseconds: 20),
+      );
+      addTearDown(ctrl.dispose);
+
+      // bindDirectory 之前记录 info，不应触发落盘
+      ctrl.record(DiagnosticCategory.app, 'boot_info');
+      await ctrl.bindDirectory(dir);
+      ctrl.record(
+        DiagnosticCategory.network,
+        'slow_warn',
+        level: DiagLevel.warning,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      expect(ctrl.events, hasLength(2));
+      expect(ctrl.hasPendingAutoFlush, isFalse);
+      expect(logFile.existsSync(), isFalse);
+
+      // flushIfDirty 在无待落盘 error 时保持零写盘
+      await ctrl.flushIfDirty();
+      expect(logFile.existsSync(), isFalse);
+
+      // 记录 error 级事件后自动防抖落盘，连同前置 info/warning 上下文一并写入
+      ctrl.recordError(
+        DiagnosticCategory.error,
+        'fatal_err',
+        StateError('boom'),
+      );
+      expect(ctrl.hasPendingAutoFlush, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(ctrl.hasPendingAutoFlush, isFalse);
+      expect(logFile.existsSync(), isTrue);
+      final persisted =
+          jsonDecode(await logFile.readAsString()) as Map<String, dynamic>;
+      final currentEvents = persisted['currentEvents'] as List<dynamic>;
+      expect(currentEvents, hasLength(3));
+      expect(
+        (currentEvents.last as Map<String, dynamic>)['event'],
+        'fatal_err',
+      );
+    });
+
+    test('正式版策略下 bindDirectory 前的 error 事件在绑定目录后仍会自动落盘', () async {
+      final dir = await Directory.systemTemp.createTemp('qust_diag_early_err_');
+      addTearDown(() => dir.delete(recursive: true));
+      final logFile = File(
+        '${dir.path}${Platform.pathSeparator}debug-events.json',
+      );
+
+      final ctrl = DiagnosticController(
+        sessionId: 'rel_early',
+        persistNonErrorEvents: false,
+        flushDelay: const Duration(milliseconds: 20),
+      );
+      addTearDown(ctrl.dispose);
+
+      ctrl.recordError(DiagnosticCategory.error, 'early_boot_err', 'fail');
+      expect(ctrl.hasPendingAutoFlush, isTrue);
+
+      await ctrl.bindDirectory(dir);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(logFile.existsSync(), isTrue);
+      final persisted =
+          jsonDecode(await logFile.readAsString()) as Map<String, dynamic>;
+      final currentEvents = persisted['currentEvents'] as List<dynamic>;
+      expect(currentEvents, hasLength(1));
+      expect(
+        (currentEvents.single as Map<String, dynamic>)['event'],
+        'early_boot_err',
+      );
+    });
+
+    test('调试模式策略（persistNonErrorEvents=true）仍自动防抖落盘 info 事件', () async {
+      final dir = await Directory.systemTemp.createTemp('qust_diag_debug_');
+      addTearDown(() => dir.delete(recursive: true));
+      final logFile = File(
+        '${dir.path}${Platform.pathSeparator}debug-events.json',
+      );
+
+      final ctrl = DiagnosticController(
+        sessionId: 'dbg_1',
+        persistNonErrorEvents: true,
+        flushDelay: const Duration(milliseconds: 20),
+      );
+      addTearDown(ctrl.dispose);
+
+      await ctrl.bindDirectory(dir);
+      ctrl.record(DiagnosticCategory.app, 'dbg_info');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(logFile.existsSync(), isTrue);
+    });
   });
 
   group('HealthCheckRunner 与 ScheduleService 调试接口', () {
