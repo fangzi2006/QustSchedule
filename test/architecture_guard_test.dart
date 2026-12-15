@@ -688,7 +688,10 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         'lib/src/course_text.dart',
         'lib/src/formatted_text.dart',
         'lib/src/reminder_planner.dart',
-        'lib/src/reschedule.dart',
+        'lib/src/schedule_engine/dirty_sync_guard.dart',
+        'lib/src/schedule_engine/projection_engine.dart',
+        'lib/src/schedule_engine/schedule_overlay.dart',
+        'lib/src/schedule_engine/sync_reconciler.dart',
         'lib/src/school.dart',
         'lib/src/stable_hash.dart',
         'lib/src/term_calendar.dart',
@@ -1301,8 +1304,8 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
   group('7. AppModel facade ratchet, line endings & SDK/AGP upgrade audit', () {
     // 随步棘轮约定：本上限仅降不升；每步清理透传后同步下调 [kMaxAppModelForwarders]，
     // Stage 2.3 清完透传后移除本计数断言，改为禁止 AppModel 继承 ChangeNotifier。
-    test('AppModel thin controller forwarders stay frozen (<= 134)', () {
-      const kMaxAppModelForwarders = 134;
+    test('AppModel thin controller forwarders stay frozen (<= 127)', () {
+      const kMaxAppModelForwarders = 127;
       final appModelCode = _scanDartSource(
         readRel('lib/src/app_model.dart'),
         stripStrings: true,

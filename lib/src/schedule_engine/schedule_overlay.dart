@@ -384,6 +384,7 @@ class CoursePatch {
     this.baseTeacher,
     this.baseLocation,
     this.acknowledgedRemoteFingerprint,
+    this.remoteDeletedAcknowledged = false,
   });
 
   final String id;
@@ -398,6 +399,9 @@ class CoursePatch {
   final String? baseTeacher;
   final String? baseLocation;
   final String? acknowledgedRemoteFingerprint;
+
+  /// 用户已确认「教务已删整门课但保留我的调整」时置 `true`。
+  final bool remoteDeletedAcknowledged;
 
   bool get isEmpty =>
       name == null &&
@@ -420,6 +424,7 @@ class CoursePatch {
     String? baseLocation,
     String? acknowledgedRemoteFingerprint,
     bool clearAcknowledged = false,
+    bool? remoteDeletedAcknowledged,
   }) => CoursePatch(
     id: id,
     courseUid: courseUid,
@@ -434,6 +439,8 @@ class CoursePatch {
     acknowledgedRemoteFingerprint: clearAcknowledged
         ? null
         : (acknowledgedRemoteFingerprint ?? this.acknowledgedRemoteFingerprint),
+    remoteDeletedAcknowledged:
+        remoteDeletedAcknowledged ?? this.remoteDeletedAcknowledged,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -449,6 +456,7 @@ class CoursePatch {
     if (baseLocation != null) 'baseLocation': baseLocation,
     if (acknowledgedRemoteFingerprint != null)
       'acknowledgedRemoteFingerprint': acknowledgedRemoteFingerprint,
+    if (remoteDeletedAcknowledged) 'remoteDeletedAcknowledged': true,
   };
 
   static CoursePatch? fromJson(Object? raw) {
@@ -469,6 +477,7 @@ class CoursePatch {
       baseLocation: raw['baseLocation'] as String?,
       acknowledgedRemoteFingerprint:
           raw['acknowledgedRemoteFingerprint'] as String?,
+      remoteDeletedAcknowledged: raw['remoteDeletedAcknowledged'] == true,
     );
   }
 }
@@ -735,7 +744,7 @@ class SyncConflictRecord {
 
 /// 单个 `(accountKey, termId)` 下的完整用户变更层。
 class ScheduleOverlay {
-  const ScheduleOverlay({
+  ScheduleOverlay({
     this.schemaVersion = scheduleOverlaySchemaVersion,
     required this.accountKey,
     required this.termId,
@@ -764,8 +773,13 @@ class ScheduleOverlay {
   /// 重叠簇置顶记忆：`clusterKey -> instanceId`（全端与提醒共享）。
   final Map<String, String> pinnedInstances;
 
-  List<SyncConflictRecord> get unresolvedConflicts =>
-      syncConflicts.where((c) => !c.resolved).toList();
+  /// 缓存后的未解决同步冲突只读列表，避免每次投影与 UI 读取重复分配。
+  late final List<SyncConflictRecord> unresolvedConflicts =
+      syncConflicts.isEmpty
+      ? const <SyncConflictRecord>[]
+      : List<SyncConflictRecord>.unmodifiable(
+          syncConflicts.where((c) => !c.resolved),
+        );
 
   int get totalModificationCount =>
       customCourses.length +

@@ -14,7 +14,6 @@ import 'dart:math' as math;
 import 'package:zf_academic/zf_academic.dart';
 
 import '../course_text.dart';
-import '../reschedule.dart' show RescheduleRule;
 import '../stable_hash.dart';
 import '../term_calendar.dart';
 import '../timetable.dart';
@@ -728,6 +727,23 @@ List<OverlapCluster> _clusterDayItems({
   return clusters;
 }
 
+/// 从已投影的周视图中提取指定日期的真实课程摘要（排除考试，供放假/调课抽屉复用缓存）。
+DayPreviewSummary summarizeDayFromWeekView(
+  ResolvedWeekView view, {
+  required DateTime date,
+}) {
+  final dateUtc = DateTime.utc(date.year, date.month, date.day);
+  final dayItems =
+      view.items.where((it) => it.day == dateUtc.weekday && !it.isExam).toList()
+        ..sort((a, b) => a.startPeriod.compareTo(b.startPeriod));
+  return DayPreviewSummary(
+    dateIso: formatIsoDate(dateUtc),
+    week: view.week,
+    weekday: dateUtc.weekday,
+    courseNames: <String>[for (final it in dayItems) it.name],
+  );
+}
+
 /// 预览任意日期的真实课程摘要（供放假/调课抽屉实时显示课名与节数）。
 DayPreviewSummary projectDayPreview({
   required Schedule schedule,
@@ -759,20 +775,74 @@ DayPreviewSummary projectDayPreview({
     week: w,
     maxWeek: maxWeek,
   );
-  final dayItems = view.items.where((it) => it.day == dateUtc.weekday).toList()
-    ..sort((a, b) => a.startPeriod.compareTo(b.startPeriod));
-  return DayPreviewSummary(
-    dateIso: formatIsoDate(dateUtc),
-    week: w,
-    weekday: dateUtc.weekday,
-    courseNames: <String>[for (final it in dayItems) it.name],
-  );
+  return summarizeDayFromWeekView(view, date: dateUtc);
 }
 
-/// 将旧版无年份 `RescheduleRule(fromMonth/fromDay -> toMonth/toDay)` 一次性迁移为
+/// 旧版 `app_prefs.json` `reschedules` 一次性读取迁移结构（仅用于老用户无损迁移）。
+class LegacyRescheduleRule {
+  const LegacyRescheduleRule({
+    required this.id,
+    required this.fromMonth,
+    required this.fromDay,
+    required this.toMonth,
+    required this.toDay,
+  });
+
+  final String id;
+  final int fromMonth;
+  final int fromDay;
+  final int toMonth;
+  final int toDay;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'fromMonth': fromMonth,
+    'fromDay': fromDay,
+    'toMonth': toMonth,
+    'toDay': toDay,
+  };
+
+  static LegacyRescheduleRule? fromJson(Object? raw) {
+    if (raw is! Map<String, dynamic>) return null;
+    final id = (raw['id'] as String?) ?? '';
+    final fromMonth = (raw['fromMonth'] as num?)?.toInt();
+    final fromDay = (raw['fromDay'] as num?)?.toInt();
+    final toMonth = (raw['toMonth'] as num?)?.toInt();
+    final toDay = (raw['toDay'] as num?)?.toInt();
+    if (id.isEmpty ||
+        fromMonth == null ||
+        fromDay == null ||
+        toMonth == null ||
+        toDay == null) {
+      return null;
+    }
+    return LegacyRescheduleRule(
+      id: id,
+      fromMonth: fromMonth,
+      fromDay: fromDay,
+      toMonth: toMonth,
+      toDay: toDay,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LegacyRescheduleRule &&
+          other.id == id &&
+          other.fromMonth == fromMonth &&
+          other.fromDay == fromDay &&
+          other.toMonth == toMonth &&
+          other.toDay == toDay;
+
+  @override
+  int get hashCode => Object.hash(id, fromMonth, fromDay, toMonth, toDay);
+}
+
+/// 将旧版无年份 `LegacyRescheduleRule(fromMonth/fromDay -> toMonth/toDay)` 一次性迁移为
 /// 新版明确 ISO 日期的 [DayOverrideRule]，同时修正旧版“节前调休跨到明年”的年份错误。
 List<DayOverrideRule> migrateLegacyReschedules({
-  required List<RescheduleRule> legacyRules,
+  required List<LegacyRescheduleRule> legacyRules,
   required DateTime termStart,
 }) {
   if (legacyRules.isEmpty) return const <DayOverrideRule>[];

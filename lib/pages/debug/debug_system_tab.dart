@@ -25,7 +25,6 @@ class _ReminderAndWidgetTab extends StatelessWidget {
         ((schedule != null && termStart != null)
             ? planCourseReminders(
                 entries: schedule.entries,
-                reschedules: model.reschedules,
                 termStart: termStart,
                 timetables: model.timetables,
                 sectionCounts: model.sectionCounts,
@@ -45,7 +44,6 @@ class _ReminderAndWidgetTab extends StatelessWidget {
             ? buildWidgetSnapshot(
                 termId: schedule.termId,
                 entries: schedule.entries,
-                reschedules: model.reschedules,
                 termStart: termStart,
                 timetables: model.timetables,
                 sectionCounts: model.sectionCounts,

@@ -6,7 +6,6 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:zf_academic/zf_academic.dart';
 
-import '../reschedule.dart';
 import '../schedule_cache.dart';
 import '../schedule_engine/dirty_sync_guard.dart';
 import '../schedule_engine/projection_engine.dart';
@@ -35,7 +34,8 @@ class ScheduleController extends ChangeNotifier {
     required this._prefs,
     ScheduleOverlayController? overlayController,
   }) : _scheduleCache = scheduleCache ?? LateScheduleCache(),
-       _overlay = overlayController ?? ScheduleOverlayController() {
+       _overlay = overlayController ?? ScheduleOverlayController(),
+       _cachedShowExams = _prefs.showExamsInSchedule {
     _overlay.addListener(_onOverlayChanged);
   }
 
@@ -55,14 +55,26 @@ class ScheduleController extends ChangeNotifier {
     _currentTermExamsReader = reader;
   }
 
-  /// 当前学期考试或「显示考试」开关变动时，同步调整最大周次边界。
+  /// 当前学期考试或「显示考试」开关变动时，同步调整最大周次边界并推进投影缓存版本。
   void syncExamWeekBound() {
     if (_disposed || _schedule == null) return;
+    final showExams = _prefs.showExamsInSchedule;
+    final exams = showExams && _termId.isNotEmpty
+        ? (_currentTermExamsReader?.call(_termId) ?? const <ExamItem>[])
+        : const <ExamItem>[];
+    final examInputChanged =
+        _cachedShowExams != showExams || !identical(_cachedViewExams, exams);
     final nextMax = _computeEffectiveMaxWeek(_schedule);
-    if (nextMax == _maxWeek) return;
-    _maxWeek = nextMax;
-    if (_week > _maxWeek) _setWeek(_maxWeek);
-    notifyListeners();
+    final maxChanged = nextMax != _maxWeek;
+    if (!maxChanged && !examInputChanged) return;
+    if (maxChanged) {
+      _maxWeek = nextMax;
+      if (_week > _maxWeek) _setWeek(_maxWeek);
+    }
+    _cachedShowExams = showExams;
+    _cachedViewExams = exams;
+    _invalidateWeekCaches();
+    if (maxChanged) notifyListeners();
   }
 
   DirtySyncDecision? _blockedSyncDecision;
@@ -112,23 +124,20 @@ class ScheduleController extends ChangeNotifier {
   DateTime? _cachedViewTermStart;
   int _cachedViewMaxWeek = -1;
   int _cachedOverlayRevision = -1;
-  bool _cachedShowExams = false;
+  bool _cachedShowExams;
   List<ExamItem> _cachedViewExams = const <ExamItem>[];
+  List<SectionTime> _cachedExamSections = const <SectionTime>[];
   int _cachedGridSectionCount = -1;
-  int _cachedPrefsVersion = -1;
-  List<RescheduleRule> _cachedViewRules = const <RescheduleRule>[];
-  final Map<int, RescheduleWeekView> _rescheduleCache =
-      <int, RescheduleWeekView>{};
+  int _cachedTimetableVersion = -1;
   final Map<int, ResolvedWeekView> _resolvedWeekCache =
       <int, ResolvedWeekView>{};
-  final Map<int, Map<String, ({int index, int total})>> _conflictLayoutCache =
-      <int, Map<String, ({int index, int total})>>{};
+
+  Schedule? _cachedMaxPeriodSchedule;
+  int _cachedMaxPeriodOverlayRevision = -1;
+  int _cachedDataMaxPeriod = 0;
 
   @visibleForTesting
-  int debugRescheduleComputes = 0;
-
-  @visibleForTesting
-  int debugConflictComputes = 0;
+  int debugResolvedWeekComputes = 0;
 
   void _onOverlayChanged() {
     if (_disposed) return;
@@ -182,9 +191,7 @@ class ScheduleController extends ChangeNotifier {
   }
 
   void _invalidateWeekCaches() {
-    _rescheduleCache.clear();
     _resolvedWeekCache.clear();
-    _conflictLayoutCache.clear();
     _cachedViewSchedule = null;
     _dataRevision++;
   }
@@ -192,45 +199,42 @@ class ScheduleController extends ChangeNotifier {
   void _ensureWeekViewCacheValid() {
     final schedule = _schedule;
     final termStart = _termStart;
-    final rules = _prefs.reschedules;
     final overlayRev = _overlay.revision;
     final showExams = _prefs.showExamsInSchedule;
     final exams = showExams && _termId.isNotEmpty
         ? (_currentTermExamsReader?.call(_termId) ?? const <ExamItem>[])
         : const <ExamItem>[];
+    final examSections = exams.isEmpty
+        ? const <SectionTime>[]
+        : _prefs.activeSections;
     final gridSections = gridSectionCount;
-    final prefsVer = _prefs.prefsNotifier.value;
+    final timetableVer = _prefs.timetableVersion;
     if (identical(_cachedViewSchedule, schedule) &&
         _cachedViewTermStart == termStart &&
         _cachedViewMaxWeek == _maxWeek &&
         _cachedOverlayRevision == overlayRev &&
         _cachedShowExams == showExams &&
         identical(_cachedViewExams, exams) &&
+        identical(_cachedExamSections, examSections) &&
         _cachedGridSectionCount == gridSections &&
-        _cachedPrefsVersion == prefsVer &&
-        listEquals(_cachedViewRules, rules)) {
+        _cachedTimetableVersion == timetableVer) {
       return;
     }
-    _rescheduleCache.clear();
     _resolvedWeekCache.clear();
-    _conflictLayoutCache.clear();
     _cachedViewSchedule = schedule;
     _cachedViewTermStart = termStart;
     _cachedViewMaxWeek = _maxWeek;
     _cachedOverlayRevision = overlayRev;
     _cachedShowExams = showExams;
     _cachedViewExams = exams;
+    _cachedExamSections = examSections;
     _cachedGridSectionCount = gridSections;
-    _cachedPrefsVersion = prefsVer;
-    _cachedViewRules = List<RescheduleRule>.of(rules);
+    _cachedTimetableVersion = timetableVer;
     _dataRevision++;
   }
 
   @visibleForTesting
-  int get rescheduleCacheCountForTest => _rescheduleCache.length;
-
-  @visibleForTesting
-  int get conflictLayoutCacheCountForTest => _conflictLayoutCache.length;
+  int get resolvedWeekCacheCountForTest => _resolvedWeekCache.length;
 
   void rebindCache(ScheduleCache cache) {
     _scheduleCache = cache;
@@ -331,8 +335,6 @@ class ScheduleController extends ChangeNotifier {
   String get weekRange =>
       _termStart == null ? '' : weekRangeLabel(_termStart!, _week);
 
-  List<ScheduleEntry> get weekEntries => entriesForWeek(_week);
-
   List<ScheduleRemark> get scheduleRemarks =>
       _schedule?.remarks ?? const <ScheduleRemark>[];
 
@@ -344,84 +346,65 @@ class ScheduleController extends ChangeNotifier {
       return ResolvedWeekView(week: week);
     }
     _ensureWeekViewCacheValid();
-    return _resolvedWeekCache.putIfAbsent(
-      week,
-      () => projectScheduleWeek(
+    return _resolvedWeekCache.putIfAbsent(week, () {
+      debugResolvedWeekComputes++;
+      return projectScheduleWeek(
         schedule: schedule,
         overlay: _overlay.overlay,
         termStart: termStart,
         week: week,
         maxWeek: _maxWeek,
         exams: _cachedViewExams,
-        examSections: _prefs.activeSections,
+        examSections: _cachedExamSections,
         examMaxGridSection: _cachedGridSectionCount,
-      ),
-    );
+      );
+    });
   }
 
-  /// 预览任意日期的课程摘要（供放假/调课抽屉实时展示）。
+  /// 预览任意日期的课程摘要（复用 [_resolvedWeekCache]，供放假/调课抽屉与日历实时展示）。
   DayPreviewSummary previewDay(DateTime date) {
     final schedule = _schedule;
     final termStart = _termStart;
+    final dateUtc = DateTime.utc(date.year, date.month, date.day);
     if (schedule == null || termStart == null) {
       return DayPreviewSummary(
-        dateIso: formatIsoDate(date),
+        dateIso: formatIsoDate(dateUtc),
         week: 0,
-        weekday: date.weekday,
+        weekday: dateUtc.weekday,
         courseNames: const <String>[],
       );
     }
-    return projectDayPreview(
-      schedule: schedule,
-      overlay: _overlay.overlay,
-      termStart: termStart,
-      date: date,
-      maxWeek: _maxWeek,
+    final startMonday = mondayOf(termStart);
+    final startUtc = DateTime.utc(
+      startMonday.year,
+      startMonday.month,
+      startMonday.day,
     );
-  }
-
-  RescheduleWeekView rescheduleViewFor(int week) {
-    final schedule = _schedule;
-    final termStart = _termStart;
-    if (schedule == null || termStart == null) {
-      return const RescheduleWeekView();
-    }
-    _ensureWeekViewCacheValid();
-    return _rescheduleCache.putIfAbsent(week, () {
-      debugRescheduleComputes++;
-      return rescheduleWeekView(
-        schedule.entries,
-        _cachedViewRules,
-        termStart,
-        week,
-        maxWeek: _maxWeek,
+    final diff = dateUtc.difference(startUtc).inDays;
+    final w = diff < 0 ? 0 : diff ~/ 7 + 1;
+    if (w < 1 || w > _maxWeek) {
+      return DayPreviewSummary(
+        dateIso: formatIsoDate(dateUtc),
+        week: w,
+        weekday: dateUtc.weekday,
+        courseNames: const <String>[],
       );
-    });
-  }
-
-  /// 获取某周的同天节次重叠并列布局缓存。
-  Map<String, ({int index, int total})> conflictLayoutForWeek(int week) {
-    final schedule = _schedule;
-    final termStart = _termStart;
-    if (schedule == null || termStart == null) {
-      return const <String, ({int index, int total})>{};
     }
-    final view = rescheduleViewFor(week);
-    return _conflictLayoutCache.putIfAbsent(week, () {
-      debugConflictComputes++;
-      return conflictLayout(view.entries);
-    });
+    return summarizeDayFromWeekView(resolvedWeekFor(w), date: dateUtc);
   }
-
-  List<ScheduleEntry> entriesForWeek(int week) =>
-      rescheduleViewFor(week).entries;
 
   int get currentWeekOfToday =>
       _termStart == null ? 1 : weekOf(_termStart!, DateTime.now());
 
   int get _dataMaxPeriod {
+    final schedule = _schedule;
+    final overlayRev = _overlay.revision;
+    if (identical(_cachedMaxPeriodSchedule, schedule) &&
+        _cachedMaxPeriodOverlayRevision == overlayRev) {
+      return _cachedDataMaxPeriod;
+    }
     var max = 0;
-    for (final entry in _schedule?.entries ?? const <ScheduleEntry>[]) {
+    for (final entry in schedule?.entries ?? const <ScheduleEntry>[]) {
       if (entry.endPeriod > max) max = entry.endPeriod;
     }
     for (final c in _overlay.overlay.customCourses) {
@@ -431,6 +414,9 @@ class ScheduleController extends ChangeNotifier {
       final te = lp.targetEndPeriod;
       if (te != null && te > max) max = te;
     }
+    _cachedMaxPeriodSchedule = schedule;
+    _cachedMaxPeriodOverlayRevision = overlayRev;
+    _cachedDataMaxPeriod = max;
     return max;
   }
 

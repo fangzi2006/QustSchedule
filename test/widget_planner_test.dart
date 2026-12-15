@@ -4,7 +4,8 @@ library;
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:qustschedule/src/reschedule.dart';
+import 'package:qustschedule/src/schedule_engine/projection_engine.dart';
+import 'package:qustschedule/src/schedule_engine/schedule_overlay.dart';
 import 'package:qustschedule/src/timetable.dart';
 import 'package:qustschedule/src/widget_planner.dart';
 import 'package:qustschedule/src/widget_style.dart';
@@ -37,15 +38,18 @@ void main() {
         weeks: <int>[1],
       ),
     ];
-    final reschedules = <RescheduleRule>[
-      const RescheduleRule(
-        id: 'r1',
-        fromMonth: 9,
-        fromDay: 8,
-        toMonth: 9,
-        toDay: 9,
-      ),
-    ];
+    final overlay = ScheduleOverlay(
+      accountKey: 'acct',
+      termId: '2026-2027-1',
+      dayOverrides: const <DayOverrideRule>[
+        DayOverrideRule(
+          id: 'r1',
+          mode: DayOverrideMode.moveDate,
+          startDateIso: '2026-09-08',
+          targetDateIso: '2026-09-09',
+        ),
+      ],
+    );
     final exams = <ExamItem>[
       ExamItem(
         courseName: '离散数学期中',
@@ -68,13 +72,13 @@ void main() {
     final snapshot = buildWidgetSnapshot(
       termId: '2026-2027-1',
       entries: entries,
-      reschedules: reschedules,
       termStart: termStart,
       timetables: <Timetable>[defaultTimetable()],
       sectionCounts: defaultSectionCounts,
       maxWeek: 18,
       styles: DesktopWidgetConfigSet.defaults(),
       now: now,
+      overlay: overlay,
       exams: exams,
     );
 
@@ -122,7 +126,6 @@ void main() {
     final a = buildWidgetSnapshot(
       termId: '2026-2027-1',
       entries: const <ScheduleEntry>[],
-      reschedules: const <RescheduleRule>[],
       termStart: termStart,
       timetables: <Timetable>[defaultTimetable()],
       sectionCounts: defaultSectionCounts,
@@ -133,7 +136,6 @@ void main() {
     final b = buildWidgetSnapshot(
       termId: '2026-2027-1',
       entries: const <ScheduleEntry>[],
-      reschedules: const <RescheduleRule>[],
       termStart: termStart,
       timetables: <Timetable>[defaultTimetable()],
       sectionCounts: defaultSectionCounts,
@@ -146,7 +148,6 @@ void main() {
     final c = buildWidgetSnapshot(
       termId: '2026-2027-1',
       entries: const <ScheduleEntry>[],
-      reschedules: const <RescheduleRule>[],
       termStart: termStart,
       timetables: <Timetable>[defaultTimetable()],
       sectionCounts: defaultSectionCounts,
@@ -161,8 +162,64 @@ void main() {
     expect(c.fingerprint, isNot(a.fingerprint));
   });
 
-  test('冲突分栏写入 WeekBlock.conflictIndex / conflictTotal 且未登录快照清空数据', () {
+  test('同槽重叠课程统一取置顶主课、与考试冲突分栏写入 conflictIndex/Total 且未登录清空数据', () {
+    const overlapEntries = <ScheduleEntry>[
+      ScheduleEntry(
+        id: 'a1',
+        name: '课程A',
+        day: 2,
+        startPeriod: 1,
+        endPeriod: 2,
+        weeks: <int>[1],
+      ),
+      ScheduleEntry(
+        id: 'b1',
+        name: '课程B',
+        day: 2,
+        startPeriod: 1,
+        endPeriod: 2,
+        weeks: <int>[1],
+      ),
+    ];
+    // 1. 重叠课程走统一叠卡置顶（不并排拆分），并支持 pinnedInstances 切换主显课程。
+    final w1 = projectScheduleWeek(
+      schedule: const Schedule(
+        termId: '2026-2027-1',
+        entries: overlapEntries,
+        maxWeeks: 18,
+      ),
+      overlay: ScheduleOverlay.empty(accountKey: '', termId: '2026-2027-1'),
+      termStart: termStart,
+      week: 1,
+      maxWeek: 18,
+    );
+    final cluster = w1.clustersByDay[2]!.single;
+    final courseB = cluster.items.firstWhere((e) => e.name == '课程B');
     final snapshot = buildWidgetSnapshot(
+      termId: '2026-2027-1',
+      entries: overlapEntries,
+      termStart: termStart,
+      timetables: <Timetable>[defaultTimetable()],
+      sectionCounts: defaultSectionCounts,
+      maxWeek: 18,
+      styles: DesktopWidgetConfigSet.defaults(),
+      now: now,
+      overlay: ScheduleOverlay(
+        accountKey: 'acct',
+        termId: '2026-2027-1',
+        pinnedInstances: <String, String>{
+          cluster.clusterKey: courseB.instanceId,
+        },
+      ),
+    );
+    final weekBlocks = snapshot.weeks.first.blocks;
+    expect(weekBlocks.length, 1);
+    expect(weekBlocks.single.name, '课程B');
+    expect(weekBlocks.single.conflictIndex, 0);
+    expect(weekBlocks.single.conflictTotal, 1);
+
+    // 2. 课程与周网格考试同槽重叠时，分栏写入 conflictIndex / conflictTotal = 2。
+    final examClash = buildWidgetSnapshot(
       termId: '2026-2027-1',
       entries: const <ScheduleEntry>[
         ScheduleEntry(
@@ -173,27 +230,26 @@ void main() {
           endPeriod: 2,
           weeks: <int>[1],
         ),
-        ScheduleEntry(
-          id: 'b1',
-          name: '课程B',
-          day: 2,
-          startPeriod: 1,
-          endPeriod: 2,
-          weeks: <int>[1],
-        ),
       ],
-      reschedules: const <RescheduleRule>[],
       termStart: termStart,
       timetables: <Timetable>[defaultTimetable()],
       sectionCounts: defaultSectionCounts,
       maxWeek: 18,
       styles: DesktopWidgetConfigSet.defaults(),
       now: now,
+      exams: <ExamItem>[
+        ExamItem(
+          courseName: '概率论期末',
+          startTime: DateTime(2026, 9, 8, 8, 30),
+          endTime: DateTime(2026, 9, 8, 10, 30),
+          classroom: '弘毅楼 302',
+        ),
+      ],
     );
-    final weekBlocks = snapshot.weeks.first.blocks;
-    expect(weekBlocks.length, 2);
-    expect(weekBlocks.every((b) => b.conflictTotal == 2), isTrue);
-    expect(weekBlocks.map((b) => b.conflictIndex).toSet(), <int>{0, 1});
+    final clashBlocks = examClash.weeks.first.blocks;
+    expect(clashBlocks.length, 2);
+    expect(clashBlocks.every((b) => b.conflictTotal == 2), isTrue);
+    expect(clashBlocks.map((b) => b.conflictIndex).toSet(), <int>{0, 1});
 
     final signedOut = buildSignedOutWidgetSnapshot(
       DesktopWidgetConfigSet.defaults(),
@@ -217,7 +273,6 @@ void main() {
           weeks: <int>[1],
         ),
       ],
-      reschedules: const <RescheduleRule>[],
       termStart: termStart,
       timetables: <Timetable>[defaultTimetable()],
       sectionCounts: defaultSectionCounts,
@@ -260,7 +315,6 @@ void main() {
           weeks: <int>[1, 2],
         ),
       ],
-      reschedules: const <RescheduleRule>[],
       termStart: termStart,
       timetables: <Timetable>[defaultTimetable()],
       sectionCounts: defaultSectionCounts,
@@ -300,7 +354,6 @@ void main() {
     final enabled = buildWidgetSnapshot(
       termId: '2026-2027-1',
       entries: const <ScheduleEntry>[],
-      reschedules: const <RescheduleRule>[],
       termStart: termStart,
       timetables: <Timetable>[defaultTimetable()],
       sectionCounts: defaultSectionCounts,
@@ -324,7 +377,6 @@ void main() {
     final disabled = buildWidgetSnapshot(
       termId: '2026-2027-1',
       entries: const <ScheduleEntry>[],
-      reschedules: const <RescheduleRule>[],
       termStart: termStart,
       timetables: <Timetable>[defaultTimetable()],
       sectionCounts: defaultSectionCounts,

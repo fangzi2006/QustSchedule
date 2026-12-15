@@ -354,13 +354,13 @@
 ## 13. 配置页与同构预览 (`WidgetSettingsPage` / `DesktopWidgetPreview`)
 
 - **路由过渡与 Isolate 预计算**：混入 `RouteSettledStateMixin`，260ms 动画未落稳或 `!_snapshotsInitialized` 时显 `PreviewSettingsTransitionPlaceholder`；`didChangeDependencies` 调 `runInBackground(() => computeWidgetSettingsSnapshots(clock, realInput))`；动画中变更暂存 `_pendingRealSnapshotRefresh`/`_pendingPinnedCounts`，落稳后挂载。`_applyInitialSampleToggle`：已登录且今日/本周非空默认「实时课表」，否则「示例课表」。
-- **缓存与 60s 冷却**：`_cachedRealSnapshot` 仅在 `_computeSourceDataKey` (`preferencesLoaded, schedule, termStart, maxWeek, loadedAcademicTerm, reschedules, timetables, exams, sectionCounts`) 变化，或 `AppLifecycleState.resumed` 跨天 / 距上次已满 **60 秒** (`_resumeSnapshotCooldown`) 时重建；切 Tab/尺寸/数据源、滚动、拖滑块时 `buildSnapshot()` 调用严格为 0。
+- **缓存与 60s 冷却**：`_cachedRealSnapshot` 仅在 `_computeSourceDataKey` (`preferencesLoaded, schedule, termStart, maxWeek, loadedAcademicTerm, scheduleOverlay.revision, timetables, exams, sectionCounts`) 变化，或 `AppLifecycleState.resumed` 跨天 / 距上次已满 **60 秒** (`_resumeSnapshotCooldown`) 时重建；切 Tab/尺寸/数据源、滚动、拖滑块时 `buildSnapshot()` 调用严格为 0。
 - **滑块交互**：`onChanged` 仅改 `_opacityDraft`/`_radiusDraft`/`_fontScaleDraft`（过默认值触 `maybeSliderDefaultHaptic`），`onChangeEnd` 调 `_commitStyle` 落盘并 `syncNow()`。共享 `TickedSliderTrackShape` 轨道高 `10dp`，默认值绘空心圆环 (`r=3.0dp`, 线宽 `1.6dp`)，其余实心点 (`r=1.4dp`)。
 - **`_ZOrderedRow`**：`_KindSegmentedHeader` 与 `_PresetStrip` (`Clip.none`) 用 `_RenderZOrderedFlex`/`_RenderZOrderedItem`，`PointerDown/Enter/Hover` 置 `elevatedChild` 最后绘制、最先命中，防 `TactileSurfaceButton` 缩放被裁剪。
 - **预览尺寸与壁纸**：
   - 今日：`4×2` **`336×176`** / `2×2` **`176×176`**；本周：`4×4` **`316×316`**；下一节：`2×2` **`176×176`** / `4×1` **`336×76`**（按钮仅显 `4×2`/`2×2`/`4×1`）。
   - `PreviewWallpaper`：`softLight` (`#EBF0F7→#D6E2F0`, light)、`colorfulGradient` (`#4C6EF5→#E64980`, dark)、`darkNight` (`#151922→#252D3D`, dark)。
-- **10:40 示例快照 (`samplePreviewClock`/`buildSampleWidgetSnapshot`)**：参考时钟当日 `10:40`，学期起点上周周一（今日第 2 周），第 1 周周日 `RescheduleRule` 调入今日 5-6 节，确保周一至周日均含已结束（1-2 节 `08:30-10:05` 传感器与检测技术）、进行中（3-4 节 `10:25-12:00` 单片机原理及应用A）、调课（5-6 节 `13:30-15:05` 电力电子技术）、当天考试（`16:00-17:40` 电力系统稳态分析）及明日课程。
+- **10:40 示例快照 (`samplePreviewClock`/`buildSampleWidgetSnapshot`)**：参考时钟当日 `10:40`，学期起点上周周一（今日第 2 周），第 1 周周日经 `DayOverrideRule(moveDate)` 调入今日 5-6 节，确保周一至周日均含已结束（1-2 节 `08:30-10:05` 传感器与检测技术）、进行中（3-4 节 `10:25-12:00` 单片机原理及应用A）、调课（5-6 节 `13:30-15:05` 电力电子技术）、当天考试（`16:00-17:40` 电力系统稳态分析）及明日课程。
 - **超大字体免疫**：`DesktopWidgetPreview` 包裹 `TextScaler.noScaling`；`_PreviewStageHeaderDelegate.chromeHeight` 随 `textScaleFactor.clamp(1.0, 2.2)` 扩容，保 `360×640` + `2.0×` 零溢出。
 
 ---

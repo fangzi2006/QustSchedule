@@ -6,7 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:zf_academic/zf_academic.dart';
 
-import '../src/reschedule.dart';
+import '../src/schedule_engine/schedule_overlay.dart';
 import '../src/term_calendar.dart';
 import '../src/timetable.dart';
 import '../src/widget_planner.dart';
@@ -212,27 +212,30 @@ WidgetSnapshot buildSampleWidgetSnapshot({DateTime? reference}) {
     );
   }
 
-  final reschedules = <RescheduleRule>[
-    RescheduleRule(
-      id: 'sample_rule_1',
-      fromMonth: sourceDate.month,
-      fromDay: sourceDate.day,
-      toMonth: today.month,
-      toDay: today.day,
-    ),
-  ];
+  final sampleOverlay = ScheduleOverlay(
+    accountKey: 'sample',
+    termId: 'sample-term',
+    dayOverrides: <DayOverrideRule>[
+      DayOverrideRule(
+        id: 'sample_rule_1',
+        mode: DayOverrideMode.moveDate,
+        startDateIso: formatIsoDate(sourceDate),
+        targetDateIso: formatIsoDate(today),
+      ),
+    ],
+  );
 
   final futureExamDay = today.add(const Duration(days: 3));
   return buildWidgetSnapshot(
     termId: 'sample-term',
     entries: entries,
-    reschedules: reschedules,
     termStart: termStart,
     timetables: <Timetable>[defaultTimetable()],
     sectionCounts: defaultSectionCounts,
     maxWeek: 18,
     styles: DesktopWidgetConfigSet.defaults(),
     now: clock,
+    overlay: sampleOverlay,
     exams: <ExamItem>[
       ExamItem(
         courseName: '电力系统稳态分析',

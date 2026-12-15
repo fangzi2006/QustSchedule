@@ -15,7 +15,6 @@ import 'app_model.dart';
 import 'diagnostics/diagnostic_models.dart';
 import 'reminder_gateway.dart';
 import 'reminder_planner.dart';
-import 'reschedule.dart';
 import 'route_settled.dart';
 import 'schedule_engine/schedule_overlay.dart';
 import 'timetable.dart';
@@ -256,7 +255,6 @@ class ReminderService {
     if (schedule == null || termStart == null) return null;
     return _ReminderPlanInput(
       entries: List<ScheduleEntry>.unmodifiable(schedule.entries),
-      reschedules: List<RescheduleRule>.unmodifiable(model.reschedules),
       termStart: termStart,
       timetables: List<Timetable>.unmodifiable(model.timetables),
       sectionCounts: Map<PeriodGroup, int>.unmodifiable(model.sectionCounts),
@@ -428,7 +426,6 @@ class ReminderService {
 class _ReminderPlanInput {
   const _ReminderPlanInput({
     required this.entries,
-    required this.reschedules,
     required this.termStart,
     required this.timetables,
     required this.sectionCounts,
@@ -442,7 +439,6 @@ class _ReminderPlanInput {
   });
 
   final List<ScheduleEntry> entries;
-  final List<RescheduleRule> reschedules;
   final DateTime termStart;
   final List<Timetable> timetables;
   final Map<PeriodGroup, int> sectionCounts;
@@ -456,7 +452,6 @@ class _ReminderPlanInput {
 
   ReminderPlan compute() => planCourseReminders(
     entries: entries,
-    reschedules: reschedules,
     termStart: termStart,
     timetables: timetables,
     sectionCounts: sectionCounts,

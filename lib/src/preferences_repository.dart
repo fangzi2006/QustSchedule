@@ -27,13 +27,14 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 
 import 'reminder_planner.dart';
-import 'reschedule.dart';
 import 'safe_json_file.dart';
+import 'schedule_engine/projection_engine.dart' show LegacyRescheduleRule;
 import 'school.dart';
 import 'timetable.dart';
 import 'updater/update_models.dart';
 import 'widget_style.dart';
 
+export 'schedule_engine/projection_engine.dart' show LegacyRescheduleRule;
 export 'updater/update_models.dart'
     show defaultUpdateProxyUrl, presetUpdateProxies;
 
@@ -100,7 +101,8 @@ class Preferences {
     double courseTextScale = defaultCourseTextScale,
     bool autoRefresh = true,
     int autoRefreshIntervalMinutes = defaultAutoRefreshIntervalMinutes,
-    List<RescheduleRule> reschedules = const <RescheduleRule>[],
+    List<LegacyRescheduleRule> legacyReschedules =
+        const <LegacyRescheduleRule>[],
     bool showScheduleRemarks = defaultShowScheduleRemarks,
     bool showExamsInSchedule = defaultShowExamsInSchedule,
     bool reminderEnabled = false,
@@ -133,7 +135,7 @@ class Preferences {
        _autoRefreshIntervalMinutes = clampAutoRefreshIntervalMinutes(
          autoRefreshIntervalMinutes,
        ),
-       _reschedules = reschedules,
+       _legacyReschedules = legacyReschedules,
        _showScheduleRemarks = showScheduleRemarks,
        _showExamsInSchedule = showExamsInSchedule,
        _reminderEnabled = reminderEnabled,
@@ -198,8 +200,12 @@ class Preferences {
   bool _autoRefresh;
   int _autoRefreshIntervalMinutes;
 
-  /// 调课规则（只影响渲染，不改原始课表）。
-  List<RescheduleRule> _reschedules;
+  /// 旧版 `reschedules` 一次性迁移队列（迁移至变更层后清空，不再提供运行时写入口）。
+  List<LegacyRescheduleRule> _legacyReschedules;
+
+  /// 作息表与全局节数修改版本号（仅在 `setSectionCounts` / `saveTimetables` 时递增）。
+  int _timetableRevision = 0;
+  int get timetableRevision => _timetableRevision;
 
   /// 是否在课表页下方显示"备注"（实践课程 / 其他课程）。
   bool _showScheduleRemarks;
@@ -243,7 +249,8 @@ class Preferences {
     double courseTextScale = defaultCourseTextScale,
     bool autoRefresh = true,
     int autoRefreshIntervalMinutes = defaultAutoRefreshIntervalMinutes,
-    List<RescheduleRule> reschedules = const <RescheduleRule>[],
+    List<LegacyRescheduleRule> legacyReschedules =
+        const <LegacyRescheduleRule>[],
     bool showScheduleRemarks = defaultShowScheduleRemarks,
     bool showExamsInSchedule = defaultShowExamsInSchedule,
     bool reminderEnabled = false,
@@ -270,7 +277,7 @@ class Preferences {
     courseTextScale: courseTextScale,
     autoRefresh: autoRefresh,
     autoRefreshIntervalMinutes: autoRefreshIntervalMinutes,
-    reschedules: reschedules,
+    legacyReschedules: legacyReschedules,
     showScheduleRemarks: showScheduleRemarks,
     showExamsInSchedule: showExamsInSchedule,
     reminderEnabled: reminderEnabled,
@@ -386,7 +393,7 @@ class Preferences {
     var courseTextScale = defaultCourseTextScale;
     var autoRefresh = true;
     var autoRefreshIntervalMinutes = defaultAutoRefreshIntervalMinutes;
-    final reschedules = <RescheduleRule>[];
+    final legacyReschedules = <LegacyRescheduleRule>[];
     var showScheduleRemarks = defaultShowScheduleRemarks;
     var showExamsInSchedule = defaultShowExamsInSchedule;
     var reminderEnabled = false;
@@ -499,8 +506,8 @@ class Preferences {
       if (rawReschedules is List<dynamic>) {
         for (final item in rawReschedules) {
           try {
-            final rule = RescheduleRule.fromJson(item);
-            if (rule != null) reschedules.add(rule);
+            final rule = LegacyRescheduleRule.fromJson(item);
+            if (rule != null) legacyReschedules.add(rule);
           } catch (_) {}
         }
       }
@@ -560,7 +567,7 @@ class Preferences {
       courseTextScale: courseTextScale,
       autoRefresh: autoRefresh,
       autoRefreshIntervalMinutes: autoRefreshIntervalMinutes,
-      reschedules: reschedules,
+      legacyReschedules: legacyReschedules,
       showScheduleRemarks: showScheduleRemarks,
       showExamsInSchedule: showExamsInSchedule,
       reminderEnabled: reminderEnabled,
@@ -615,6 +622,7 @@ class Preferences {
       return;
     }
     _sectionCounts = safe;
+    _timetableRevision++;
     await _flush();
   }
 
@@ -863,9 +871,9 @@ class Preferences {
   /// 数据静默同步的最小间隔（分钟）。
   int get autoRefreshIntervalMinutes => _autoRefreshIntervalMinutes;
 
-  /// 调课规则（只影响渲染）。
-  List<RescheduleRule> get reschedules =>
-      List<RescheduleRule>.unmodifiable(_reschedules);
+  /// 待一次性迁移到分桶变更层的旧版调课规则（只读）。
+  List<LegacyRescheduleRule> get legacyReschedules =>
+      List<LegacyRescheduleRule>.unmodifiable(_legacyReschedules);
 
   Future<void> setAutoRefresh(bool value) async {
     if (_autoRefresh == value) return;
@@ -880,8 +888,10 @@ class Preferences {
     await _flush();
   }
 
-  Future<void> saveReschedules(List<RescheduleRule> rules) async {
-    _reschedules = List<RescheduleRule>.from(rules);
+  /// 迁移完成后清空旧版 `reschedules` 字段并原子落盘。
+  Future<void> clearLegacyReschedules() async {
+    if (_legacyReschedules.isEmpty) return;
+    _legacyReschedules = const <LegacyRescheduleRule>[];
     await _flush();
   }
 
@@ -984,6 +994,7 @@ class Preferences {
       throw ArgumentError('至少要保留一张作息时间表');
     }
     _timetables = tables.take(maxTimetables).toList();
+    _timetableRevision++;
     await _flush();
   }
 
@@ -1120,7 +1131,8 @@ class Preferences {
     'courseTextScale': _courseTextScale,
     'autoRefresh': _autoRefresh,
     'autoRefreshIntervalMinutes': _autoRefreshIntervalMinutes,
-    'reschedules': _reschedules.map((rule) => rule.toJson()).toList(),
+    if (_legacyReschedules.isNotEmpty)
+      'reschedules': _legacyReschedules.map((rule) => rule.toJson()).toList(),
     'showScheduleRemarks': _showScheduleRemarks,
     'showExamsInSchedule': _showExamsInSchedule,
     'reminderEnabled': _reminderEnabled,

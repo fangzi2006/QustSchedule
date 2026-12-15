@@ -13,7 +13,6 @@ import 'package:zf_academic/zf_academic.dart';
 
 import 'app_model.dart';
 import 'diagnostics/diagnostic_models.dart';
-import 'reschedule.dart';
 import 'route_settled.dart';
 import 'schedule_engine/schedule_overlay.dart';
 import 'timetable.dart';
@@ -27,7 +26,6 @@ class WidgetSnapshotInput {
     : signedIn = false,
       termId = '',
       entries = const <ScheduleEntry>[],
-      reschedules = const <RescheduleRule>[],
       termStart = null,
       timetables = const <Timetable>[],
       sectionCounts = const <PeriodGroup, int>{},
@@ -39,7 +37,6 @@ class WidgetSnapshotInput {
   const WidgetSnapshotInput.signedIn({
     required this.termId,
     required this.entries,
-    required this.reschedules,
     required this.termStart,
     required this.timetables,
     required this.sectionCounts,
@@ -54,7 +51,6 @@ class WidgetSnapshotInput {
   final bool signedIn;
   final String termId;
   final List<ScheduleEntry> entries;
-  final List<RescheduleRule> reschedules;
   final DateTime? termStart;
   final List<Timetable> timetables;
   final Map<PeriodGroup, int> sectionCounts;
@@ -73,7 +69,6 @@ class WidgetSnapshotInput {
     return buildWidgetSnapshot(
       termId: termId,
       entries: entries,
-      reschedules: reschedules,
       termStart: termStart!,
       timetables: timetables,
       sectionCounts: sectionCounts,
@@ -254,7 +249,6 @@ class DesktopWidgetService {
     return WidgetSnapshotInput.signedIn(
       termId: schedule.termId,
       entries: List<ScheduleEntry>.unmodifiable(schedule.entries),
-      reschedules: List<RescheduleRule>.unmodifiable(model.reschedules),
       termStart: termStart,
       timetables: List<Timetable>.unmodifiable(model.timetables),
       sectionCounts: Map<PeriodGroup, int>.unmodifiable(model.sectionCounts),

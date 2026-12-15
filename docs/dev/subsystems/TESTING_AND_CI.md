@@ -23,7 +23,7 @@
 | `test/academic_service_test.dart` | L2 | `GradeStats.calculate` 加权 GPA 与扩展及格词表、`AcademicService` 拉取/缓存、`notEvaluated` 保留旧缓存、并发 `fetchExams`/`fetchGrades` 共享单次重登 |
 | `test/app_model_test.dart` | L2 | 冷启动恢复（单次目录查询、免重复 `credentials.has()`、空闲帧恢复学业）、登录/退登清理、周次/校历/`gridSectionCount` 动态托底、`ScheduleController`/`AcademicController` 记忆化失效、后台刷新与重登流转、改密（`sessionInfo.username` 空回退本地）、切校原地加载与回滚、静默间隔与串联学业、调课 overlay、`_authEpoch`/`_academicLoadSeq` 防写脏、`accountKey` 大小写无关恢复与登出清理 |
 | `test/app_version_test.dart` | L1 | `loadAppVersion()` 的 `appVersionFull`/`appVersion` 严格等于 `pubspec.yaml` `version` |
-| `test/architecture_guard_test.dart` | L1 | `zf_academic` 隔离与 43 符号桶、`lib/` Import DAG 与纯 Dart 边界、`test/support/fake_*.dart` 集中、`CoursePalette` 9 色与小组件 token/4 通道名跨端校验（剥离 Kotlin 换行/语法字面量脆弱断言）、Windows C4819/BOM、`docs/dev/FILE_MAP.md` 双向随步同步、`AppModel` 透传棘轮上限（`<=134`）、`.gitattributes` 换行规则、SDK/AGP/`example` v11 对齐 |
+| `test/architecture_guard_test.dart` | L1 | `zf_academic` 隔离与 43 符号桶、`lib/` Import DAG 与纯 Dart 边界、`test/support/fake_*.dart` 集中、`CoursePalette` 9 色与小组件 token/4 通道名跨端校验（剥离 Kotlin 换行/语法字面量脆弱断言）、Windows C4819/BOM、`docs/dev/FILE_MAP.md` 双向随步同步、`AppModel` 透传棘轮上限（`<=127`）、`.gitattributes` 换行规则、SDK/AGP/`example` v11 对齐 |
 | `test/auth_and_shell_widget_test.dart` | L3 | 登录页、验证码页容错与 Base64 字节缓存、顶层状态路由、`HomeShell` 冷启动懒建与零重建、Dock 按住滑动与液态透镜、调试页 |
 | `test/credentials_repository_test.dart` | L1/L2 | `SecureCredentialStore` `credentialStoreKey` 哈希键名、多账号隔离、`get` 双 Key 并发读取、`save`/`remove` 与异常降级 |
 | `test/diagnostics_test.dart` | L1/L2/L3 | 脱敏红线（密码/`mm`/Cookie/`csrftoken`/学号姓名）、`DiagnosticController` 250 条环形截断与跨会话轮转持久化、文件导出、`evaluateHealthChecks`、`ScheduleService.clearSessionCookiesForDebug` 与 `probeSchool`、`DebugPage` 原始行折叠态懒格式化 |

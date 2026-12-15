@@ -14,12 +14,19 @@ import 'package:zf_academic/zf_academic.dart';
 import '../stable_hash.dart';
 import 'schedule_overlay.dart';
 
+/// 已解决非去重冲突记录的最长保留窗口，超期在同步时自动清理防 JSON 无限增长。
+const Duration resolvedConflictRetention = Duration(days: 30);
+
+/// 已解决非去重冲突记录的最多保留条数上限。
+const int maxRetainedResolvedConflicts = 32;
+
 class SyncReconcileResult {
   const SyncReconcileResult({
     required this.overlay,
     this.convergedCount = 0,
     this.autoMergedCount = 0,
     this.removedConflictCount = 0,
+    this.prunedResolvedCount = 0,
     this.newConflicts = const <SyncConflictRecord>[],
   });
 
@@ -27,12 +34,14 @@ class SyncReconcileResult {
   final int convergedCount;
   final int autoMergedCount;
   final int removedConflictCount;
+  final int prunedResolvedCount;
   final List<SyncConflictRecord> newConflicts;
 
   bool get hasChanges =>
       convergedCount > 0 ||
       autoMergedCount > 0 ||
       removedConflictCount > 0 ||
+      prunedResolvedCount > 0 ||
       newConflicts.isNotEmpty;
 }
 
@@ -119,6 +128,26 @@ Set<String> _diffFields(LessonSnapshot a, LessonSnapshot b) {
 
 String _conflictId(String prefix, String key) => '${prefix}_${fnv1a32Hex(key)}';
 
+String _aggregateSlotValues(Iterable<String> values) {
+  final unique = values.toSet().toList()..sort();
+  return unique.join(' / ');
+}
+
+bool _hasCourseFieldConflict({
+  required String? userValue,
+  required String? baseValue,
+  required Set<String> remoteValues,
+  required String aggregatedRemote,
+}) {
+  if (userValue == null || baseValue == null) return false;
+  if (aggregatedRemote == baseValue) return false;
+  if (remoteValues.length == 1 && remoteValues.first == userValue) {
+    return false;
+  }
+  final baseParts = <String>{baseValue, ...baseValue.split(' / ')};
+  return remoteValues.any((v) => !baseParts.contains(v) && v != userValue);
+}
+
 /// 执行一次教务同步的三方合并。
 SyncReconcileResult reconcileScheduleSync({
   required Schedule? previous,
@@ -140,6 +169,13 @@ SyncReconcileResult reconcileScheduleSync({
   var autoMergedCount = 0;
 
   // 0) 逐条比对整门课补丁（CoursePatch）
+  final prevEntriesByUid = <String, List<ScheduleEntry>>{};
+  if (previous != null) {
+    for (final entry in previous.entries) {
+      final uid = courseUidOf(entry, previous.termId);
+      (prevEntriesByUid[uid] ??= <ScheduleEntry>[]).add(entry);
+    }
+  }
   final entriesByUid = <String, List<ScheduleEntry>>{};
   for (final entry in fetched.entries) {
     final uid = courseUidOf(entry, fetched.termId);
@@ -154,28 +190,76 @@ SyncReconcileResult reconcileScheduleSync({
         continue;
       }
       nextCoursePatches.add(cp);
+      if (!cp.remoteDeletedAcknowledged) {
+        final prevSample = prevEntriesByUid[cp.courseUid]?.firstOrNull;
+        final prevWeek = prevSample != null && prevSample.weeks.isNotEmpty
+            ? prevSample.weeks.first
+            : 1;
+        final baseDay = prevSample?.day ?? 1;
+        final baseStart = prevSample?.startPeriod ?? 1;
+        final baseEnd = prevSample?.endPeriod ?? 2;
+        final baseName = cp.baseName ?? prevSample?.name ?? cp.name ?? '';
+        final baseTeacher =
+            cp.baseTeacher ?? (prevSample?.teacher?.trim() ?? '');
+        final baseLocation =
+            cp.baseLocation ?? (prevSample?.location?.trim() ?? '');
+        final cid = _conflictId('cp_del', cp.id);
+        newConflicts.add(
+          SyncConflictRecord(
+            id: cid,
+            kind: SyncConflictKind.remoteDeleted,
+            courseUid: cp.courseUid,
+            patchId: cp.id,
+            title: cp.name ?? (baseName.isNotEmpty ? baseName : cp.courseUid),
+            summary: '教务已取消整门课程，但你曾做过修改',
+            base: LessonSnapshot(
+              week: prevWeek,
+              day: baseDay,
+              startPeriod: baseStart,
+              endPeriod: baseEnd,
+              name: baseName,
+              teacher: baseTeacher,
+              location: baseLocation,
+            ),
+            user: LessonSnapshot(
+              week: prevWeek,
+              day: baseDay,
+              startPeriod: baseStart,
+              endPeriod: baseEnd,
+              name: cp.name ?? baseName,
+              teacher: cp.teacher ?? baseTeacher,
+              location: cp.location ?? baseLocation,
+            ),
+            detectedAt: timestamp,
+          ),
+        );
+      }
       continue;
     }
+
     final sample = remoteList.first;
-    final rName = sample.name;
-    final rTeacher = sample.teacher?.trim() ?? '';
-    final rLoc = sample.location?.trim() ?? '';
-    final allNamesMatch = remoteList.every((e) => e.name == rName);
-    final allTeachersMatch = remoteList.every(
-      (e) => (e.teacher?.trim() ?? '') == rTeacher,
-    );
-    final allLocsMatch = remoteList.every(
-      (e) => (e.location?.trim() ?? '') == rLoc,
-    );
+    final remoteNames = <String>{for (final e in remoteList) e.name};
+    final remoteTeachers = <String>{
+      for (final e in remoteList) e.teacher?.trim() ?? '',
+    };
+    final remoteLocs = <String>{
+      for (final e in remoteList) e.location?.trim() ?? '',
+    };
+    final rName = _aggregateSlotValues(remoteNames);
+    final rTeacher = _aggregateSlotValues(remoteTeachers);
+    final rLoc = _aggregateSlotValues(remoteLocs);
     final rFp = fnv1a32Hex('$rName|$rTeacher|$rLoc');
 
     // 检查教务是否已收敛为用户修改的整门课属性（多时段课程需全部时段一致）
     final nameConverged =
-        cp.name == null || (allNamesMatch && cp.name == rName);
+        cp.name == null ||
+        (remoteNames.length == 1 && remoteNames.first == cp.name);
     final teacherConverged =
-        cp.teacher == null || (allTeachersMatch && cp.teacher == rTeacher);
+        cp.teacher == null ||
+        (remoteTeachers.length == 1 && remoteTeachers.first == cp.teacher);
     final locConverged =
-        cp.location == null || (allLocsMatch && cp.location == rLoc);
+        cp.location == null ||
+        (remoteLocs.length == 1 && remoteLocs.first == cp.location);
     if (!cp.hidden &&
         (cp.note == null || cp.note!.isEmpty) &&
         nameConverged &&
@@ -185,25 +269,32 @@ SyncReconcileResult reconcileScheduleSync({
       continue;
     }
 
-    // 检查是否存在同字段冲突
-    final nameConflict =
-        cp.name != null &&
-        cp.baseName != null &&
-        rName != cp.baseName &&
-        rName != cp.name;
-    final teacherConflict =
-        cp.teacher != null &&
-        cp.baseTeacher != null &&
-        rTeacher != cp.baseTeacher &&
-        rTeacher != cp.teacher;
-    final locConflict =
-        cp.location != null &&
-        cp.baseLocation != null &&
-        rLoc != cp.baseLocation &&
-        rLoc != cp.location;
+    // 检查全部时段是否存在同字段冲突（任意时段偏离基准且与用户修改不同均视为冲突）
+    final nameConflict = _hasCourseFieldConflict(
+      userValue: cp.name,
+      baseValue: cp.baseName,
+      remoteValues: remoteNames,
+      aggregatedRemote: rName,
+    );
+    final teacherConflict = _hasCourseFieldConflict(
+      userValue: cp.teacher,
+      baseValue: cp.baseTeacher,
+      remoteValues: remoteTeachers,
+      aggregatedRemote: rTeacher,
+    );
+    final locConflict = _hasCourseFieldConflict(
+      userValue: cp.location,
+      baseValue: cp.baseLocation,
+      remoteValues: remoteLocs,
+      aggregatedRemote: rLoc,
+    );
 
     if (!cp.hidden && (nameConflict || teacherConflict || locConflict)) {
-      nextCoursePatches.add(cp);
+      nextCoursePatches.add(
+        cp.remoteDeletedAcknowledged
+            ? cp.copyWith(remoteDeletedAcknowledged: false)
+            : cp,
+      );
       if (rFp == cp.acknowledgedRemoteFingerprint) continue;
       final cid = _conflictId('cp', '${cp.id}|$rFp');
       newConflicts.add(
@@ -212,7 +303,7 @@ SyncReconcileResult reconcileScheduleSync({
           kind: SyncConflictKind.fieldConflict,
           courseUid: cp.courseUid,
           patchId: cp.id,
-          title: cp.name ?? rName,
+          title: cp.name ?? cp.baseName ?? rName,
           summary: '教务更新了整门课信息，与你的修改冲突',
           base: LessonSnapshot(
             week: 1,
@@ -228,9 +319,9 @@ SyncReconcileResult reconcileScheduleSync({
             day: sample.day,
             startPeriod: sample.startPeriod,
             endPeriod: sample.endPeriod,
-            name: cp.name ?? rName,
-            teacher: cp.teacher ?? rTeacher,
-            location: cp.location ?? rLoc,
+            name: cp.name ?? cp.baseName ?? rName,
+            teacher: cp.teacher ?? cp.baseTeacher ?? rTeacher,
+            location: cp.location ?? cp.baseLocation ?? rLoc,
           ),
           remote: LessonSnapshot(
             week: 1,
@@ -251,10 +342,16 @@ SyncReconcileResult reconcileScheduleSync({
     final baseChanged =
         (cp.baseName != null && cp.baseName != rName) ||
         (cp.baseTeacher != null && cp.baseTeacher != rTeacher) ||
-        (cp.baseLocation != null && cp.baseLocation != rLoc);
+        (cp.baseLocation != null && cp.baseLocation != rLoc) ||
+        cp.remoteDeletedAcknowledged;
     if (baseChanged) autoMergedCount++;
     nextCoursePatches.add(
-      cp.copyWith(baseName: rName, baseTeacher: rTeacher, baseLocation: rLoc),
+      cp.copyWith(
+        baseName: rName,
+        baseTeacher: rTeacher,
+        baseLocation: rLoc,
+        remoteDeletedAcknowledged: false,
+      ),
     );
   }
 
@@ -369,6 +466,7 @@ SyncReconcileResult reconcileScheduleSync({
     }
   }
 
+  final matchedShadowIds = <String>{};
   if (hiddenNames.isNotEmpty && overlay.customCourses.isNotEmpty) {
     final ignoredShadowIds = <String>{
       for (final c in overlay.syncConflicts)
@@ -394,6 +492,7 @@ SyncReconcileResult reconcileScheduleSync({
         'shd',
         '${custom.id}|${matchedRemote.fingerprint}',
       );
+      matchedShadowIds.add(cid);
       if (ignoredShadowIds.contains(cid)) continue;
       newConflicts.add(
         SyncConflictRecord(
@@ -410,14 +509,47 @@ SyncReconcileResult reconcileScheduleSync({
     }
   }
 
-  // 3) 合并冲突列表：保留历史已决议记录，用最新活跃冲突替换未决议记录
+  // 3) 合并冲突列表并清理过期/孤儿已解决记录，防止 overlay JSON 无限增长
+  final activePatchIds = <String>{
+    for (final p in nextCoursePatches) p.id,
+    for (final p in nextLessonPatches) p.id,
+  };
+  final activeCustomIds = <String>{for (final c in overlay.customCourses) c.id};
   final existingById = <String, SyncConflictRecord>{
     for (final c in overlay.syncConflicts) c.id: c,
   };
+  final retainedShadowResolved = <SyncConflictRecord>[];
+  final retainedPatchResolved = <SyncConflictRecord>[];
+  var totalPrevResolved = 0;
+  for (final c in overlay.syncConflicts) {
+    if (!c.resolved) continue;
+    totalPrevResolved++;
+    if (c.kind == SyncConflictKind.shadowDuplicate) {
+      if (c.customCourseId != null &&
+          activeCustomIds.contains(c.customCourseId) &&
+          matchedShadowIds.contains(c.id)) {
+        retainedShadowResolved.add(c);
+      }
+    } else if (c.patchId != null &&
+        activePatchIds.contains(c.patchId) &&
+        timestamp.difference(c.detectedAt) <= resolvedConflictRetention) {
+      retainedPatchResolved.add(c);
+    }
+  }
+  if (retainedPatchResolved.length > maxRetainedResolvedConflicts) {
+    retainedPatchResolved.sort((a, b) => b.detectedAt.compareTo(a.detectedAt));
+    retainedPatchResolved.removeRange(
+      maxRetainedResolvedConflicts,
+      retainedPatchResolved.length,
+    );
+  }
   final mergedConflicts = <SyncConflictRecord>[
-    for (final c in overlay.syncConflicts)
-      if (c.resolved) c,
+    ...retainedShadowResolved,
+    ...retainedPatchResolved,
   ];
+  final prunedResolvedCount =
+      totalPrevResolved -
+      (retainedShadowResolved.length + retainedPatchResolved.length);
   final trulyNew = <SyncConflictRecord>[];
   final retainedUnresolvedIds = <String>{};
   for (final c in newConflicts) {
@@ -443,11 +575,107 @@ SyncReconcileResult reconcileScheduleSync({
     convergedCount: convergedCount,
     autoMergedCount: autoMergedCount,
     removedConflictCount: removedConflictCount,
+    prunedResolvedCount: prunedResolvedCount,
     newConflicts: trulyNew,
   );
 }
 
-/// 决策：保留我的调整（记录教务指纹，下次同指纹同步不再重复报错）。
+LessonPatch _rebaseLessonPatchKeepUser(
+  LessonPatch patch,
+  SyncConflictRecord conflict,
+) {
+  if (conflict.kind == SyncConflictKind.remoteDeleted) {
+    return patch.copyWith(remoteDeletedAcknowledged: true);
+  }
+  final remote = conflict.remote;
+  if (remote == null) return patch;
+  final nextOrigin = OriginAnchor(
+    courseUid: patch.origin.courseUid,
+    week: remote.week,
+    day: remote.day,
+    startPeriod: remote.startPeriod,
+    endPeriod: remote.endPeriod,
+  );
+  if (patch.hidden) {
+    return patch.copyWith(
+      origin: nextOrigin,
+      baseSnapshot: remote,
+      acknowledgedRemoteFingerprint: remote.fingerprint,
+    );
+  }
+  // 将用户冲突前的完整期望态 U 相对新基准 R 重写为增量补丁，
+  // 杜绝 R 中用户未显式覆盖的字段在推进 baseSnapshot 后被静默采纳。
+  final desired = patch.applyTo(patch.baseSnapshot);
+  return patch.copyWith(
+    origin: nextOrigin,
+    targetWeek: desired.week != remote.week ? desired.week : null,
+    clearTargetWeek: desired.week == remote.week,
+    targetDay: desired.day != remote.day ? desired.day : null,
+    clearTargetDay: desired.day == remote.day,
+    targetStartPeriod: desired.startPeriod != remote.startPeriod
+        ? desired.startPeriod
+        : null,
+    clearTargetStartPeriod: desired.startPeriod == remote.startPeriod,
+    targetEndPeriod: desired.endPeriod != remote.endPeriod
+        ? desired.endPeriod
+        : null,
+    clearTargetEndPeriod: desired.endPeriod == remote.endPeriod,
+    name: desired.name != remote.name ? desired.name : null,
+    clearName: desired.name == remote.name,
+    teacher: desired.teacher != remote.teacher ? desired.teacher : null,
+    clearTeacher: desired.teacher == remote.teacher,
+    location: desired.location != remote.location ? desired.location : null,
+    clearLocation: desired.location == remote.location,
+    baseSnapshot: remote,
+    acknowledgedRemoteFingerprint: remote.fingerprint,
+  );
+}
+
+CoursePatch _rebaseCoursePatchKeepUser(
+  CoursePatch patch,
+  SyncConflictRecord conflict,
+) {
+  if (conflict.kind == SyncConflictKind.remoteDeleted) {
+    return patch.copyWith(remoteDeletedAcknowledged: true);
+  }
+  final remote = conflict.remote;
+  if (remote == null) return patch;
+  final rFp = fnv1a32Hex('${remote.name}|${remote.teacher}|${remote.location}');
+  if (patch.hidden) {
+    return patch.copyWith(
+      baseName: remote.name,
+      baseTeacher: remote.teacher,
+      baseLocation: remote.location,
+      acknowledgedRemoteFingerprint: rFp,
+    );
+  }
+  final desiredName =
+      patch.name ?? patch.baseName ?? conflict.user?.name ?? remote.name;
+  final desiredTeacher =
+      patch.teacher ??
+      patch.baseTeacher ??
+      conflict.user?.teacher ??
+      remote.teacher;
+  final desiredLocation =
+      patch.location ??
+      patch.baseLocation ??
+      conflict.user?.location ??
+      remote.location;
+  return patch.copyWith(
+    name: desiredName != remote.name ? desiredName : null,
+    clearName: desiredName == remote.name,
+    teacher: desiredTeacher != remote.teacher ? desiredTeacher : null,
+    clearTeacher: desiredTeacher == remote.teacher,
+    location: desiredLocation != remote.location ? desiredLocation : null,
+    clearLocation: desiredLocation == remote.location,
+    baseName: remote.name,
+    baseTeacher: remote.teacher,
+    baseLocation: remote.location,
+    acknowledgedRemoteFingerprint: rFp,
+  );
+}
+
+/// 决策：保留我的调整（记录教务指纹并锁定用户完整期望值，下次同指纹同步不再重复报错）。
 ScheduleOverlay resolveConflictKeepUser(
   ScheduleOverlay overlay,
   String conflictId,
@@ -460,36 +688,15 @@ ScheduleOverlay resolveConflictKeepUser(
   final updatedPatches = <LessonPatch>[
     for (final p in overlay.lessonPatches)
       if (p.id == conflict.patchId)
-        conflict.kind == SyncConflictKind.remoteDeleted
-            ? p.copyWith(remoteDeletedAcknowledged: true)
-            : p.copyWith(
-                origin: conflict.remote == null
-                    ? p.origin
-                    : OriginAnchor(
-                        courseUid: p.origin.courseUid,
-                        week: conflict.remote!.week,
-                        day: conflict.remote!.day,
-                        startPeriod: conflict.remote!.startPeriod,
-                        endPeriod: conflict.remote!.endPeriod,
-                      ),
-                baseSnapshot: conflict.remote ?? p.baseSnapshot,
-                acknowledgedRemoteFingerprint: conflict.remote?.fingerprint,
-              )
+        _rebaseLessonPatchKeepUser(p, conflict)
       else
         p,
   ];
 
   final updatedCoursePatches = <CoursePatch>[
     for (final cp in overlay.coursePatches)
-      if (cp.id == conflict.patchId && conflict.remote != null)
-        cp.copyWith(
-          baseName: conflict.remote!.name,
-          baseTeacher: conflict.remote!.teacher,
-          baseLocation: conflict.remote!.location,
-          acknowledgedRemoteFingerprint: fnv1a32Hex(
-            '${conflict.remote!.name}|${conflict.remote!.teacher}|${conflict.remote!.location}',
-          ),
-        )
+      if (cp.id == conflict.patchId)
+        _rebaseCoursePatchKeepUser(cp, conflict)
       else
         cp,
   ];
@@ -506,7 +713,7 @@ ScheduleOverlay resolveConflictKeepUser(
   );
 }
 
-/// 决策：采用教务最新（移除冲突补丁，立即生效教务最新安排）。
+/// 决策：采用教务最新（移除冲突补丁并清理关联冲突记录，立即生效教务最新安排）。
 ScheduleOverlay resolveConflictAcceptRemote(
   ScheduleOverlay overlay,
   String conflictId,
@@ -522,10 +729,13 @@ ScheduleOverlay resolveConflictAcceptRemote(
   final updatedPatches = overlay.lessonPatches
       .where((p) => p.id != conflict.patchId)
       .toList();
-  final updatedConflicts = <SyncConflictRecord>[
-    for (final c in overlay.syncConflicts)
-      if (c.id == conflictId) c.copyWith(resolved: true) else c,
-  ];
+  final updatedConflicts = overlay.syncConflicts
+      .where(
+        (c) =>
+            c.id != conflictId &&
+            (conflict.patchId == null || c.patchId != conflict.patchId),
+      )
+      .toList();
 
   return overlay.copyWith(
     coursePatches: updatedCoursePatches,
@@ -534,7 +744,7 @@ ScheduleOverlay resolveConflictAcceptRemote(
   );
 }
 
-/// 决策（教务删课冲突）：将原单次修改转为独立自建课保留，并清理原补丁。
+/// 决策（教务删课冲突）：将原修改转为独立自建课保留，并清理原补丁及关联冲突记录。
 ScheduleOverlay resolveConflictConvertToCustom(
   ScheduleOverlay overlay,
   String conflictId, {
@@ -560,13 +770,19 @@ ScheduleOverlay resolveConflictConvertToCustom(
 
   return overlay.copyWith(
     customCourses: <CustomCourse>[...overlay.customCourses, custom],
+    coursePatches: overlay.coursePatches
+        .where((p) => p.id != conflict.patchId)
+        .toList(),
     lessonPatches: overlay.lessonPatches
         .where((p) => p.id != conflict.patchId)
         .toList(),
-    syncConflicts: <SyncConflictRecord>[
-      for (final c in overlay.syncConflicts)
-        if (c.id == conflictId) c.copyWith(resolved: true) else c,
-    ],
+    syncConflicts: overlay.syncConflicts
+        .where(
+          (c) =>
+              c.id != conflictId &&
+              (conflict.patchId == null || c.patchId != conflict.patchId),
+        )
+        .toList(),
   );
 }
 
@@ -587,9 +803,18 @@ ScheduleOverlay resolveShadowDuplicate(
               .where((c) => c.id != conflict.customCourseId)
               .toList()
         : overlay.customCourses,
-    syncConflicts: <SyncConflictRecord>[
-      for (final c in overlay.syncConflicts)
-        if (c.id == conflictId) c.copyWith(resolved: true) else c,
-    ],
+    syncConflicts: removeCustomCourse
+        ? overlay.syncConflicts
+              .where(
+                (c) =>
+                    c.id != conflictId &&
+                    (conflict.customCourseId == null ||
+                        c.customCourseId != conflict.customCourseId),
+              )
+              .toList()
+        : <SyncConflictRecord>[
+            for (final c in overlay.syncConflicts)
+              if (c.id == conflictId) c.copyWith(resolved: true) else c,
+          ],
   );
 }

@@ -8,10 +8,10 @@
 | :--- | :--- | :--- | :--- |
 | 状态协调器 | `lib/src/app_model.dart` | `AppModel`, `AppStatus` | 串联 5 大控制器；管 `routeNotifier`/`_authEpoch`/`boot()`/`onAppShown()` |
 | 认证会话 | `lib/src/state/auth_session_controller.dart` | `AuthSessionController` | `ScheduleService`/`schoolBaseUrl`/`username`/`studentId`/`studentName`/验证码 `Completer`/请求日志 |
-| 课表周历 | `lib/src/state/schedule_controller.dart` | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`weekNotifier`/`refreshingNotifier`/校历/统一投影缓存 (`resolvedWeekFor` & `_dataRevision`) |
-| 课表变更层 | `lib/src/state/schedule_overlay_controller.dart`, `lib/src/schedule_engine/*.dart` | `ScheduleOverlayController`, `ScheduleOverlay`, `evaluateDirtySync()`, `reconcileScheduleSync()`, `projectScheduleWeek()` | 按 `(accountKey, termId)` 分桶持久化放假/整天调课/单课与整课补丁/自建课/置顶记忆；脏同步熔断；原子展开三方合并；统一叠卡投影 |
+| 课表周历 | `lib/src/state/schedule_controller.dart` | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`weekNotifier`/`refreshingNotifier`/校历/统一投影缓存 (`resolvedWeekFor`、`previewDay` 复用、`_dataMaxPeriod` 缓存、精细 `timetableVersion` 失效与 `_dataRevision`) |
+| 课表变更层 | `lib/src/state/schedule_overlay_controller.dart`, `lib/src/schedule_engine/*.dart` | `ScheduleOverlayController`, `ScheduleOverlay`, `LegacyRescheduleRule`, `evaluateDirtySync()`, `reconcileScheduleSync()`, `projectScheduleWeek()`, `summarizeDayFromWeekView()` | 按 `(accountKey, termId)` 分桶持久化；`_commit` 空 `termId` 拦截与失败回滚告警；缓存 `unresolvedConflicts`；`CoursePatch` 多时段精确匹配与删课冲突；`resolveConflictKeepUser` 锁定用户期望态；过期已解决冲突清理；统一叠卡投影 |
 | 学业数据 | `lib/src/state/academic_controller.dart` | `AcademicController` | `exams`/`grades`/`gradeStats`（引用记忆化）/`isNotEvaluated`/`_academicLoadSeq`/静默同步与变更比对 |
-| 偏好防抖 | `lib/src/state/preferences_controller.dart` | `PreferencesController` | `Preferences` 读写、滑块 300ms 草稿防抖（`dispose()` 清理不落盘）、启动自动检查新版本 |
+| 偏好防抖 | `lib/src/state/preferences_controller.dart` | `PreferencesController` | `Preferences` 读写、`activeSections` 缓存 + `timetableVersion`、旧 `legacyReschedules` 一次性只读迁移、滑块 300ms 草稿防抖（`dispose()` 清理不落盘）、启动自动检查新版本 |
 | 提示气泡 | `lib/src/state/hint_notice_controller.dart` | `HintNoticeController`, `HintScope` | 四槽隔离（`systemGlobalHint`/`academicUpdateHint`/`scheduleHint`/`academicHint`）、喜报遮挡延后计时、`storageNoticeEvent`、`humanizeError` |
 | 课表服务 | `lib/src/schedule_service.dart` | `ScheduleService` | Cookie 优先抓取；`SESSION_EXPIRED` 单 flight 重登 (`_reloginFlight`) + `_sessionVersion` 防时间差二次重登、仅登录失败回滚、10m/3次白名单熔断、`reportReloginStage`、`readSavedCredentials()`/`_fallbackAccountKeys()` |
 | 测试门面 | `lib/src/backends.dart` | `ScheduleBackend`, `ZfBackend`, `defaultBackendFactory` | 收窄 `ZhengfangClient` 供 DI 与单测替换 |
@@ -22,7 +22,6 @@
 | 学校线路 | `lib/src/school.dart` | `SchoolProfile`, `qustProfile`, `qustLines`, `knownSchools`, `presetSchoolUrls`, `defaultSchool`, `defaultAcademicPaceHosts`, `schoolLabel`, `sameSchool`, `normalizeSchoolKeyUrl`, `buildAccountKey` | 青科大默认线路、站点降频配置、URL 规范化与凭据键拼接 |
 | 作息表 | `lib/src/timetable.dart` | `PeriodGroup`, `SectionTime`, `BigBreak`, `Timetable`, `QuickSetup`, `buildSections`, `activeTimetableAt`, `reconcileSections`, `sectionOfPeriod`, `sectionStartMinutes`, `sectionEndMinutes` | 多套作息表按月日 (`month*100+day`) 跨年循环切换；三段节数对齐与节次时刻推导 |
 | 校历换算 | `lib/src/term_calendar.dart` | `dayOnly`, `dateAtMinutes`, `mondayOf`, `estimateTermStart`, `weekOf`, `dateOf`, `termStartFromWeek`, `weekRangeLabel`, `conflictLayout` | 开学日估算/反推、周次互转、同天重叠课程并列槽位 (`index, total`) |
-| 按日调课 | `lib/src/reschedule.dart` | `RescheduleRule`, `RescheduleConflict`, `RescheduleWeekView`, `rescheduleWeekView` | 纯渲染层按实例调课叠加，不改原 `Schedule`；冲突时调入课优先 |
 | 地点短名 | `lib/src/course_text.dart` | `roomOnly` | 取空白分隔末段并剥离 `^.*?校区` 前缀 |
 | 轻量分词 | `lib/src/formatted_text.dart` | `FormattedSegmentKind`, `FormattedSegment`, `parseFormattedSegments` | 纯 Dart 解析 `**加粗**` 与 `` `行内代码` ``（供 Isolate 与 `widgets/formatted_text_span.dart` 消费） |
 | 稳定哈希 | `lib/src/stable_hash.dart` | `coursePaletteColorCount`, `fnv1a32`, `fnv1a32Hex`, `courseColorIndex` | 纯 Dart FNV-1a 32 位哈希与 9 色板索引（供主题/提醒/小组件共享） |
@@ -40,7 +39,7 @@
 
 ### 1.1 `Listenable` 局部订阅表
 
-`AppModel` 为 Facade，内部拆为 5 控制器 + 独立监听源；UI 须按最小作用域订阅，禁盲目监听顶层 `AppModel`。**薄透传冻结**：`AppModel` 既有 1:1 转发（上限冻结 `<= 134`，`architecture_guard_test.dart` 守护）仅作向后兼容，后续新增状态或动作由新页面直接读/订对应子控制器，不再往 `AppModel` 新增透传包装：
+`AppModel` 为 Facade，内部拆为 5 控制器 + 独立监听源；UI 须按最小作用域订阅，禁盲目监听顶层 `AppModel`。**薄透传冻结**：`AppModel` 既有 1:1 转发（上限冻结 `<= 127`，`architecture_guard_test.dart` 守护）仅作向后兼容，后续新增状态或动作由新页面直接读/订对应子控制器，不再往 `AppModel` 新增透传包装：
 
 | 监听源 | 暴露位置 | 触发时机 | 订阅方 | 不触发场景 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -123,9 +122,12 @@ class AppModel extends ChangeNotifier {
   - **重登验证码挂起**：`handleCaptcha` 建 `_captchaCompleter`（旧未完成先 `complete(null)`）切 `needCaptcha`，`hasPendingReloginCaptcha == true`；`submitCaptcha` 走 `completePendingCaptcha` 唤醒原 `_reloginFlight`。
   - **切校事务回滚 (`rollbackSchool`)**：切校前仅从内存取 `previousCookies = service.exportCurrentCookies()`；`service.signIn()` 用 `_ensureClient(loadCookies: false)` 跳过 `bootstrap()` 防误删磁盘原校快照；仅 `AuthenticatedState` 后落盘 `currentSchool` 并清旧缓存（同校重登不清 `scheduleCache`）。失败/遇 `WebLoginState`/取消验证码时 `rollbackSchool` 恢复原校、账号与非空内存 Cookie。
 - **`ScheduleController` (`schedule_controller.dart`)**：
-  - `maxWeek = max(defaultMaxWeeks(18), maxWeeksOf(entries))`，手动校准超出时自动撑大；`gridSectionCount = max(_dataMaxPeriod, _prefs.sectionCount)`（超出时 `hasSectionsBeyondTimetable == true`）。
-  - 缓存 `_rescheduleCache` / `_conflictLayoutCache` 由 `_ensureWeekViewCacheValid()` 校验 `identical(schedule)` / `_termStart` / `_maxWeek` / `listEquals(reschedules)`，失效或 `_invalidateWeekCaches()` 清空并 `_dataRevision++`。
+  - `maxWeek = max(defaultMaxWeeks(18), maxWeeksOf(entries))`，手动校准/自建课/单课调周/整天调课/考试周超出时自动撑大；`gridSectionCount = max(_dataMaxPeriod, _prefs.sectionCount)`（`_dataMaxPeriod` 按 `(identical(schedule), overlay.revision)` 记忆化，超出时 `hasSectionsBeyondTimetable == true`）。
+  - 统一投影缓存 `_resolvedWeekCache` 由 `_ensureWeekViewCacheValid()` 校验 `identical(schedule)` / `_termStart` / `_maxWeek` / `overlay.revision` / `showExams` / `identical(exams)` / `identical(examSections)` / `gridSectionCount` / `prefs.timetableVersion`（与宽泛 `prefsNotifier` 解耦），失效或 `_invalidateWeekCaches()` 清空并 `_dataRevision++`；`previewDay(date)` 直接复用 `resolvedWeekFor(week)` + `summarizeDayFromWeekView()`；`syncExamWeekBound()` 在最大周次或考试输入变化时立即推进 `_dataRevision`（外观滑块拖拽零误触发）。
   - `syncCalendarDay()`：跨天且停在昨日自然周时自动推进 `_week`；`shouldRefreshOnShow`：`autoRefresh && !refreshing && hasSchedule && (lastFetchedAt == null || elapsed >= intervalMinutes)`。
+- **`ScheduleOverlayController` (`schedule_overlay_controller.dart`)**：
+  - `_commit()` / `undoLastChange()` 拦截 `termId.isEmpty` 防止静默丢数据；落盘失败自动回滚内存态与撤销栈并通过 `onStorageError` 触发 `hints.emitStorageNotice`。
+  - `ScheduleOverlay.unresolvedConflicts` 懒计算并缓存只读列表；`reconcileScheduleSync()` 补齐 `CoursePatch` 多时段精确匹配、远端删课 `remoteDeleted` 冲突与过期/孤儿已解决冲突清理（`resolvedConflictRetention = 30d`、`maxRetainedResolvedConflicts = 32`）；`resolveConflictKeepUser()` 相对新远端基准重算增量补丁，杜绝静默采纳远端未改字段。
 - **`AcademicController` (`academic_controller.dart`)**：
   - `academicTermId` 优先级：显式选中 `_academicTermId` > `_fallbackTermIdReader()` (`scheduleState.termId`) > `_termsReader()?.currentId` > `''`。
   - `loadedAcademicTerm` 防串台：切到无缓存新学期拉取前立即清空 `_exams`/`_grades`、置 `_isNotEvaluated = false`、更新 `_loadedAcademicTerm = target`。
@@ -133,6 +135,7 @@ class AppModel extends ChangeNotifier {
   - `syncQuietly(termId)`：单飞防重入，与 `loadAcademicData()` 共享 `_academicLoadSeq`（停在目标学期时置 `_academicLoading = true` 并在 `HintScope.academic` 走 `更新中... → 已更新 (1.5s)` / `更新失败：... (3s)`，避免切入空页重复发请求；停在历史学期时仅后台刷当前学期缓存与全局喜报，不污染历史学期 UI；遇真实错误仅空页时同步记 `_academicError` 且不置 `_academicNeedsRelogin`；重登保持 `reportReloginStage: false`）。
   - `_diffChangeMessage`：原有缓存 (`hasOldExams || hasOldGrades`) 或 `_academicDataClearedForDebug` 且 `!listEquals` 时弹 3s 全局喜报（`isAcademicUpdate: true`，点击切回当前课表学期并跳转学业页）。
 - **`PreferencesController` (`preferences_controller.dart`)**：
+  - `activeSections` 按 `(identical(prefs), prefs.timetableRevision, month*100+day)` 记忆化，`timetableVersion` 仅在作息表/节数变更或偏好重绑时递增；仅保留只读 `legacyReschedules` 与 `clearLegacyReschedules()` 供冷启动一次性无损迁移旧调课。
   - 300ms 防抖草稿与细粒度通道：`setCellHeight` / `setAutoFitCellHeight` / `setCourseTextScale` 仅更草稿并通知独立 `appearanceNotifier`（不触发根 `AppModel` 与宽泛 `prefsNotifier`，切断对离屏 `SettingsPage` 及后台提醒/小组件的波及），到期或 `flushAppearance()` 合并调 `Preferences.setAppearance()` 落盘；`dispose()` 置 `_disposed = true`、取消定时器并清空草稿（**不触发落盘**）。
   - `checkAutoUpdate`：`!_hasCheckedAutoUpdate && autoCheckUpdate && !_disposed` 时延迟 `initialDelay = 1s` 执行（`updateService == null` 时委托 `_updateFlow.checkForUpdates`）；遇 `UpdateStatus.networkError`/异常重试 2 次（间隔 2s）；`hasUpdate` 调 `_updateFlow.setAvailableUpdate` + `onHasUpdate`。
 - **`HintNoticeController` (`hint_notice_controller.dart`)**：
@@ -233,13 +236,7 @@ class AppModel extends ChangeNotifier {
 - `weekOf(termStart, date)`：`DateTime.utc` 防 DST 误差，早于 `mondayOf(termStart)` 返 `1`。
 - `conflictLayout(entries)`：返 `Map<String, ({int index, int total})>`（键 `entry.id`），同天节次相交组按 `id` 字典序分配并列槽位。
 
-### 4.3 按日调课 (`lib/src/reschedule.dart`)
-
-- `RescheduleRule(id, fromMonth, fromDay, toMonth, toDay)` 仅作用于 `RescheduleWeekView`，不改持久化 `Schedule`。
-- `_dateInTerm` 以 `termStart` 为锚定年份（早于锚点自动 `+1` 年），`toDate` 以 `fromDate` 为锚点。
-- `rescheduleWeekView`：① 展开各 `ScheduleEntry` 周次（空周次展为 `1..maxWeek`）；② 命中 `_firstRuleFor` 则移出原周，目标周为当前周时生成调入实例入 `movedIn`，未命中入 `staying`；③ 同天节次重叠时 `movedIn` 优先，被顶原课入 `suppressed` 并记 `RescheduleConflict(displaced, winner)` 至 `conflicts[day]`；④ 同 `entry.id` 同天重叠保留先到项。
-
-### 4.4 路由落稳与后台计算 (`lib/src/route_settled.dart`)
+### 4.3 路由落稳与后台计算 (`lib/src/route_settled.dart`)
 
 - `runInBackground<T>`：生产 (`WidgetsFlutterBinding`) 与纯 Dart 单测用 `Isolate.run`；Web (`kIsWeb`) 或 `flutter_test` (`is! WidgetsFlutterBinding`) 降级 `Future.microtask`。
 - `RouteSettledStateMixin` / `TransitionCacheExtentBuilder` / `scheduleAfterRouteSettled`：条件 `!(route?.offstage ?? false) && (animation == null || animation.status == AnimationStatus.completed)`；粘性落稳（pop 不卸载，手势取消返回不提前作废）；`SchedulerPhase.persistentCallbacks` 下延至 `addPostFrameCallback`；`RouteActivitySubscription` + `isRouteInteractive()` + `isWidgetInBuildPhase()` 供 `FloatingDock`/`TactileSurfaceButton`/`AppMenuScope` 共用。
@@ -268,7 +265,7 @@ class AppModel extends ChangeNotifier {
 | `courseTextScale` | `double` | `1.0` (`defaultCourseTextScale`) | `clampCourseTextScale`: `0.8..1.4` (`minCourseTextScale..maxCourseTextScale`) | 卡片字号倍率 |
 | `autoRefresh` | `bool` | `true` | `bool` | Schema 5：冷启动/回前台数据静默同步（并行课表与学业） |
 | `autoRefreshIntervalMinutes` | `int` | `180` (`defaultAutoRefreshIntervalMinutes`) | `clampAutoRefreshIntervalMinutes`: `60..1440` | Schema 5：数据静默同步最小间隔（分） |
-| `reschedules` | `List<Map>` | `[]` | `RescheduleRule.fromJson` | Schema 5：按日调课规则 |
+| `reschedules` | `List<Map>` | 省略（迁移清空后不写出） | `LegacyRescheduleRule.fromJson` | Schema 5 历史只读字段：冷启动一次性无损迁移至分桶 `ScheduleOverlay` 后清空 |
 | `showScheduleRemarks` | `bool` | `false` (`defaultShowScheduleRemarks`) | `bool` | Schema 6：底部实践/其他备注（默认关闭） |
 | `showExamsInSchedule` | `bool` | `true` (`defaultShowExamsInSchedule`) | `bool` | Schema 17：周课表与本周桌面小组件显示考试（默认开启，变更同步 `prefsNotifier` + `appearanceNotifier`） |
 | `reminderEnabled` | `bool` | `false` | `bool` | Schema 9：课前提醒开关（默认关） |

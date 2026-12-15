@@ -21,7 +21,6 @@ import 'diagnostics/diagnostic_models.dart';
 import 'diagnostics/file_export_gateway.dart';
 import 'preferences_repository.dart';
 import 'reminder_planner.dart';
-import 'reschedule.dart';
 import 'schedule_cache.dart';
 import 'schedule_engine/dirty_sync_guard.dart';
 import 'schedule_engine/projection_engine.dart';
@@ -127,7 +126,12 @@ class AppModel extends ChangeNotifier {
       credentials: credentials,
       schoolBaseUrl: schoolBaseUrl,
     );
-    scheduleOverlay = ScheduleOverlayController(store: overlayStore);
+    scheduleOverlay = ScheduleOverlayController(
+      store: overlayStore,
+      onStorageError: (error) => hints.emitStorageNotice(
+        error is StateError ? '当前学期尚未就绪，请稍后再试' : '课表本地修改保存失败，请检查存储空间',
+      ),
+    );
     scheduleState = ScheduleController(
       scheduleCache: scheduleCache,
       prefs: prefs,
@@ -324,18 +328,8 @@ class AppModel extends ChangeNotifier {
   int get maxWeek => scheduleState.maxWeek;
   DateTime? get termStart => scheduleState.termStart;
   String get weekRange => scheduleState.weekRange;
-  List<ScheduleEntry> get weekEntries => scheduleState.weekEntries;
-
-  RescheduleWeekView rescheduleViewFor(int week) =>
-      scheduleState.rescheduleViewFor(week);
-
-  Map<String, ({int index, int total})> conflictLayoutForWeek(int week) =>
-      scheduleState.conflictLayoutForWeek(week);
 
   int get scheduleDataRevision => scheduleState.dataRevision;
-
-  List<ScheduleEntry> entriesForWeek(int week) =>
-      scheduleState.entriesForWeek(week);
 
   int get currentWeekOfToday => scheduleState.currentWeekOfToday;
 
@@ -449,33 +443,7 @@ class AppModel extends ChangeNotifier {
   Future<void> setAutoCheckUpdate(bool value) =>
       prefs.setAutoCheckUpdate(value);
 
-  // 调课与外观
-  List<RescheduleRule> get reschedules => prefs.reschedules;
-  Future<RescheduleRule> addReschedule({
-    required int fromMonth,
-    required int fromDay,
-    required int toMonth,
-    required int toDay,
-  }) => prefs.addReschedule(
-    fromMonth: fromMonth,
-    fromDay: fromDay,
-    toMonth: toMonth,
-    toDay: toDay,
-  );
-  Future<void> removeReschedule(String id) => prefs.removeReschedule(id);
-  Future<void> updateReschedule(
-    String id, {
-    required int fromMonth,
-    required int fromDay,
-    required int toMonth,
-    required int toDay,
-  }) => prefs.updateReschedule(
-    id,
-    fromMonth: fromMonth,
-    fromDay: fromDay,
-    toMonth: toMonth,
-    toDay: toDay,
-  );
+  // 外观
   double get cellHeight => prefs.cellHeight;
   double get courseTextScale => prefs.courseTextScale;
   void setCellHeight(double value) => prefs.setCellHeight(value);
@@ -678,16 +646,20 @@ class AppModel extends ChangeNotifier {
       termId: termId,
     );
     if (_disposed) return;
-    // 一次性迁移旧 Preferences.reschedules 到新分桶变更层，迁完清空旧列表避免重复生效。
-    final legacy = prefs.reschedules;
+    // 一次性迁移旧 Preferences.legacyReschedules 到新分桶变更层，迁完清空旧列表避免重复生效。
+    final legacy = prefs.legacyReschedules;
     final termStart = scheduleState.termStart;
     if (legacy.isNotEmpty && termStart != null) {
       final migrated = migrateLegacyReschedules(
         legacyRules: legacy,
         termStart: termStart,
       );
-      await scheduleOverlay.importMigratedDayOverrides(migrated);
-      await prefs.clearLegacyReschedules();
+      final imported = await scheduleOverlay.importMigratedDayOverrides(
+        migrated,
+      );
+      if (imported) {
+        await prefs.clearLegacyReschedules();
+      }
     }
   }
 
@@ -1547,6 +1519,10 @@ class AppModel extends ChangeNotifier {
       terms: terms,
       week: week,
       termStart: termStart,
+    );
+    scheduleOverlay.hydrateBucketForTest(
+      accountKey: session.accountKey(),
+      termId: schedule.termId,
     );
     _status = AppStatus.ready;
     hints.setSystemStatusBusy(false);

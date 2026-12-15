@@ -8,7 +8,6 @@ import 'package:flutter/foundation.dart';
 import '../app_version.dart';
 import '../preferences_repository.dart';
 import '../reminder_planner.dart';
-import '../reschedule.dart';
 import '../school.dart';
 import '../timetable.dart';
 import '../updater/update_flow_controller.dart';
@@ -62,6 +61,12 @@ class PreferencesController {
   bool _hasCheckedAutoUpdate = false;
   Timer? _autoUpdateTimer;
 
+  int _timetableRebindEpoch = 0;
+  Preferences? _cachedSectionsPrefs;
+  int _cachedSectionsTimetableRev = -1;
+  int _cachedSectionsDayKey = -1;
+  List<SectionTime> _cachedActiveSections = const <SectionTime>[];
+
   bool get hasCheckedAutoUpdate => _hasCheckedAutoUpdate;
 
   void notifyPrefs() {
@@ -101,6 +106,8 @@ class PreferencesController {
     _courseTextScaleDraft = null;
     _detachStorageMonitor(_preferences);
     _preferences = loaded;
+    _timetableRebindEpoch++;
+    _cachedSectionsPrefs = null;
     attachStorageMonitor();
     if (_preferences.didResetFromCorruption) {
       _hints.emitStorageNotice('本地设置文件已损坏且无法恢复，已重置为默认设置');
@@ -141,10 +148,32 @@ class PreferencesController {
   Future<void> setSectionCounts(Map<PeriodGroup, int> value) =>
       _commitPref(() => _preferences.setSectionCounts(value));
 
-  List<SectionTime> get activeSections => reconcileSections(
-    activeTimetable?.sections ?? const <SectionTime>[],
-    sectionCounts,
-  );
+  /// 作息表与全局节数的精细版本号（仅在作息/节数变化或偏好重绑时变化）。
+  int get timetableVersion =>
+      (_timetableRebindEpoch << 24) + _preferences.timetableRevision;
+
+  List<SectionTime> get activeSections {
+    final prefs = _preferences;
+    final rev = prefs.timetableRevision;
+    final now = DateTime.now();
+    final dayKey = now.month * 100 + now.day;
+    if (identical(_cachedSectionsPrefs, prefs) &&
+        _cachedSectionsTimetableRev == rev &&
+        _cachedSectionsDayKey == dayKey) {
+      return _cachedActiveSections;
+    }
+    final sections = List<SectionTime>.unmodifiable(
+      reconcileSections(
+        activeTimetable?.sections ?? const <SectionTime>[],
+        sectionCounts,
+      ),
+    );
+    _cachedSectionsPrefs = prefs;
+    _cachedSectionsTimetableRev = rev;
+    _cachedSectionsDayKey = dayKey;
+    _cachedActiveSections = sections;
+    return sections;
+  }
 
   Future<void> saveTimetables(List<Timetable> tables) =>
       _commitPref(() => _preferences.saveTimetables(tables));
@@ -272,74 +301,16 @@ class PreferencesController {
       setWidgetStyle(kind, DesktopWidgetStyle.defaultsFor(kind));
 
   // ---------------------------------------------------------------------------
-  // 调课规则
+  // 旧版调课规则一次性迁移只读入口
   // ---------------------------------------------------------------------------
 
-  List<RescheduleRule> get reschedules => _preferences.reschedules;
-
-  Future<RescheduleRule> addReschedule({
-    required int fromMonth,
-    required int fromDay,
-    required int toMonth,
-    required int toDay,
-  }) async {
-    final rule = RescheduleRule(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
-      fromMonth: fromMonth,
-      fromDay: fromDay,
-      toMonth: toMonth,
-      toDay: toDay,
-    );
-    await _commitPref(
-      () => _preferences.saveReschedules(<RescheduleRule>[
-        ..._preferences.reschedules,
-        rule,
-      ]),
-    );
-    return rule;
-  }
-
-  Future<void> removeReschedule(String id) async {
-    final rest = _preferences.reschedules
-        .where((rule) => rule.id != id)
-        .toList();
-    if (rest.length == _preferences.reschedules.length) return;
-    await _commitPref(() => _preferences.saveReschedules(rest));
-  }
+  List<LegacyRescheduleRule> get legacyReschedules =>
+      _preferences.legacyReschedules;
 
   /// 一次性清空已迁移至变更层的旧调课规则（单次原子落盘）。
   Future<void> clearLegacyReschedules() async {
-    if (_preferences.reschedules.isEmpty) return;
-    await _commitPref(() => _preferences.saveReschedules(const []));
-  }
-
-  Future<void> updateReschedule(
-    String id, {
-    required int fromMonth,
-    required int fromDay,
-    required int toMonth,
-    required int toDay,
-  }) async {
-    final updated = <RescheduleRule>[];
-    var changed = false;
-    for (final rule in _preferences.reschedules) {
-      if (rule.id == id) {
-        updated.add(
-          RescheduleRule(
-            id: id,
-            fromMonth: fromMonth,
-            fromDay: fromDay,
-            toMonth: toMonth,
-            toDay: toDay,
-          ),
-        );
-        changed = true;
-      } else {
-        updated.add(rule);
-      }
-    }
-    if (!changed) return;
-    await _commitPref(() => _preferences.saveReschedules(updated));
+    if (_preferences.legacyReschedules.isEmpty) return;
+    await _commitPref(() => _preferences.clearLegacyReschedules());
   }
 
   // ---------------------------------------------------------------------------

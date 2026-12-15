@@ -17,7 +17,7 @@ import 'package:qustschedule/pages/widget_settings_page.dart';
 import 'package:qustschedule/src/academic_cache.dart';
 import 'package:qustschedule/src/app_model.dart';
 import 'package:qustschedule/src/preferences_repository.dart';
-import 'package:qustschedule/src/reschedule.dart';
+import 'package:qustschedule/src/schedule_engine/schedule_overlay.dart';
 import 'package:qustschedule/src/schedule_service.dart';
 import 'package:qustschedule/src/timetable.dart';
 import 'package:qustschedule/src/widget_planner.dart';
@@ -214,7 +214,6 @@ void main() {
             weeks: <int>[1],
           ),
         ],
-        reschedules: const <RescheduleRule>[],
         termStart: termStart,
         timetables: <Timetable>[defaultTimetable()],
         sectionCounts: defaultSectionCounts,
@@ -297,7 +296,6 @@ void main() {
       final snapshot = buildWidgetSnapshot(
         termId: '2026-2027-1',
         entries: const <ScheduleEntry>[],
-        reschedules: const <RescheduleRule>[],
         termStart: termStart,
         timetables: <Timetable>[defaultTimetable()],
         sectionCounts: defaultSectionCounts,
@@ -394,7 +392,6 @@ void main() {
             weeks: <int>[1],
           ),
         ],
-        reschedules: const <RescheduleRule>[],
         termStart: termStart,
         timetables: <Timetable>[defaultTimetable()],
         sectionCounts: defaultSectionCounts,
@@ -430,7 +427,6 @@ void main() {
       final emptyWeekSnap = buildWidgetSnapshot(
         termId: '2026-2027-1',
         entries: const <ScheduleEntry>[],
-        reschedules: const <RescheduleRule>[],
         termStart: termStart,
         timetables: <Timetable>[defaultTimetable()],
         sectionCounts: defaultSectionCounts,
@@ -470,7 +466,6 @@ void main() {
             weeks: <int>[1],
           ),
         ],
-        reschedules: const <RescheduleRule>[],
         termStart: termStart,
         timetables: <Timetable>[defaultTimetable()],
         sectionCounts: defaultSectionCounts,
@@ -532,7 +527,6 @@ void main() {
       final futureExamSnap = buildWidgetSnapshot(
         termId: '2026-2027-1',
         entries: const <ScheduleEntry>[],
-        reschedules: const <RescheduleRule>[],
         termStart: DateTime(2026, 9, 7),
         timetables: <Timetable>[defaultTimetable()],
         sectionCounts: defaultSectionCounts,
@@ -648,7 +642,6 @@ void main() {
             weeks: <int>[1],
           ),
         ],
-        reschedules: const <RescheduleRule>[],
         termStart: termStart,
         timetables: <Timetable>[defaultTimetable()],
         sectionCounts: twelveCounts,
@@ -910,7 +903,6 @@ void main() {
             weeks: <int>[18],
           ),
         ],
-        reschedules: const <RescheduleRule>[],
         termStart: termStart,
         timetables: <Timetable>[defaultTimetable()],
         sectionCounts: defaultSectionCounts,
@@ -955,7 +947,6 @@ void main() {
             weeks: <int>[3],
           ),
         ],
-        reschedules: const <RescheduleRule>[],
         termStart: fallStart,
         timetables: <Timetable>[defaultTimetable()],
         sectionCounts: defaultSectionCounts,
@@ -998,7 +989,6 @@ void main() {
             weeks: <int>[1],
           ),
         ],
-        reschedules: const <RescheduleRule>[],
         termStart: termStart,
         timetables: <Timetable>[defaultTimetable()],
         sectionCounts: defaultSectionCounts,
@@ -1111,7 +1101,6 @@ void main() {
             weeks: <int>[1],
           ),
         ],
-        reschedules: const <RescheduleRule>[],
         termStart: termStart,
         timetables: <Timetable>[defaultTimetable()],
         sectionCounts: defaultSectionCounts,
@@ -1502,15 +1491,18 @@ void main() {
               teacher: '张老师',
             ),
           ],
-          reschedules: const <RescheduleRule>[
-            RescheduleRule(
-              id: 'r1',
-              fromMonth: 9,
-              fromDay: 7,
-              toMonth: 9,
-              toDay: 12,
-            ),
-          ],
+          overlay: ScheduleOverlay(
+            accountKey: 'acct',
+            termId: '2026-2027-1',
+            dayOverrides: const <DayOverrideRule>[
+              DayOverrideRule(
+                id: 'r1',
+                mode: DayOverrideMode.moveDate,
+                startDateIso: '2026-09-07',
+                targetDateIso: '2026-09-12',
+              ),
+            ],
+          ),
           termStart: DateTime(2026, 9, 7),
           timetables: defaultTimetables(),
           sectionCounts: defaultSectionCounts,

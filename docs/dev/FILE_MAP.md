@@ -17,10 +17,10 @@
 |---|---|---|
 | [`lib/src/app_model.dart`](../../lib/src/app_model.dart) | `AppModel`, `AppStatus` | 门面协调器；`_authEpoch`、`boot()`、登录/切校/登出、`onAppShown()`、改密账号解析、`updateFlow` 转发 |
 | [`lib/src/state/auth_session_controller.dart`](../../lib/src/state/auth_session_controller.dart) | `AuthSessionController` | `ScheduleService`、`schoolBaseUrl`、`buildAccountKey`、身份快照、验证码 `Completer`、脱敏日志 |
-| [`lib/src/state/schedule_controller.dart`](../../lib/src/state/schedule_controller.dart) | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`maxWeek`/`termStart`、调课与冲突缓存；`weekNotifier`、`refreshingNotifier` |
-| [`lib/src/state/schedule_overlay_controller.dart`](../../lib/src/state/schedule_overlay_controller.dart) | `ScheduleOverlayController` | 按 `(accountKey, termId)` 分桶的用户变更层控制器（放假/整天调课/单课与整课补丁/自建课/置顶/同步冲突决策/撤销） |
+| [`lib/src/state/schedule_controller.dart`](../../lib/src/state/schedule_controller.dart) | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`maxWeek`/`termStart`、统一投影缓存（`resolvedWeekFor`、`previewDay` 复用、`_dataMaxPeriod` 缓存、精细 `timetableVersion` 失效与 `syncExamWeekBound` 推进 `_dataRevision`）；`weekNotifier`、`refreshingNotifier` |
+| [`lib/src/state/schedule_overlay_controller.dart`](../../lib/src/state/schedule_overlay_controller.dart) | `ScheduleOverlayController` | 按 `(accountKey, termId)` 分桶的用户变更层控制器（空 `termId` 拦截、失败回滚与 `onStorageError` 告警） |
 | [`lib/src/state/academic_controller.dart`](../../lib/src/state/academic_controller.dart) | `AcademicController` | `academicNotifier`：考试/成绩/记忆化 `gradeStats`/未评教/`_academicLoadSeq`/静默差量 |
-| [`lib/src/state/preferences_controller.dart`](../../lib/src/state/preferences_controller.dart) | `PreferencesController` | `prefsNotifier` + `appearanceNotifier`：`Preferences`、外观 300ms 草稿（`dispose()` 清理不落盘）、`preferencesLoaded` 门控、更新延时检测 |
+| [`lib/src/state/preferences_controller.dart`](../../lib/src/state/preferences_controller.dart) | `PreferencesController` | `prefsNotifier` + `appearanceNotifier`：`Preferences`、`activeSections` 缓存 + `timetableVersion`、旧调课一次性只读迁移、外观 300ms 草稿（`dispose()` 清理不落盘）、`preferencesLoaded` 门控、更新延时检测 |
 | [`lib/src/state/hint_notice_controller.dart`](../../lib/src/state/hint_notice_controller.dart) | `HintNoticeController`, `HintScope` | `hints`：三通道气泡 (`global`/`schedule`/`academic`)、存储告警与 `humanizeError` |
 
 ### 1.3 服务、领域模型与原生桥接 (`lib/src/`)
@@ -35,7 +35,6 @@
 | [`lib/src/school.dart`](../../lib/src/school.dart) | `SchoolProfile`, `qustProfile`, `qustLines`, `presetSchoolUrls`, `defaultSchool`, `defaultAcademicPaceHosts`, `schoolLabel()`, `sameSchool()`, `normalizeSchoolKeyUrl()`, `buildAccountKey()` | 默认教务线路、站点降频配置、URL 规范化与凭据键拼接 |
 | [`lib/src/timetable.dart`](../../lib/src/timetable.dart) | `PeriodGroup`, `SectionTime`, `BigBreak`, `Timetable`, `QuickSetup`, `buildSections()`, `activeTimetableAt()`, `reconcileSections()`, `sectionOfPeriod()`, `sectionStartMinutes()`, `sectionEndMinutes()` | 多套作息表按生效日循环切换与节次时间推导 |
 | [`lib/src/term_calendar.dart`](../../lib/src/term_calendar.dart) | `dayOnly()`, `dateAtMinutes()`, `mondayOf()`, `weekOf()`, `dateOf()`, `termStartFromWeek()`, `estimateTermStart()`, `conflictLayout()` | `DateTime.utc` 校历换算与冲突分栏 |
-| [`lib/src/reschedule.dart`](../../lib/src/reschedule.dart) | `RescheduleRule`, `RescheduleConflict`, `RescheduleWeekView`, `rescheduleWeekView()` | 按日期平移单日课程的本地调课引擎 |
 | [`lib/src/course_text.dart`](../../lib/src/course_text.dart) | `roomOnly()` | 地点短名清洗（剥离校区前缀） |
 | [`lib/src/formatted_text.dart`](../../lib/src/formatted_text.dart) | `FormattedSegmentKind`, `FormattedSegment`, `parseFormattedSegments()` | 纯 Dart 行内富文本分词（支持 Isolate） |
 | [`lib/src/stable_hash.dart`](../../lib/src/stable_hash.dart) | `coursePaletteColorCount`, `fnv1a32()`, `fnv1a32Hex()`, `courseColorIndex()` | 纯 Dart FNV-1a 32 位哈希与 9 色板索引 |
@@ -43,7 +42,7 @@
 | [`lib/src/background_isolate_io.dart`](../../lib/src/background_isolate_io.dart) | `runIsolateComputation()` | VM `Isolate.run` 实现 |
 | [`lib/src/background_isolate_stub.dart`](../../lib/src/background_isolate_stub.dart) | `runIsolateComputation()` | 非 VM 环境 `Future.microtask` 降级 |
 | [`lib/src/safe_json_file.dart`](../../lib/src/safe_json_file.dart) | `SafeJsonFile` (`normalizeLockKey`), `SafeJsonReadResult`, `isolateJsonDecodeThreshold` (128KB) | Windows 归一化路径串行锁 + 待写合并 + 单次 `flush` `.tmp`/`.bak` 原子自愈 + `>=128KB` Isolate 解码 |
-| [`lib/src/preferences_repository.dart`](../../lib/src/preferences_repository.dart) | `Preferences`, `preferencesSchema` (17), `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance()` | `app_prefs.json` Schema 17 持久化与迁移 |
+| [`lib/src/preferences_repository.dart`](../../lib/src/preferences_repository.dart) | `Preferences`, `preferencesSchema` (17), `LegacyRescheduleRule`, `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance()` | `app_prefs.json` Schema 17 持久化、旧 `reschedules` 只读迁移与 `timetableRevision` |
 | [`lib/src/credentials_repository.dart`](../../lib/src/credentials_repository.dart) | `SecureCredentialStore` | Keystore / DPAPI 凭据加密存储 |
 | [`lib/src/session_repository.dart`](../../lib/src/session_repository.dart) | `SessionRepository`, `File/InMemory/LateSessionRepository` | `zf-session.json` Cookie 快照持久化 |
 | [`lib/src/app_version.dart`](../../lib/src/app_version.dart) | `appVersion`, `appVersionFull`, `loadAppVersion()` | 异步解析 `pubspec.yaml` 版本号 |
@@ -79,7 +78,7 @@
 | [`lib/src/schedule_engine/schedule_overlay.dart`](../../lib/src/schedule_engine/schedule_overlay.dart) | `ScheduleOverlay`, `CustomCourse`, `DayOverrideRule`, `DayOverrideMode`, `CoursePatch`, `LessonPatch`, `OriginAnchor`, `LessonSnapshot`, `SyncConflictRecord`, `SyncConflictKind`, `courseUidOf()` | 纯 Dart 用户变更层模型、稳定课程身份与三方合并基准快照 |
 | [`lib/src/schedule_engine/dirty_sync_guard.dart`](../../lib/src/schedule_engine/dirty_sync_guard.dart) | `DirtySyncVerdict`, `DirtySyncDecision`, `evaluateDirtySync()` | 纯 Dart 脏同步熔断器（空表/骤降保护） |
 | [`lib/src/schedule_engine/sync_reconciler.dart`](../../lib/src/schedule_engine/sync_reconciler.dart) | `SyncReconcileResult`, `reconcileScheduleSync()`, `resolveConflictKeepUser()`, `resolveConflictAcceptRemote()`, `resolveConflictConvertToCustom()`, `resolveShadowDuplicate()` | 纯 Dart 原子展开三方合并与冲突决策引擎 |
-| [`lib/src/schedule_engine/projection_engine.dart`](../../lib/src/schedule_engine/projection_engine.dart) | `ResolvedWeekView`, `ResolvedCourseItem`, `OverlapCluster`, `DayBannerInfo`, `DayPreviewSummary`, `ProjectedExam`, `projectScheduleWeek()`, `projectExamsForWeek()`, `projectDayPreview()`, `migrateLegacyReschedules()` | 纯 Dart 5 阶段统一课表/考试投影与叠卡聚类引擎 |
+| [`lib/src/schedule_engine/projection_engine.dart`](../../lib/src/schedule_engine/projection_engine.dart) | `ResolvedWeekView`, `ResolvedCourseItem`, `OverlapCluster`, `DayBannerInfo`, `DayPreviewSummary`, `ProjectedExam`, `LegacyRescheduleRule`, `projectScheduleWeek()`, `projectExamsForWeek()`, `summarizeDayFromWeekView()`, `projectDayPreview()`, `migrateLegacyReschedules()` | 纯 Dart 5 阶段统一课表/考试投影、叠卡聚类与旧调课一次性迁移引擎 |
 | [`lib/src/schedule_engine/schedule_overlay_store.dart`](../../lib/src/schedule_engine/schedule_overlay_store.dart) | `ScheduleOverlayStore`, `FileScheduleOverlayStore`, `InMemoryScheduleOverlayStore`, `LateScheduleOverlayStore` | 按 `(accountKey, termId)` 分桶的 `SafeJsonFile` 变更层仓库 |
 
 ### 1.5 页面层 (`lib/pages/`，18 页)

@@ -100,7 +100,7 @@ SettingsPage(_ReminderAndWidgetCard) -> ReminderPage(_ReminderSettingsCard / _Pe
 | 维度 | Dart（`planCourseReminders`） | Kotlin（`ReminderPayload.parse`） |
 | --- | --- | --- |
 | 窗口/上限 | `dayOnly(now)` 起 `reminderHorizonDays=14` 天；按 `(remindAtMs, id)` 升序、按 `id` 去重，上限 `reminderMaxEvents=120`（超限 `truncated=true`） | `events.length <= MAX_EVENTS(200)`，超限抛 `ReminderPayloadException` |
-| 周次/调课 | `weekOf(termStart, date)` 须在 `1..safeMaxWeek`；每周调 `rescheduleWeekView` + `occursInWeek`（`weeks` 空表示每周） | `week = optInt("week", 0)` 仅元数据 |
+| 周次/调课 | `weekOf(termStart, date)` 须在 `1..safeMaxWeek`；每周调 `projectScheduleWeek` 取 `ResolvedWeekView.pinnedItems`（每叠卡簇仅提醒置顶主课） | `week = optInt("week", 0)` 仅元数据 |
 | 作息/节次 | 按**事件当天**调 `activeTimetableAt` + `reconcileSections`；缺 `startPeriod` 则 `skipped++`；`endMinutes` 取 `endPeriod` 下课时刻（缺则回退 `startMinutes`） | `startPeriod in 1..30`、`endPeriod in startPeriod..30`（`MAX_PERIOD=30`）；`endMs < startMs` 时取 `startMs` |
 | 提前量/过期 | `clampReminderLead(1..60)`；`remindAtMs = startMs - lead*60000`；`remindAtMs <= now` 跳过不补发 | `leadMinutes in 1..180`；`generatedAtMs/startMs/remindAtMs > 0` 且 `remindAtMs < startMs` |
 | 文本/标识 | `teacher = entry.teacher ?? ''`；`location = roomOnly(entry.location ?? '')` | `v in 1..1`、`fingerprint` 非空、`style in {"banner","fluid"}`、`id.length in 1..64` 且批次内唯一；任何违规整体拒收，**不覆盖旧 store** |

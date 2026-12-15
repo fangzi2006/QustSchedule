@@ -10,6 +10,7 @@ import 'package:qustschedule/src/academic_cache.dart';
 import 'package:qustschedule/src/app_model.dart';
 import 'package:qustschedule/src/preferences_repository.dart';
 import 'package:qustschedule/src/schedule_cache.dart';
+import 'package:qustschedule/src/schedule_engine/schedule_overlay.dart';
 import 'package:qustschedule/src/schedule_service.dart';
 import 'package:qustschedule/src/school.dart';
 import 'package:qustschedule/src/session_repository.dart';
@@ -229,7 +230,13 @@ void main() {
         week: 5,
       );
       expect(model.maxWeek, 18);
-      expect(model.weekEntries.map((e) => e.name), <String>['第5周课']);
+      expect(
+        model.scheduleState
+            .resolvedWeekFor(model.week)
+            .items
+            .map((e) => e.name),
+        <String>['第5周课'],
+      );
 
       model.goToWeek(0);
       expect(model.week, 1);
@@ -952,76 +959,45 @@ void main() {
     });
   });
 
-  group('调课（渲染层 overlay，按日期）', () {
-    test('调课增删改与非匹配规则：只改渲染不改原始数据', () async {
-      final model = bootRig();
+  group('调课变更层与旧版偏好一次性无损迁移', () {
+    test('冷启动命中缓存时将旧版 Preferences.reschedules 无损迁移至分桶变更层并清空旧字段', () async {
+      final prefs = Preferences.decode(
+        jsonEncode(<String, Object?>{
+          'schema': 5,
+          'reschedules': <Object?>[
+            <String, Object?>{
+              'id': 'legacy_1',
+              'fromMonth': 9,
+              'fromDay': 7,
+              'toMonth': 9,
+              'toDay': 12,
+            },
+          ],
+        }),
+      );
+      final model = bootRig(
+        preferences: prefs,
+        cache: FakeScheduleCache(
+          CachedSchedule(
+            baseUrl: _baseUrl,
+            schedule: sampleSchedule(),
+            fetchedAt: DateTime.now(),
+          ),
+        ),
+      );
       addTearDown(model.dispose);
-      model.hydrateForTest(schedule: sampleSchedule(), week: 1);
+      await model.boot();
 
-      final start = model.termStart!;
-      final sat = start.add(const Duration(days: 5));
-      final rule = await model.addReschedule(
-        fromMonth: start.month,
-        fromDay: start.day,
-        toMonth: sat.month,
-        toDay: sat.day,
-      );
-      expect(model.schedule!.entries.single.day, 1);
-      expect(model.entriesForWeek(1).single.day, 6);
-
-      // 编辑目标日到周四，保留 id
-      final thu = start.add(const Duration(days: 3));
-      await model.updateReschedule(
-        rule.id,
-        fromMonth: start.month,
-        fromDay: start.day,
-        toMonth: thu.month,
-        toDay: thu.day,
-      );
-      expect(model.reschedules, hasLength(1));
-      expect(model.reschedules.single.id, rule.id);
-      expect(model.entriesForWeek(1).single.day, 4);
-
-      // 删除调课后恢复原时间
-      await model.removeReschedule(rule.id);
-      expect(model.entriesForWeek(1).single.day, 1);
-      expect(model.reschedules, isEmpty);
-
-      // 未匹配到日期的规则不影响渲染
-      final other = start.add(const Duration(days: 10));
-      final otherTo = other.add(const Duration(days: 1));
-      await model.addReschedule(
-        fromMonth: other.month,
-        fromDay: other.day,
-        toMonth: otherTo.month,
-        toDay: otherTo.day,
-      );
-      expect(model.entriesForWeek(1).single.day, 1);
+      expect(prefs.legacyReschedules, isEmpty);
+      expect(model.scheduleOverlay.overlay.dayOverrides, hasLength(1));
+      final rule = model.scheduleOverlay.overlay.dayOverrides.single;
+      expect(rule.id, 'mig_legacy_1');
+      expect(rule.mode, DayOverrideMode.moveDate);
+      expect(rule.startDateIso, '2026-09-07');
+      expect(rule.targetDateIso, '2026-09-12');
     });
 
-    test('跨周调课：调到目标周的课不再被同 id 的原周实例顶掉', () async {
-      final model = bootRig();
-      addTearDown(model.dispose);
-      model.hydrateForTest(schedule: sampleSchedule(), week: 1);
-
-      final start = model.termStart!;
-      final to = start.add(const Duration(days: 9)); // 第 2 周周三
-      await model.addReschedule(
-        fromMonth: start.month,
-        fromDay: start.day,
-        toMonth: to.month,
-        toDay: to.day,
-      );
-
-      expect(model.entriesForWeek(1), isEmpty);
-      final week2 = model.entriesForWeek(2);
-      expect(week2.length, 2);
-      expect(week2.where((e) => e.day == 3).length, 1);
-      expect(week2.where((e) => e.day == 1).length, 1);
-      expect(model.schedule!.entries.single.day, 1);
-    });
-
-    test('调课合并：无冲突共存，冲突时调课优先显示并记录该天被顶课程', () async {
+    test('整天调课：仅改投影不改原始 Schedule，跨周/同槽叠卡语义一致', () async {
       final model = bootRig();
       addTearDown(model.dispose);
       model.hydrateForTest(
@@ -1056,25 +1032,31 @@ void main() {
           ],
         ),
         week: 1,
+        termStart: DateTime(2026, 8, 31),
       );
 
-      final start = model.termStart!;
-      final wed = start.add(const Duration(days: 2));
-      await model.addReschedule(
-        fromMonth: start.month,
-        fromDay: start.day,
-        toMonth: wed.month,
-        toDay: wed.day,
+      final rule = await model.scheduleOverlay.addDayOverride(
+        mode: DayOverrideMode.moveDate,
+        startDateIso: '2026-08-31',
+        targetDateIso: '2026-09-02',
       );
+      expect(model.schedule!.entries.first.day, 1);
 
-      final view = model.rescheduleViewFor(1);
-      // 高数 (1-2) 顶掉英语 (1-2)，与线性代数 (5-6) 共存
-      expect(view.entries.map((e) => e.id).toSet(), <String>{'a', 'c'});
-      expect(view.hasConflictOn(3), isTrue);
-      expect(view.hasConflictOn(1), isFalse);
-      final conflict = view.conflicts[3]!.single;
-      expect(conflict.displaced.id, 'b');
-      expect(conflict.winner.id, 'a');
+      final view = model.scheduleState.resolvedWeekFor(1);
+      // 周一课程已调至周三，与周三 1-2 节原课共存叠卡且调入课优先置顶
+      expect(view.items.where((it) => it.day == 1), isEmpty);
+      final wedClusters = view.clustersByDay[3]!;
+      expect(wedClusters, hasLength(2));
+      expect(wedClusters.first.items.map((e) => e.name).toSet(), <String>{
+        '高等数学',
+        '大学英语',
+      });
+      expect(wedClusters.first.pinnedItem.name, '高等数学');
+      expect(wedClusters.last.pinnedItem.name, '线性代数');
+
+      await model.scheduleOverlay.removeDayOverride(rule.id);
+      final restored = model.scheduleState.resolvedWeekFor(1);
+      expect(restored.items.where((it) => it.day == 1).single.name, '高等数学');
     });
   });
 
@@ -3318,31 +3300,62 @@ void main() {
       await model.boot();
 
       final initialRev = model.scheduleDataRevision;
-      expect(model.scheduleState.debugRescheduleComputes, 0);
-      expect(model.scheduleState.debugConflictComputes, 0);
+      expect(model.scheduleState.debugResolvedWeekComputes, 0);
 
-      final v1 = model.rescheduleViewFor(1);
-      final c1 = model.conflictLayoutForWeek(1);
-      expect(model.scheduleState.debugRescheduleComputes, 1);
-      expect(model.scheduleState.debugConflictComputes, 1);
+      final v1 = model.scheduleState.resolvedWeekFor(1);
+      expect(model.scheduleState.debugResolvedWeekComputes, 1);
 
-      // 同周重复访问直接命中缓存。
-      expect(identical(model.rescheduleViewFor(1), v1), isTrue);
-      expect(identical(model.conflictLayoutForWeek(1), c1), isTrue);
-      expect(model.scheduleState.debugRescheduleComputes, 1);
-      expect(model.scheduleState.debugConflictComputes, 1);
-
-      // 调课规则变动后版本号递增，立即作废缓存重新计算。
-      await model.addReschedule(
-        fromMonth: 9,
-        fromDay: 7,
-        toMonth: 9,
-        toDay: 14,
+      // 同周重复访问及 previewDay 同周查询直接命中缓存，零重复投影。
+      expect(identical(model.scheduleState.resolvedWeekFor(1), v1), isTrue);
+      final monday = model.termStart!;
+      final monPreview = model.scheduleState.previewDay(monday);
+      final tuePreview = model.scheduleState.previewDay(
+        monday.add(const Duration(days: 1)),
       );
+      expect(monPreview.week, 1);
+      expect(monPreview.courseNames, <String>['线性代数', '电路原理']);
+      expect(tuePreview.courseNames, isEmpty);
+      expect(model.scheduleState.debugResolvedWeekComputes, 1);
+
+      // 无关偏好变动（提醒提前量/静默刷新/滑块草稿）不击穿投影缓存，也不误增版本号。
+      final revAfterWarm = model.scheduleDataRevision;
+      await model.setReminderLeadMinutes(20);
+      await model.setAutoRefresh(false);
+      model.setCellHeight(72);
+      expect(model.scheduleDataRevision, revAfterWarm);
+      expect(identical(model.scheduleState.resolvedWeekFor(1), v1), isTrue);
+      expect(model.scheduleState.debugResolvedWeekComputes, 1);
+
+      // PreferencesController.activeSections 返回缓存引用，直到节数/作息变更才刷新。
+      final secA = model.activeSections;
+      final secB = model.activeSections;
+      expect(identical(secA, secB), isTrue);
+      await model.setSectionCounts(<PeriodGroup, int>{
+        PeriodGroup.morning: 4,
+        PeriodGroup.afternoon: 4,
+        PeriodGroup.evening: 3,
+      });
+      final secC = model.activeSections;
+      expect(identical(secA, secC), isFalse);
+      expect(secC.length, 11);
+
+      // 变更层规则变动后版本号递增，立即作废缓存重新计算。
+      final revBeforeOverlay = model.scheduleDataRevision;
+      await model.scheduleOverlay.addDayOverride(
+        mode: DayOverrideMode.holiday,
+        startDateIso: formatIsoDate(monday),
+      );
+      expect(model.scheduleDataRevision, greaterThan(revBeforeOverlay));
       expect(model.scheduleDataRevision, greaterThan(initialRev));
-      model.conflictLayoutForWeek(1);
-      expect(model.scheduleState.debugRescheduleComputes, 2);
-      expect(model.scheduleState.debugConflictComputes, 2);
+      final v2 = model.scheduleState.resolvedWeekFor(1);
+      expect(identical(v2, v1), isFalse);
+      expect(v2.items, isEmpty);
+      expect(model.scheduleState.debugResolvedWeekComputes, greaterThan(1));
+
+      // 切换「周课表显示考试」开关时 syncExamWeekBound 立即推进 scheduleDataRevision。
+      final revBeforeExamToggle = model.scheduleDataRevision;
+      await model.prefs.setShowExamsInSchedule(false);
+      expect(model.scheduleDataRevision, greaterThan(revBeforeExamToggle));
 
       // AcademicController.gradeStats 按列表引用记忆化。
       await model.loadAcademicData(termId: '2026-2027-1');
