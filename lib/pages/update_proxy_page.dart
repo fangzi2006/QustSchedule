@@ -33,7 +33,7 @@ class _UpdateProxyPageState extends State<UpdateProxyPage> {
     late final Future<void> task;
     task = () async {
       try {
-        final result = await widget.model.testUpdateProxy(url);
+        final result = await widget.model.updateFlow.testProxy(url);
         if (!mounted) return;
         setState(() {
           _testResults[url] = result;
@@ -56,7 +56,7 @@ class _UpdateProxyPageState extends State<UpdateProxyPage> {
     if (_testingAll) return;
     setState(() => _testingAll = true);
     try {
-      final proxies = <String>[...widget.model.allUpdateProxies, ''];
+      final proxies = <String>[...widget.model.prefs.allUpdateProxies, ''];
       await Future.wait(proxies.map(_testProxy));
     } finally {
       if (mounted) {
@@ -69,11 +69,11 @@ class _UpdateProxyPageState extends State<UpdateProxyPage> {
     final result = await showDialog<String>(
       context: context,
       builder: (dialogCtx) =>
-          _AddProxyDialog(existingProxies: widget.model.allUpdateProxies),
+          _AddProxyDialog(existingProxies: widget.model.prefs.allUpdateProxies),
     );
 
     if (result != null && result.isNotEmpty) {
-      await widget.model.addCustomUpdateProxy(result);
+      await widget.model.prefs.addCustomUpdateProxy(result);
       if (!context.mounted) return;
       showAppSnackBar(
         context,
@@ -107,7 +107,7 @@ class _UpdateProxyPageState extends State<UpdateProxyPage> {
     );
 
     if (confirm == true) {
-      await widget.model.removeCustomUpdateProxy(url);
+      await widget.model.prefs.removeCustomUpdateProxy(url);
       if (!mounted) return;
       setState(() {
         _testResults.remove(url);
@@ -120,10 +120,10 @@ class _UpdateProxyPageState extends State<UpdateProxyPage> {
     final theme = Theme.of(context);
 
     return ListenableBuilder(
-      listenable: widget.model.prefsNotifier,
+      listenable: widget.model.prefs.prefsNotifier,
       builder: (context, _) {
-        final selectedProxy = widget.model.selectedUpdateProxy;
-        final proxies = <String>[...widget.model.allUpdateProxies, ''];
+        final selectedProxy = widget.model.prefs.selectedUpdateProxy;
+        final proxies = <String>[...widget.model.prefs.allUpdateProxies, ''];
 
         return Scaffold(
           appBar: TactileAppBar(
@@ -237,7 +237,8 @@ class _UpdateProxyPageState extends State<UpdateProxyPage> {
     final isTesting = _testingTasks.containsKey(proxy);
     final testResult = _testResults[proxy];
     final isCustom =
-        proxy.isNotEmpty && widget.model.customUpdateProxies.contains(proxy);
+        proxy.isNotEmpty &&
+        widget.model.prefs.customUpdateProxies.contains(proxy);
 
     return Card(
       shape: RoundedRectangleBorder(
@@ -250,7 +251,7 @@ class _UpdateProxyPageState extends State<UpdateProxyPage> {
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
-        onTap: () => widget.model.setSelectedUpdateProxy(proxy),
+        onTap: () => widget.model.prefs.setSelectedUpdateProxy(proxy),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           child: Column(

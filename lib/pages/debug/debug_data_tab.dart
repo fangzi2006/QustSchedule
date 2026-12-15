@@ -61,8 +61,8 @@ class _DataTabState extends State<_DataTab> {
 
   Widget _buildRawScheduleView() {
     final model = widget.model;
-    final body = model.rawScheduleBody;
-    final rows = model.rawScheduleRows;
+    final body = model.session.rawScheduleBody;
+    final rows = model.session.rawScheduleRows;
     final remarkRows = model.session.rawScheduleRemarkRows;
     final termsRaw = model.session.rawTermsBody;
 
@@ -136,24 +136,28 @@ class _DataTabState extends State<_DataTab> {
 
   Widget _buildParsedAndRescheduleView() {
     final model = widget.model;
-    final entries = model.schedule?.entries ?? const <ScheduleEntry>[];
-    final remarks = model.scheduleRemarks;
-    final maxWeek = model.maxWeek;
-    final selectedWeek = (_simWeek ?? model.week).clamp(1, maxWeek);
+    final entries =
+        model.scheduleState.schedule?.entries ?? const <ScheduleEntry>[];
+    final remarks = model.scheduleState.scheduleRemarks;
+    final maxWeek = model.scheduleState.maxWeek;
+    final selectedWeek = (_simWeek ?? model.scheduleState.week).clamp(
+      1,
+      maxWeek,
+    );
     final resolvedWeek = model.scheduleState.resolvedWeekFor(selectedWeek);
     final overlapClusterCount = resolvedWeek.clustersByDay.values
         .expand((list) => list)
         .where((c) => c.items.length > 1)
         .length;
-    final rawTerms = model.terms?.items ?? const <Term>[];
+    final rawTerms = model.scheduleState.terms?.items ?? const <Term>[];
     final filteredTerms = rawTerms.isEmpty
         ? const <Term>[]
         : filterTerms(
             terms: rawTerms,
-            studentId: model.studentId,
-            currentTermId: model.termId,
+            studentId: model.session.studentId,
+            currentTermId: model.scheduleState.termId,
           );
-    final activeTable = model.activeTimetable;
+    final activeTable = model.prefs.activeTimetable;
 
     final headers = <Widget>[
       _SectionCard(
@@ -215,9 +219,12 @@ class _DataTabState extends State<_DataTab> {
             ),
             (
               '节数对齐',
-              '设置=${model.sectionCount} · 数据最大=${model.scheduleState.dataMaxPeriod} · 网格=${model.gridSectionCount}',
+              '设置=${model.prefs.sectionCount} · 数据最大=${model.scheduleState.dataMaxPeriod} · 网格=${model.scheduleState.gridSectionCount}',
             ),
-            ('推导入学年', parseEnrollmentYear(model.studentId)?.toString() ?? '未知'),
+            (
+              '推导入学年',
+              parseEnrollmentYear(model.session.studentId)?.toString() ?? '未知',
+            ),
             ('学期过滤', '原始 ${rawTerms.length} 个 → 过滤后 ${filteredTerms.length} 个'),
           ],
         ),
@@ -300,9 +307,9 @@ class _DataTabState extends State<_DataTab> {
 
   Widget _buildAcademicView() {
     final model = widget.model;
-    final exams = model.exams;
-    final grades = model.grades;
-    final stats = model.gradeStats;
+    final exams = model.academic.exams;
+    final grades = model.academic.grades;
+    final stats = model.academic.gradeStats;
 
     return SelectionArea(
       child: ListView(
@@ -315,25 +322,27 @@ class _DataTabState extends State<_DataTab> {
                 variant: TactileActionVariant.tonal,
                 icon: const Icon(Icons.refresh_rounded, size: 15),
                 label: const Text('强刷学业'),
-                onPressed: () => unawaited(model.refreshAcademicData()),
+                onPressed: () =>
+                    unawaited(model.academic.refreshAcademicData()),
               ),
             ),
             child: _KeyValueRows(
               rows: <(String, String)>[
                 (
                   '目标 / 已加载',
-                  '${model.academicTermId.isEmpty ? '-' : model.academicTermId} / '
-                      '${model.loadedAcademicTerm.isEmpty ? '-' : model.loadedAcademicTerm}',
+                  '${model.academic.academicTermId.isEmpty ? '-' : model.academic.academicTermId} / '
+                      '${model.academic.loadedAcademicTerm.isEmpty ? '-' : model.academic.loadedAcademicTerm}',
                 ),
                 (
                   '跨学期隔离',
-                  model.loadedAcademicTerm == model.termId
+                  model.academic.loadedAcademicTerm ==
+                          model.scheduleState.termId
                       ? '同学期（允许注入小组件）'
                       : '跨学期隔离中',
                 ),
                 (
                   '评教 / 错误',
-                  '未评教=${model.isNotEvaluated} · ${model.academicError ?? '-'}',
+                  '未评教=${model.academic.isNotEvaluated} · ${model.academic.academicError ?? '-'}',
                 ),
                 ('考试 / 成绩', '${exams.length} 场 · ${grades.length} 门'),
                 (

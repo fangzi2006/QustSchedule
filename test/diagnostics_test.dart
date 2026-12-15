@@ -544,7 +544,7 @@ void main() {
 
     testWidgets('统一时间线合流展示 HTTP 与诊断事件，新增事件实时刷新且支持仅异常过滤', (tester) async {
       final model = buildModel();
-      model.requestLog.add(
+      model.session.requestLog.add(
         const RequestLog(
           method: 'GET',
           url: 'https://jw.example.edu.cn/jwglxt/ok',
@@ -553,7 +553,7 @@ void main() {
           timestampMs: 1000,
         ),
       );
-      model.requestLog.add(
+      model.session.requestLog.add(
         const RequestLog(
           method: 'POST',
           url: 'https://jw.example.edu.cn/jwglxt/fail',

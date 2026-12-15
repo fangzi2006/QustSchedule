@@ -286,20 +286,20 @@ void main() {
       final model = AppModel(preferences: prefs);
       addTearDown(model.dispose);
       int prefsNotified = 0;
-      model.prefsNotifier.addListener(() => prefsNotified++);
+      model.prefs.prefsNotifier.addListener(() => prefsNotified++);
 
-      await model.addCustomUpdateProxy('https://ghproxy.net');
-      expect(model.customUpdateProxies, equals(['https://ghproxy.net']));
+      await model.prefs.addCustomUpdateProxy('https://ghproxy.net');
+      expect(model.prefs.customUpdateProxies, equals(['https://ghproxy.net']));
       expect(prefsNotified, greaterThan(0));
 
-      await model.setSelectedUpdateProxy('https://ghproxy.net');
-      expect(model.selectedUpdateProxy, equals('https://ghproxy.net'));
+      await model.prefs.setSelectedUpdateProxy('https://ghproxy.net');
+      expect(model.prefs.selectedUpdateProxy, equals('https://ghproxy.net'));
 
-      await model.removeCustomUpdateProxy('https://ghproxy.net');
-      expect(model.customUpdateProxies, isEmpty);
+      await model.prefs.removeCustomUpdateProxy('https://ghproxy.net');
+      expect(model.prefs.customUpdateProxies, isEmpty);
 
-      await model.setAutoCheckUpdate(false);
-      expect(model.autoCheckUpdate, isFalse);
+      await model.prefs.setAutoCheckUpdate(false);
+      expect(model.prefs.autoCheckUpdate, isFalse);
     });
   });
 
@@ -538,7 +538,7 @@ void main() {
 
       await tester.tap(find.text('直连'));
       await tester.pumpAndSettle();
-      expect(model.selectedUpdateProxy, isEmpty);
+      expect(model.prefs.selectedUpdateProxy, isEmpty);
 
       await tester.tap(find.text('新增自定义代理'));
       await tester.pumpAndSettle();
@@ -550,7 +550,10 @@ void main() {
       await tester.tap(find.text('添加'));
       await tester.pumpAndSettle();
 
-      expect(model.customUpdateProxies, contains('https://mirror.ghproxy.com'));
+      expect(
+        model.prefs.customUpdateProxies,
+        contains('https://mirror.ghproxy.com'),
+      );
       expect(find.text('https://mirror.ghproxy.com'), findsOneWidget);
     });
   });
@@ -1415,7 +1418,7 @@ void main() {
     ) async {
       final model = AppModel(preferences: Preferences.inMemory());
       addTearDown(model.dispose);
-      await model.addCustomUpdateProxy('https://custom-proxy.example');
+      await model.prefs.addCustomUpdateProxy('https://custom-proxy.example');
 
       final navKey = GlobalKey<NavigatorState>();
       await tester.pumpWidget(
@@ -1441,13 +1444,13 @@ void main() {
       await tester.tap(find.text('删除'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(model.customUpdateProxies, isEmpty);
+      expect(model.prefs.customUpdateProxies, isEmpty);
 
       // 2. TimetableEditPage 弹出时间轮期间卸载页面后点确定
       final editRoute = MaterialPageRoute<void>(
         builder: (_) => TimetableEditPage(
           model: model,
-          timetableId: model.timetables.first.id,
+          timetableId: model.prefs.timetables.first.id,
         ),
       );
       navKey.currentState!.push(editRoute);
@@ -1511,7 +1514,7 @@ void main() {
       );
       expect(appBarBusyBtn.onPressed, isNull);
 
-      final allUrls = <String>[...model.allUpdateProxies, ''];
+      final allUrls = <String>[...model.prefs.allUpdateProxies, ''];
       expect(gates.keys.toSet(), allUrls.toSet());
 
       // 先完成除最后一个外的所有节点：顶栏仍保持转圈防连点

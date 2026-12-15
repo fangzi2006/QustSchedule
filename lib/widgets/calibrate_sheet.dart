@@ -10,13 +10,15 @@ import 'time_wheel_picker.dart';
 Future<void> showCalibrateSheet(BuildContext context, AppModel model) async {
   final picked = await showWeekCalibrationWheel(
     context,
-    currentWeek: model.currentWeekOfToday,
-    maxWeek: model.maxWeek > 30 ? model.maxWeek : 30,
+    currentWeek: model.scheduleState.currentWeekOfToday,
+    maxWeek: model.scheduleState.maxWeek > 30
+        ? model.scheduleState.maxWeek
+        : 30,
   );
   if (picked == null) return;
   if (picked == 0) {
-    await model.resetCalendar();
+    await model.scheduleState.resetCalendar();
   } else {
-    await model.calibrateCurrentWeek(picked);
+    await model.scheduleState.calibrateCurrentWeek(picked);
   }
 }

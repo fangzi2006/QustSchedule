@@ -38,8 +38,8 @@ class _LoginPageState extends State<LoginPage> {
   @override
   void initState() {
     super.initState();
-    _usernameController.text = model.loginPrefillUsername;
-    _addressController.text = model.schoolBaseUrl;
+    _usernameController.text = model.session.loginPrefillUsername;
+    _addressController.text = model.session.schoolBaseUrl;
   }
 
   @override
@@ -53,7 +53,7 @@ class _LoginPageState extends State<LoginPage> {
   Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
     final address = _addressController.text.trim();
-    if (!sameSchool(address, model.schoolBaseUrl)) {
+    if (!sameSchool(address, model.session.schoolBaseUrl)) {
       // 换了地址：只切服务端地址，**不**替用户用旧凭据登录 ——
       // 这里用户已经填了账号密码，就用填的这套（见下一行 signIn）。
       await model.changeSchool(address, relogin: false);

@@ -472,7 +472,7 @@ void main() {
       await holdGesture.up();
       await tester.pumpAndSettle();
 
-      expect(model.week, 3);
+      expect(model.scheduleState.week, 3);
       final afterScrollDec = findMenuTileDecoration('第 5 周');
       if (afterScrollDec != null) {
         expect(afterScrollDec.color, Colors.transparent);
@@ -483,7 +483,7 @@ void main() {
       expect(find.text('第 12 周'), findsOneWidget);
       await tester.tap(find.text('第 12 周'));
       await tester.pumpAndSettle();
-      expect(model.week, 12);
+      expect(model.scheduleState.week, 12);
     });
 
     testWidgets('外部遮罩拦截与二级页/非不透明路由隔离：点卡片或外部仅关菜单，Dock 边缘橡皮筋收起菜单', (
@@ -518,7 +518,7 @@ void main() {
         800,
       );
       await tester.pumpAndSettle();
-      expect(model.week, 1);
+      expect(model.scheduleState.week, 1);
 
       // 2. 从 Dock 左侧向外拖动触发边缘橡皮筋：菜单收起且无异常
       await tester.tap(find.byIcon(Icons.more_horiz_rounded));
@@ -740,15 +740,15 @@ void main() {
       final before = tester.getSize(find.byType(CourseBlock).first);
       await tester.drag(find.byType(Slider).first, const Offset(80, 0));
       await tester.pumpAndSettle();
-      expect(model.cellHeight, greaterThan(defaultCellHeight));
+      expect(model.prefs.cellHeight, greaterThan(defaultCellHeight));
       expect(
         tester.widget<Slider>(find.byType(Slider).first).value,
-        model.cellHeight,
+        model.prefs.cellHeight,
       );
 
       await tester.drag(find.byType(Slider).last, const Offset(80, 0));
       await tester.pumpAndSettle();
-      expect(model.courseTextScale, greaterThan(defaultCourseTextScale));
+      expect(model.prefs.courseTextScale, greaterThan(defaultCourseTextScale));
       expect(
         tester.getSize(find.byType(CourseBlock).first).height,
         greaterThan(before.height),
@@ -756,8 +756,8 @@ void main() {
 
       await tester.tap(find.text('恢复默认'));
       await tester.pumpAndSettle();
-      expect(model.cellHeight, defaultCellHeight);
-      expect(model.courseTextScale, defaultCourseTextScale);
+      expect(model.prefs.cellHeight, defaultCellHeight);
+      expect(model.prefs.courseTextScale, defaultCourseTextScale);
       expect(find.textContaining('只影响课程卡片文字'), findsNothing);
     });
 
@@ -782,7 +782,7 @@ void main() {
 
       expect(find.text('张老师'), findsOneWidget);
       expect(find.text('M1-101'), findsOneWidget);
-      expect(model.showScheduleRemarks, isFalse);
+      expect(model.prefs.showScheduleRemarks, isFalse);
       expect(find.text('实践周统一安排'), findsNothing);
 
       await tester.tap(find.byIcon(Icons.more_horiz_rounded));
@@ -793,7 +793,7 @@ void main() {
       // 先改一下尺寸页签，验证切到显示页签点「恢复默认」不会把尺寸重置掉。
       await tester.drag(find.byType(Slider).first, const Offset(80, 0));
       await tester.pumpAndSettle();
-      final customizedHeight = model.cellHeight;
+      final customizedHeight = model.prefs.cellHeight;
       expect(customizedHeight, greaterThan(defaultCellHeight));
 
       await tester.tap(find.text('显示'));
@@ -810,20 +810,20 @@ void main() {
       await tester.tap(find.text('显示课表备注'));
       await tester.pumpAndSettle();
 
-      expect(model.showTeacher, isFalse);
-      expect(model.showLocation, isFalse);
-      expect(model.showScheduleRemarks, isTrue);
+      expect(model.prefs.showTeacher, isFalse);
+      expect(model.prefs.showLocation, isFalse);
+      expect(model.prefs.showScheduleRemarks, isTrue);
       expect(find.text('张老师'), findsNothing);
       expect(find.text('M1-101'), findsNothing);
       expect(find.text('实践周统一安排'), findsOneWidget);
 
       await tester.tap(find.text('恢复默认'));
       await tester.pumpAndSettle();
-      expect(model.showTeacher, isTrue);
-      expect(model.showLocation, isTrue);
-      expect(model.showScheduleRemarks, isFalse);
+      expect(model.prefs.showTeacher, isTrue);
+      expect(model.prefs.showLocation, isTrue);
+      expect(model.prefs.showScheduleRemarks, isFalse);
       expect(find.text('实践周统一安排'), findsNothing);
-      expect(model.cellHeight, customizedHeight);
+      expect(model.prefs.cellHeight, customizedHeight);
     });
 
     testWidgets('自动铺满一屏、Dock 净空锁滚、矮屏保底降级以及拖动滑块透视与切回自定义', (tester) async {
@@ -907,7 +907,7 @@ void main() {
 
       // 第 18 周为空周（sparseSchedule 仅第 1 周有课），冷启动直接停在空周。
       final model = buildModel();
-      model.setCellHeight(90);
+      model.prefs.setCellHeight(90);
       model.hydrateForTest(schedule: sparseSchedule(), week: 18);
       await tester.pumpWidget(wrap(HomeShell(model: model)));
       await tester.pumpAndSettle();
@@ -943,7 +943,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(model.prefs.autoFitCellHeight, isTrue);
-      expect(model.cellHeight, 90.0);
+      expect(model.prefs.cellHeight, 90.0);
     });
 
     testWidgets('调课与日程弹出独立二级菜单窗口：从按钮原地升起、向左变宽、箭头旋转、点外部逐级收起、选子项全关', (
@@ -1408,7 +1408,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // 3. 关闭「显示上课地点」联动隐藏考试考场与座号
-      await model.setShowLocation(false);
+      await model.prefs.setShowLocation(false);
       await tester.pumpAndSettle();
       expect(find.text('弘毅楼201 · 15座'), findsNothing);
       expect(find.text('08:30-10:30'), findsOneWidget);

@@ -16,8 +16,8 @@ class _ReminderAndWidgetTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final model = snapshot.model;
-    final schedule = model.schedule;
-    final termStart = model.termStart;
+    final schedule = model.scheduleState.schedule;
+    final termStart = model.scheduleState.termStart;
 
     // Android 复用 snapshot.reminderPlan；桌面沙盒无 ReminderService 时就地推演预览。
     final ReminderPlan? reminderPlan =
@@ -26,15 +26,15 @@ class _ReminderAndWidgetTab extends StatelessWidget {
             ? planCourseReminders(
                 entries: schedule.entries,
                 termStart: termStart,
-                timetables: model.timetables,
-                sectionCounts: model.sectionCounts,
+                timetables: model.prefs.timetables,
+                sectionCounts: model.prefs.sectionCounts,
                 now: DateTime.now(),
-                leadMinutes: model.reminderLeadMinutes,
-                maxWeek: model.maxWeek,
+                leadMinutes: model.prefs.reminderLeadMinutes,
+                maxWeek: model.scheduleState.maxWeek,
                 overlay: model.scheduleOverlay.overlay,
                 termId: schedule.termId,
-                style: model.reminderStyle,
-                fluidUntilEnd: model.reminderFluidUntilEnd,
+                style: model.prefs.reminderStyle,
+                fluidUntilEnd: model.prefs.reminderFluidUntilEnd,
               )
             : null);
 
@@ -45,14 +45,14 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                 termId: schedule.termId,
                 entries: schedule.entries,
                 termStart: termStart,
-                timetables: model.timetables,
-                sectionCounts: model.sectionCounts,
-                maxWeek: model.maxWeek,
-                styles: model.widgetConfig,
+                timetables: model.prefs.timetables,
+                sectionCounts: model.prefs.sectionCounts,
+                maxWeek: model.scheduleState.maxWeek,
+                styles: model.prefs.widgetConfig,
                 now: DateTime.now(),
                 overlay: model.scheduleOverlay.overlay,
-                exams: model.loadedAcademicTerm == schedule.termId
-                    ? model.exams
+                exams: model.academic.loadedAcademicTerm == schedule.termId
+                    ? model.academic.exams
                     : const <ExamItem>[],
               )
             : null);
@@ -87,7 +87,7 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                   rows: <(String, String)>[
                     (
                       '总开关 / 形态',
-                      '${model.reminderEnabled} · ${model.reminderStyle.wireName} (提前 ${model.reminderLeadMinutes}m)',
+                      '${model.prefs.reminderEnabled} · ${model.prefs.reminderStyle.wireName} (提前 ${model.prefs.reminderLeadMinutes}m)',
                     ),
                     (
                       '14 天规划',

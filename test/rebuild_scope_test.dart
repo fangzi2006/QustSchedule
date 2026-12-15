@@ -75,11 +75,12 @@ Future<Set<Type>> _captureRebuiltWidgetTypes(
 }
 
 void main() {
-  test('提示、刷新状态、切周与学业通道相互隔离，不触发根模型广播', () {
+  test('提示、刷新状态、切周与学业通道相互隔离（AppModel 非 Listenable）', () {
     final model = _buildReadyModel();
     addTearDown(model.dispose);
 
-    var rootCount = 0;
+    expect(model, isNot(isA<Listenable>()));
+
     var routeCount = 0;
     var hintsCount = 0;
     var scheduleCount = 0;
@@ -88,18 +89,16 @@ void main() {
     var weekCount = 0;
     var prefsCount = 0;
 
-    model.addListener(() => rootCount++);
     model.routeNotifier.addListener(() => routeCount++);
     model.hints.addListener(() => hintsCount++);
     model.scheduleState.addListener(() => scheduleCount++);
-    model.academicNotifier.addListener(() => academicCount++);
-    model.refreshingNotifier.addListener(() => refreshCount++);
-    model.weekNotifier.addListener(() => weekCount++);
-    model.prefsNotifier.addListener(() => prefsCount++);
+    model.academic.addListener(() => academicCount++);
+    model.scheduleState.refreshingNotifier.addListener(() => refreshCount++);
+    model.scheduleState.weekNotifier.addListener(() => weekCount++);
+    model.prefs.prefsNotifier.addListener(() => prefsCount++);
 
-    model.setHintForTest('更新中...', scope: HintScope.schedule);
+    model.hints.showHint('更新中...', scope: HintScope.schedule);
     expect(hintsCount, 1);
-    expect(rootCount, 0);
     expect(routeCount, 0);
     expect(scheduleCount, 0);
     expect(academicCount, 0);
@@ -107,27 +106,23 @@ void main() {
     expect(weekCount, 0);
     expect(prefsCount, 0);
 
-    model.clearHint();
+    model.hints.clearHint();
     expect(hintsCount, 2);
-    expect(rootCount, 0);
     expect(routeCount, 0);
 
     model.scheduleState.setRefreshing(true);
     model.scheduleState.setRefreshing(false);
     expect(refreshCount, 2);
-    expect(rootCount, 0);
     expect(routeCount, 0);
     expect(scheduleCount, 0);
 
-    model.goToWeek(2);
+    model.scheduleState.goToWeek(2);
     expect(weekCount, 1);
-    expect(rootCount, 0);
     expect(routeCount, 0);
     expect(scheduleCount, 0);
 
     model.academic.notifyDayChanged();
     expect(academicCount, 1);
-    expect(rootCount, 0);
     expect(routeCount, 0);
     expect(scheduleCount, 0);
   });
@@ -158,7 +153,7 @@ void main() {
     // 1. 课表局部提示显示与清除：只更新弹窗，不重建外壳、课表页及课程卡片。
     final showScheduleHintRebuilt = await _captureRebuiltWidgetTypes(
       tester,
-      () => model.setHintForTest('课表已更新', scope: HintScope.schedule),
+      () => model.hints.showHint('课表已更新', scope: HintScope.schedule),
     );
     expect(find.text('课表已更新'), findsOneWidget);
     expect(showScheduleHintRebuilt.contains(StatusPopup), isTrue);
@@ -170,7 +165,7 @@ void main() {
 
     final clearHintRebuilt = await _captureRebuiltWidgetTypes(
       tester,
-      model.clearHint,
+      model.hints.clearHint,
     );
     expect(find.text('课表已更新'), findsNothing);
     expect(clearHintRebuilt.contains(HomeShell), isFalse);
@@ -181,7 +176,7 @@ void main() {
     // 2. 全局提示（如学业更新气泡）：同样不触发课表页、课程卡片及顶层路由重算。
     final showGlobalHintRebuilt = await _captureRebuiltWidgetTypes(
       tester,
-      () => model.showAcademicUpdateHintForTest('成绩已更新'),
+      () => model.hints.showAcademicUpdateHint('成绩已更新'),
     );
     expect(find.text('成绩已更新'), findsOneWidget);
     expect(showGlobalHintRebuilt.contains(HomeShell), isFalse);
@@ -205,7 +200,7 @@ void main() {
     // 4. 切换周次：不触发顶层路由外壳或 HomeShell 重建。
     final weekRebuilt = await _captureRebuiltWidgetTypes(
       tester,
-      () => model.goToWeek(2),
+      () => model.scheduleState.goToWeek(2),
     );
     expect(weekRebuilt.contains(HomeShell), isFalse);
     expect(routeBuildCount, initialRouteBuilds);
@@ -412,7 +407,7 @@ void main() {
 
     // 1. 验证 ReschedulePage 对提示与周次通知零重建，对变更层更新正常响应。
     model.hints.showHint('无关提示', error: true);
-    model.goToWeek(3);
+    model.scheduleState.goToWeek(3);
     await tester.pump();
     expect(find.text('暂无调课与自定义记录'), findsOneWidget);
 
@@ -435,23 +430,42 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  test('外观滑块草稿仅通知 appearanceNotifier，不唤醒 prefsNotifier 与根 AppModel', () {
-    final model = _buildReadyModel();
-    addTearDown(model.dispose);
+  test(
+    '外观滑块草稿与 setShow* 开关仅通知 appearanceNotifier（单次），不唤醒 prefsNotifier',
+    () async {
+      final model = _buildReadyModel();
+      addTearDown(model.dispose);
 
-    var rootNotifies = 0;
-    var prefsNotifies = 0;
-    var appearanceNotifies = 0;
-    model.addListener(() => rootNotifies++);
-    model.prefsNotifier.addListener(() => prefsNotifies++);
-    model.prefs.appearanceNotifier.addListener(() => appearanceNotifies++);
+      var prefsNotifies = 0;
+      var appearanceNotifies = 0;
+      var showExamsNotifies = 0;
+      model.prefs.prefsNotifier.addListener(() => prefsNotifies++);
+      model.prefs.appearanceNotifier.addListener(() => appearanceNotifies++);
+      model.prefs.showExamsInScheduleNotifier.addListener(
+        () => showExamsNotifies++,
+      );
 
-    model.setCellHeight(72);
-    model.setCourseTextScale(1.15);
-    model.prefs.setAutoFitCellHeight(true);
+      model.prefs.setCellHeight(72);
+      model.prefs.setCourseTextScale(1.15);
+      model.prefs.setAutoFitCellHeight(true);
 
-    expect(appearanceNotifies, 3);
-    expect(prefsNotifies, 0);
-    expect(rootNotifies, 0);
-  });
+      expect(appearanceNotifies, 3);
+      expect(prefsNotifies, 0);
+      expect(showExamsNotifies, 0);
+
+      // 切换显示字段开关：每次严格仅触发 1 次 appearanceNotifier，0 次 prefsNotifier（消除连环重建）。
+      await model.prefs.setShowTeacher(false);
+      await model.prefs.setShowLocation(false);
+      await model.prefs.setShowScheduleRemarks(true);
+      expect(appearanceNotifies, 6);
+      expect(prefsNotifies, 0);
+      expect(showExamsNotifies, 0);
+
+      // 切换显示考试开关：触发 1 次 appearanceNotifier + 1 次 showExamsInScheduleNotifier，0 次 prefsNotifier。
+      await model.prefs.setShowExamsInSchedule(false);
+      expect(appearanceNotifies, 7);
+      expect(prefsNotifies, 0);
+      expect(showExamsNotifies, 1);
+    },
+  );
 }

@@ -281,7 +281,7 @@ void main() {
 
       final model = _buildTestModel(backend: backend);
       await model.signIn('2412345678', 'pw');
-      model.setAcademicTerm('2026-2027-1');
+      model.academic.setAcademicTerm('2026-2027-1');
 
       await tester.pumpWidget(_wrap(AcademicPage(model: model)));
       await tester.pumpAndSettle();
@@ -310,7 +310,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Term switched
-      expect(model.academicTermId, '2025-2026-2');
+      expect(model.academic.academicTermId, '2025-2026-2');
       expect(find.text('大二 下学期'), findsOneWidget);
     },
   );
@@ -805,7 +805,7 @@ void main() {
         ),
         termStart: initTermStart,
       );
-      model.setAcademicTerm('2026-2027-1');
+      model.academic.setAcademicTerm('2026-2027-1');
 
       await tester.pumpWidget(_wrap(AcademicPage(model: model)));
       await tester.pumpAndSettle();
@@ -828,9 +828,9 @@ void main() {
       expect(find.text('时间未公布'), findsOneWidget);
 
       // 校准周次后，学业页自动刷新并展示最新周次
-      await model.calibrateCurrentWeek(6);
+      await model.scheduleState.calibrateCurrentWeek(6);
       await tester.pump();
-      final calibratedStart = model.termStart!;
+      final calibratedStart = model.scheduleState.termStart!;
       final wNextAfter = weekOf(calibratedStart, nextExamDate);
       final wLaterAfter = weekOf(calibratedStart, laterExamDate);
       expect(wNextAfter, isNot(wNextBefore));
@@ -848,14 +848,14 @@ void main() {
       );
 
       // 切换到历史学期时，仅展示原始时间文本，不追加周次与星期
-      model.setAcademicTerm('2025-2026-2');
+      model.academic.setAcademicTerm('2025-2026-2');
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 5));
       expect(find.text(pastRaw), findsOneWidget);
       expect(find.textContaining('·第'), findsNothing);
 
       // 重置校历（恢复默认估算）同样触发已挂载学业页刷新周次
-      model.setAcademicTerm('2026-2027-1');
+      model.academic.setAcademicTerm('2026-2027-1');
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 5));
       expect(
@@ -864,9 +864,9 @@ void main() {
         ),
         findsOneWidget,
       );
-      await model.resetCalendar();
+      await model.scheduleState.resetCalendar();
       await tester.pump();
-      final resetStart = model.termStart!;
+      final resetStart = model.scheduleState.termStart!;
       final wNextReset = weekOf(resetStart, nextExamDate);
       expect(wNextReset, isNot(wNextAfter));
       expect(
@@ -943,8 +943,8 @@ void main() {
 
       // 1. 课表尚未加载时先挂载学业页并加载当前学期缓存（不依赖阻塞门）
       gate.complete();
-      await model.loadAcademicData(termId: '2026-2027-1');
-      model.setAcademicTerm('2026-2027-1');
+      await model.academic.loadAcademicData(termId: '2026-2027-1');
+      model.academic.setAcademicTerm('2026-2027-1');
       await tester.pumpWidget(_wrap(AcademicPage(model: model)));
       await tester.pumpAndSettle();
       expect(find.text(currentRaw), findsOneWidget);
@@ -969,13 +969,13 @@ void main() {
       );
 
       // 3. 切到历史学期后再切回当前学期，读盘门未放行期间历史考试绝不被错拼当前学期周次
-      model.setAcademicTerm('2025-2026-2');
+      model.academic.setAcademicTerm('2025-2026-2');
       await tester.pumpAndSettle();
       expect(find.text(historyRaw), findsOneWidget);
 
       final secondGate = Completer<void>();
       examCache.setGate('2026-2027-1', secondGate);
-      model.setAcademicTerm('2026-2027-1');
+      model.academic.setAcademicTerm('2026-2027-1');
       await tester.pump();
       expect(find.text(historyRaw), findsOneWidget);
       expect(find.textContaining('·第'), findsNothing);
@@ -1005,10 +1005,10 @@ void main() {
         examCache: examOnlyCache,
       );
       await examModel.signIn('2412345678', 'pw');
-      examModel.setAcademicTerm('2026-2027-1');
-      await examModel.refreshAcademicData();
-      expect(examModel.globalHint, '考试安排有更新');
-      expect(examModel.isAcademicUpdateHint, isTrue);
+      examModel.academic.setAcademicTerm('2026-2027-1');
+      await examModel.academic.refreshAcademicData();
+      expect(examModel.hints.globalHint, '考试安排有更新');
+      expect(examModel.hints.isAcademicUpdateHint, isTrue);
 
       // 仅成绩变动
       final gradesOnlyCache = InMemoryGradesCache();
@@ -1024,10 +1024,10 @@ void main() {
         gradesCache: gradesOnlyCache,
       );
       await gradesModel.signIn('2412345678', 'pw');
-      gradesModel.setAcademicTerm('2026-2027-1');
-      await gradesModel.refreshAcademicData();
-      expect(gradesModel.globalHint, '成绩有更新');
-      expect(gradesModel.isAcademicUpdateHint, isTrue);
+      gradesModel.academic.setAcademicTerm('2026-2027-1');
+      await gradesModel.academic.refreshAcademicData();
+      expect(gradesModel.hints.globalHint, '成绩有更新');
+      expect(gradesModel.hints.isAcademicUpdateHint, isTrue);
 
       // 双项变动
       final bothExamCache = InMemoryExamCache();
@@ -1049,11 +1049,11 @@ void main() {
         gradesCache: bothGradesCache,
       );
       await bothModel.signIn('2412345678', 'pw');
-      bothModel.setAcademicTerm('2026-2027-1');
-      await bothModel.refreshAcademicData();
-      expect(bothModel.globalHint, '学业数据有更新');
-      expect(bothModel.isAcademicUpdateHint, isTrue);
-      expect(bothModel.academicHint, isEmpty);
+      bothModel.academic.setAcademicTerm('2026-2027-1');
+      await bothModel.academic.refreshAcademicData();
+      expect(bothModel.hints.globalHint, '学业数据有更新');
+      expect(bothModel.hints.isAcademicUpdateHint, isTrue);
+      expect(bothModel.hints.academicHint, isEmpty);
     });
 
     test('无变动或初次加载时均不触发全局更新气泡', () async {
@@ -1066,11 +1066,11 @@ void main() {
         examCache: examCache,
       );
       await sameModel.signIn('2412345678', 'pw');
-      sameModel.setAcademicTerm('2026-2027-1');
-      await sameModel.refreshAcademicData();
-      expect(sameModel.globalHint, isEmpty);
-      expect(sameModel.isAcademicUpdateHint, isFalse);
-      expect(sameModel.academicHint, '已更新');
+      sameModel.academic.setAcademicTerm('2026-2027-1');
+      await sameModel.academic.refreshAcademicData();
+      expect(sameModel.hints.globalHint, isEmpty);
+      expect(sameModel.hints.isAcademicUpdateHint, isFalse);
+      expect(sameModel.hints.academicHint, '已更新');
 
       // 无初始缓存 -> 不触发全局更新气泡
       final coldModel = _buildTestModel(
@@ -1080,10 +1080,10 @@ void main() {
           ],
       );
       await coldModel.signIn('2412345678', 'pw');
-      coldModel.setAcademicTerm('2026-2027-1');
-      await coldModel.refreshAcademicData();
-      expect(coldModel.globalHint, isEmpty);
-      expect(coldModel.isAcademicUpdateHint, isFalse);
+      coldModel.academic.setAcademicTerm('2026-2027-1');
+      await coldModel.academic.refreshAcademicData();
+      expect(coldModel.hints.globalHint, isEmpty);
+      expect(coldModel.hints.isAcademicUpdateHint, isFalse);
     });
 
     test('调试清除学业数据后刷新，可触发全局更新提示', () async {
@@ -1099,19 +1099,19 @@ void main() {
 
       final model = _buildTestModel(backend: backend, examCache: examCache);
       await model.signIn('2412345678', 'pw');
-      await model.loadAcademicData(termId: '2026-2027-1');
+      await model.academic.loadAcademicData(termId: '2026-2027-1');
 
       // 清除学业缓存与内存数据
-      await model.clearAcademicDataForDebug();
-      expect(model.exams, isEmpty);
+      await model.academic.clearDataForDebug();
+      expect(model.academic.exams, isEmpty);
       expect(await examCache.load('2026-2027-1'), isNull);
 
       // 刷新学业数据：因为处于调试清除状态，重新拉取后与基准对比发生更新，触发全局通知
-      await model.refreshAcademicData();
+      await model.academic.refreshAcademicData();
 
-      expect(model.globalHint, '学业数据有更新');
-      expect(model.isAcademicUpdateHint, isTrue);
-      expect(model.academicHint, isEmpty);
+      expect(model.hints.globalHint, '学业数据有更新');
+      expect(model.hints.isAcademicUpdateHint, isTrue);
+      expect(model.hints.academicHint, isEmpty);
     });
   });
 
@@ -1131,9 +1131,9 @@ void main() {
     backend.loginBehavior = (_, _) async => throw badCredentials();
 
     // 首次失败触发密码错并立刻熔断
-    await model.refreshAcademicData(showHint: false);
+    await model.academic.refreshAcademicData(showHint: false);
     // 二次刷新命中熔断
-    await model.refreshAcademicData(showHint: false);
+    await model.academic.refreshAcademicData(showHint: false);
 
     await tester.pumpWidget(_wrap(AcademicPage(model: model)));
     await tester.pumpAndSettle();
@@ -1165,7 +1165,7 @@ void main() {
     backend.gradesBehavior = (_, _) async => throw expired();
     backend.loginBehavior = (_, _) async => throw badCredentials();
 
-    await model.refreshAcademicData(showHint: false);
+    await model.academic.refreshAcademicData(showHint: false);
     await tester.pumpWidget(_wrap(AcademicPage(model: model)));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(FilledButton, '重新登录'), findsOneWidget);
@@ -1173,7 +1173,7 @@ void main() {
     // 关闭重登气泡
     await tester.tap(find.widgetWithText(TextButton, '关闭'));
     await tester.pumpAndSettle();
-    expect(model.academicHint, isEmpty);
+    expect(model.hints.academicHint, isEmpty);
 
     // 后续后台静默同步遇到网络超时：仅弹 3 秒普通错误气泡，绝不误挂「重新登录」按钮
     backend.examsBehavior = (_, _) async =>
@@ -1181,7 +1181,7 @@ void main() {
     backend.gradesBehavior = (_, _) async =>
         throw const AcademicError(ErrorCode.networkRetryable, '网络超时');
     await model.syncSilently();
-    await model.academicSyncForTest;
+    await model.academic.academicSyncForTest;
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
@@ -1190,7 +1190,7 @@ void main() {
 
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
-    expect(model.academicHint, isEmpty);
+    expect(model.hints.academicHint, isEmpty);
   });
 
   testWidgets('学业页刷新按钮保持静态禁用且气泡统一「更新中...」，失败在右上角弹红气泡并于 3 秒后收起', (tester) async {
@@ -1229,7 +1229,7 @@ void main() {
       ),
       findsNothing,
     );
-    expect(model.academicHint, '更新中...');
+    expect(model.hints.academicHint, '更新中...');
     expect(find.text('更新中...'), findsOneWidget);
 
     // 2. 失败时统一由右上角气泡承载「更新失败：...」，不再渲染顶部红底横幅
@@ -1242,9 +1242,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(model.academicError, isNotNull);
-    expect(model.academicHintIsError, isTrue);
-    expect(model.academicHint, startsWith('更新失败：'));
+    expect(model.academic.academicError, isNotNull);
+    expect(model.hints.academicHintIsError, isTrue);
+    expect(model.hints.academicHint, startsWith('更新失败：'));
     expect(find.textContaining('更新失败：'), findsOneWidget);
     expect(find.text('重试'), findsNothing);
     expect(tester.widget<IconButton>(refreshBtnFinder).onPressed, isNotNull);
@@ -1252,7 +1252,7 @@ void main() {
     // 3 秒后自动收起
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
-    expect(model.academicHint, isEmpty);
+    expect(model.hints.academicHint, isEmpty);
   });
 
   testWidgets('自动更新 syncSilently 在途时切入空态学业页，不重复发请求并展示更新中→已更新', (tester) async {
@@ -1270,8 +1270,8 @@ void main() {
     await tester.pump();
     expect(backend.examsCount, 1);
     expect(backend.gradesCount, 1);
-    expect(model.academicLoading, isTrue);
-    expect(model.academicHint, '更新中...');
+    expect(model.academic.academicLoading, isTrue);
+    expect(model.hints.academicHint, '更新中...');
 
     // 切入空态学业页：应直接复用在途同步，不重复发起网络请求，并显示「更新中...」
     await tester.pumpWidget(_wrap(AcademicPage(model: model)));
@@ -1283,15 +1283,15 @@ void main() {
     // 同步完成：展示「已更新」并渲染数据
     examsGate.complete(sampleExams('2026-2027-1'));
     gradesGate.complete(sampleGrades('2026-2027-1'));
-    await model.academicSyncForTest;
+    await model.academic.academicSyncForTest;
     await tester.pump();
-    expect(model.academicHint, '已更新');
+    expect(model.hints.academicHint, '已更新');
     expect(find.text('已更新'), findsOneWidget);
-    expect(model.exams, isNotEmpty);
+    expect(model.academic.exams, isNotEmpty);
 
     // 1.5s 后自动清除「已更新」
     await tester.pump(const Duration(milliseconds: 1600));
-    expect(model.academicHint, isEmpty);
+    expect(model.hints.academicHint, isEmpty);
   });
 
   group('考试状态边界与实时刷新', () {
@@ -1463,7 +1463,7 @@ void main() {
     );
     addTearDown(model.dispose);
     await model.boot();
-    await model.loadAcademicData(termId: '2026-2027-1');
+    await model.academic.loadAcademicData(termId: '2026-2027-1');
 
     await tester.pumpWidget(_wrap(AcademicPage(model: model)));
     await tester.pumpAndSettle();

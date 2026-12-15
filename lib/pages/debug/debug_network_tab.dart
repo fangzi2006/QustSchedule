@@ -84,7 +84,7 @@ class _NetworkAndEventsTabState extends State<_NetworkAndEventsTab> {
       }
     } else {
       if (_filter != _TraceFilter.events) {
-        for (final req in model.requestLog) {
+        for (final req in model.session.requestLog) {
           items.add(_HttpTraceItem(req, order: order++));
         }
       }
@@ -124,7 +124,7 @@ class _NetworkAndEventsTabState extends State<_NetworkAndEventsTab> {
           items: <(_TraceFilter, String)>[
             (_TraceFilter.all, '全部'),
             (_TraceFilter.issues, '仅异常'),
-            (_TraceFilter.http, 'HTTP (${model.requestLog.length})'),
+            (_TraceFilter.http, 'HTTP (${model.session.requestLog.length})'),
             (_TraceFilter.events, '事件 (${diag.events.length})'),
             (
               _TraceFilter.previous,

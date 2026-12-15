@@ -136,8 +136,8 @@ class _AppShellState extends State<_AppShell> {
 
   void _onModelChanged() {
     if (!mounted || _model.status == AppStatus.booting) return;
-    final event = _model.storageNoticeEvent;
-    final message = _model.storageNoticeMessage;
+    final event = _model.hints.storageNoticeEvent;
+    final message = _model.hints.storageNoticeMessage;
     if (event == _lastStorageNoticeEvent ||
         message == null ||
         message.isEmpty) {
@@ -148,8 +148,8 @@ class _AppShellState extends State<_AppShell> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _storageNoticeScheduled = false;
       if (!mounted || _model.status == AppStatus.booting) return;
-      final latestEvent = _model.storageNoticeEvent;
-      final latestMessage = _model.storageNoticeMessage;
+      final latestEvent = _model.hints.storageNoticeEvent;
+      final latestMessage = _model.hints.storageNoticeMessage;
       if (latestEvent == _lastStorageNoticeEvent ||
           latestMessage == null ||
           latestMessage.isEmpty) {
@@ -331,14 +331,14 @@ Widget pageForStatus(
       return CaptchaPage(model: model);
     case AppStatus.signingIn:
       // 登录还没成功：留在原地。验证码挑战还在就回验证码页。
-      return model.captcha != null
+      return model.session.captcha != null
           ? CaptchaPage(model: model)
           : buildLoginPage();
     case AppStatus.failed:
       // 压根没拿到过课表 → 回登录页（错误以弹窗显示）；
       // 有课表就留在课表页，错误弹窗浮在上面提供「重试 / 重新登录」，
       // 仅在用户主动点「重新登录」进入 needLogin 后才跳转登录页。
-      if (model.schedule == null) {
+      if (model.scheduleState.schedule == null) {
         return buildLoginPage();
       }
       return HomeShell(

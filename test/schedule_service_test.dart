@@ -306,7 +306,8 @@ void main() {
 
       await expectLater(h.service.getSchedule(), throwsA(isA<AcademicError>()));
       expect(h.backend.loginCount, 1);
-      expect(h.service.breakerOpen, isFalse);
+      // autoLoginLimit=1：首次失败达阈值即刻打开熔断。
+      expect(h.service.breakerOpen, isTrue);
 
       h.backend.fetchBehavior = (call, termId) async => throw expired();
       await expectLater(
@@ -820,10 +821,10 @@ void main() {
       expect(h.backend.loginCount, 1);
       expect(h.service.breakerOpen, isFalse);
 
-      // 第 2 轮：仍允许尝试第 2 次重登（未因并发被错误算成 2 次而提前熔断）
+      // 第 2 轮：仍允许尝试第 2 次重登（未因并发被错误算成 2 次而提前熔断），第 2 次失败后即刻打开熔断
       await expectLater(h.service.fetchExams(), throwsA(isA<AcademicError>()));
       expect(h.backend.loginCount, 2);
-      expect(h.service.breakerOpen, isFalse);
+      expect(h.service.breakerOpen, isTrue);
 
       // 第 3 轮：达到 2 次上限，正式熔断拦截
       await expectLater(
@@ -942,6 +943,8 @@ void main() {
         );
       };
       final loginsBeforeLoop = backend.loginCount;
+      final debugEvents = <String>[];
+      service.onDebugEvent = (event, _) => debugEvents.add(event);
       for (var round = 1; round <= 3; round++) {
         await expectLater(
           service.getSchedule(),
@@ -954,8 +957,10 @@ void main() {
           ),
         );
         expect(backend.loginCount, loginsBeforeLoop + round);
-        expect(service.breakerOpen, isFalse);
+        // 达到阈值第 3 次失败后即刻打开熔断并触发埋点（不再等到下一次调用才翻旗）。
+        expect(service.breakerOpen, round >= 3);
       }
+      expect(debugEvents, contains('relogin:breaker-opened'));
 
       // 第 4 次被熔断拦截，不再请求 login
       await expectLater(
@@ -1117,5 +1122,151 @@ void main() {
       expect(recovered.entries, isNotEmpty);
       expect(h.backend.loginCount, 2);
     });
+
+    test('getSchedule(termId:) 按学期分桶单 flight，不同学期互不串用，同学期合并共享', () async {
+      final h = _Harness();
+      final gateA = Completer<void>();
+      final gateB = Completer<void>();
+      final requestedTerms = <String?>[];
+      h.backend.fetchBehavior = (call, termId) async {
+        requestedTerms.add(termId);
+        if (termId == '2025-2026-1') {
+          await gateA.future;
+          return sampleSchedule('2025-2026-1');
+        }
+        await gateB.future;
+        return sampleSchedule('2025-2026-2');
+      };
+
+      final fA1 = h.service.getSchedule(termId: '2025-2026-1');
+      final fA2 = h.service.getSchedule(termId: '2025-2026-1');
+      final fB = h.service.getSchedule(termId: '2025-2026-2');
+
+      gateA.complete();
+      gateB.complete();
+
+      final results = await Future.wait<Schedule>(<Future<Schedule>>[
+        fA1,
+        fA2,
+        fB,
+      ]);
+      expect(results[0].termId, '2025-2026-1');
+      expect(results[1].termId, '2025-2026-1');
+      expect(results[2].termId, '2025-2026-2');
+      expect(requestedTerms, <String?>['2025-2026-1', '2025-2026-2']);
+    });
+
+    test(
+      '_createClient 跨 await bootstrap 遭遇切校或 dispose 时抛取消且不污染新客户端',
+      () async {
+        final loadGate = Completer<CookieStoreSnapshot?>();
+        final gatedStorage = _GatedSessionRepository(() => loadGate.future);
+        final createdBases = <String>[];
+        final service = ScheduleService(
+          credentials: InMemoryCredentialStore(),
+          cookieStorage: gatedStorage,
+          baseUrl: _baseUrl,
+          backendFactory: (cfg) {
+            createdBases.add(cfg.baseUrl);
+            return FakeBackend();
+          },
+        );
+        addTearDown(service.dispose);
+
+        final staleFetch = service.getSchedule();
+        await Future<void>.delayed(Duration.zero);
+
+        // bootstrap 挂起期间切换学校，旧 _createClient 必须被作废且不构造旧校客户端。
+        const nextUrl = 'https://jw-next.example.edu.cn/jwglxt';
+        service.switchSchool(nextUrl);
+        loadGate.complete(snapshotOf(_baseUrl, value: 'old-cookie'));
+
+        await expectLater(
+          staleFetch,
+          throwsA(
+            isA<AcademicError>().having(
+              (e) => e.code,
+              'code',
+              ErrorCode.cancelled,
+            ),
+          ),
+        );
+        expect(createdBases, isEmpty);
+
+        // 释放后再调用同样被拦截。
+        service.dispose();
+        await expectLater(
+          service.getSchedule(),
+          throwsA(
+            isA<AcademicError>().having(
+              (e) => e.code,
+              'code',
+              ErrorCode.cancelled,
+            ),
+          ),
+        );
+      },
+    );
+
+    test('ensureIdentity 缓存命中无客户端时按需构建并拉取身份，跨 await 切校时放弃过期引用', () async {
+      // 1. 从未调用 getSchedule()（模拟冷启动缓存命中路径）直接调 ensureIdentity()
+      final h = _Harness();
+      h.backend
+        ..studentId = ''
+        ..studentName = '';
+      await h.service.ensureIdentity();
+      expect(h.backend.checkSessionCount, 1);
+      expect(h.service.sessionInfo?.studentName, '测试学生');
+
+      // 2. 等待 _reloginFlight 期间发生切校，旧客户端不再调用 checkSession
+      final reloginGate = Completer<void>();
+      final firstBackend = FakeBackend(studentId: '', studentName: '')
+        ..fetchBehavior = (call, _) async {
+          if (call == 1) throw expired();
+          return sampleSchedule();
+        }
+        ..loginBehavior = (_, _) async {
+          await reloginGate.future;
+          return const AuthenticatedState(studentId: '1', studentName: 'A');
+        };
+      final secondBackend = FakeBackend(studentId: '', studentName: '');
+      var factoryCalls = 0;
+      final creds = InMemoryCredentialStore();
+      await creds.save(
+        _Harness.accountKey,
+        const Credentials('20240001', 'pw'),
+      );
+      final service = ScheduleService(
+        credentials: creds,
+        cookieStorage: FakeSessionRepository(snapshotOf(_baseUrl)),
+        baseUrl: _baseUrl,
+        backendFactory: (_) =>
+            factoryCalls++ == 0 ? firstBackend : secondBackend,
+      );
+      addTearDown(service.dispose);
+      service.accountHint = '20240001';
+
+      final fetchFuture = service.getSchedule();
+      await Future<void>.delayed(Duration.zero);
+      final identityFuture = service.ensureIdentity();
+      await Future<void>.delayed(Duration.zero);
+
+      service.switchSchool('https://jw-other.example.edu.cn/jwglxt');
+      reloginGate.complete();
+      try {
+        await fetchFuture;
+      } catch (_) {}
+      await identityFuture;
+      expect(firstBackend.checkSessionCount, 0);
+    });
   });
+}
+
+class _GatedSessionRepository extends FakeSessionRepository {
+  _GatedSessionRepository(this._loader);
+
+  final Future<CookieStoreSnapshot?> Function() _loader;
+
+  @override
+  Future<CookieStoreSnapshot?> load() => _loader();
 }

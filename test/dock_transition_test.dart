@@ -77,7 +77,7 @@ void main() {
       await tester.pumpWidget(_wrapHome(model));
       await tester.pumpAndSettle();
       expect(_shellPosition(tester), closeTo(0.0, 0.001));
-      expect(model.showTeacher, isTrue);
+      expect(model.prefs.showTeacher, isTrue);
 
       await tester.tap(_dockLabel('设置'));
       await tester.pump();
@@ -91,7 +91,7 @@ void main() {
       // 1. 动画途中直接点击开关立即生效。
       await tester.tap(find.text('自动同步课表与学业'));
       await tester.pump();
-      expect(model.autoRefresh, isFalse);
+      expect(model.prefs.autoRefresh, isFalse);
 
       // 点击后底层翻页动画仍未瞬移截断，继续平滑前进。
       final afterTapPos = _shellPosition(tester);
@@ -215,7 +215,7 @@ void main() {
       // 拖动中尝试用另一指针点击设置页「自动同步课表与学业」不应生效。
       await tester.tap(find.text('自动同步课表与学业'), warnIfMissed: false);
       await tester.pump();
-      expect(model.autoRefresh, isTrue);
+      expect(model.prefs.autoRefresh, isTrue);
 
       // 松手后回到课表页并立即解锁可交互。
       await drag.up();
@@ -605,7 +605,7 @@ void main() {
 
       await tester.tap(find.text('第 2 周'));
       await tester.pumpAndSettle();
-      expect(model.week, 2);
+      expect(model.scheduleState.week, 2);
     });
 
     testWidgets('二级页入场滑行中途打开菜单，菜单随二级页滑入正确位置', (tester) async {

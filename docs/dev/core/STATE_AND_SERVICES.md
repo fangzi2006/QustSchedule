@@ -6,14 +6,14 @@
 
 | 模块域 | 路径（相对 `qustschedule/`） | 核心符号 | 职责摘要 |
 | :--- | :--- | :--- | :--- |
-| 状态协调器 | `lib/src/app_model.dart` | `AppModel`, `AppStatus` | 串联 5 大控制器；管 `routeNotifier`/`_authEpoch`/`boot()`/`onAppShown()` |
-| 认证会话 | `lib/src/state/auth_session_controller.dart` | `AuthSessionController` | `ScheduleService`/`schoolBaseUrl`/`username`/`studentId`/`studentName`/验证码 `Completer`/请求日志 |
-| 课表周历 | `lib/src/state/schedule_controller.dart` | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`weekNotifier`/`refreshingNotifier`/校历/统一投影缓存 (`resolvedWeekFor`、`previewDay` 复用、`_dataMaxPeriod` 缓存、精细 `timetableVersion` 失效与 `_dataRevision`) |
+| 状态协调器 | `lib/src/app_model.dart` | `AppModel`, `AppStatus` | 纯容器与跨控制器协调器（非 `ChangeNotifier`、零 1:1 透传）；直持 `updateFlow`；单向协调各子控制器；管 `routeNotifier`/`boot()`/`onAppShown()`/`syncSilently()` |
+| 认证会话 | `lib/src/state/auth_session_controller.dart` | `AuthSessionController`, `PendingSchoolSwitch` | `ChangeNotifier`：`ScheduleService`/`authEpoch`/切校回滚事务/`schoolBaseUrl`/`username`/`loginPrefillUsername`/`studentId`/`studentName`/验证码 `Completer`/请求日志 |
+| 课表周历 | `lib/src/state/schedule_controller.dart` | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`weekNotifier`/`refreshingNotifier`/校历/统一投影缓存 (`resolvedWeekFor`、`previewDay` 复用、`_dataMaxPeriod` 缓存、`timetableVersion` 失效、`setCurrentTermExams`、`runOverlayBatch`) |
 | 课表变更层 | `lib/src/state/schedule_overlay_controller.dart`, `lib/src/schedule_engine/*.dart` | `ScheduleOverlayController`, `ScheduleOverlay`, `LegacyRescheduleRule`, `evaluateDirtySync()`, `reconcileScheduleSync()`, `projectScheduleWeek()`, `summarizeDayFromWeekView()` | 按 `(accountKey, termId)` 分桶持久化；`_commit` 空 `termId` 拦截与失败回滚告警；缓存 `unresolvedConflicts`；`CoursePatch` 多时段精确匹配与删课冲突；`resolveConflictKeepUser` 锁定用户期望态；过期已解决冲突清理；统一叠卡投影 |
-| 学业数据 | `lib/src/state/academic_controller.dart` | `AcademicController` | `exams`/`grades`/`gradeStats`（引用记忆化）/`isNotEvaluated`/`_academicLoadSeq`/静默同步与变更比对 |
-| 偏好防抖 | `lib/src/state/preferences_controller.dart` | `PreferencesController` | `Preferences` 读写、`activeSections` 缓存 + `timetableVersion`、旧 `legacyReschedules` 一次性只读迁移、滑块 300ms 草稿防抖（`dispose()` 清理不落盘）、启动自动检查新版本 |
+| 学业数据 | `lib/src/state/academic_controller.dart` | `AcademicController` | `exams`/`grades`/`gradeStats`（引用记忆化）/`isNotEvaluated`/`_academicLoadSeq`/单向 `syncScheduleContext` & `setSessionBlocked` & `fetchedTermsNotifier`/静默同步与变更比对 |
+| 偏好防抖 | `lib/src/state/preferences_controller.dart` | `PreferencesController` | `Preferences` 读写、`activeSections` 缓存 + `timetableVersion`、旧 `legacyReschedules` 一次性只读迁移、`setShow*` 单次 `appearanceNotifier` + `showExamsInScheduleNotifier`、滑块 300ms 草稿防抖（零 `UpdateFlowController` 依赖） |
 | 提示气泡 | `lib/src/state/hint_notice_controller.dart` | `HintNoticeController`, `HintScope` | 四槽隔离（`systemGlobalHint`/`academicUpdateHint`/`scheduleHint`/`academicHint`）、喜报遮挡延后计时、`storageNoticeEvent`、`humanizeError` |
-| 课表服务 | `lib/src/schedule_service.dart` | `ScheduleService` | Cookie 优先抓取；`SESSION_EXPIRED` 单 flight 重登 (`_reloginFlight`) + `_sessionVersion` 防时间差二次重登、仅登录失败回滚、10m/3次白名单熔断、`reportReloginStage`、`readSavedCredentials()`/`_fallbackAccountKeys()` |
+| 课表服务 | `lib/src/schedule_service.dart` | `ScheduleService` | Cookie 优先抓取；按 `termId` 分桶 `_inFlightByTerm`；`_createClient`/`ensureIdentity` 跨 `await` 版本/释放校验；`SESSION_EXPIRED` 单 flight 重登 (`_reloginFlight`) + `_sessionVersion`、达阈值即刻翻 `_breakerOpen` 并埋点、`readSavedCredentials()`/`_fallbackAccountKeys()` |
 | 测试门面 | `lib/src/backends.dart` | `ScheduleBackend`, `ZfBackend`, `defaultBackendFactory` | 收窄 `ZhengfangClient` 供 DI 与单测替换 |
 | 学业服务 | `lib/src/academic_service.dart` | `AcademicService`, `GradeStats` | 抓取/缓存考试与成绩；`notEvaluated` 保留旧成绩；原生 `jd` 加权 GPA |
 | 课表缓存 | `lib/src/schedule_cache.dart` | `CachedSchedule`, `ScheduleCache`, `FileScheduleCache`, `LateScheduleCache` | `zf-schedule-cache.json` (`baseUrl`/`fetchedAt`/`schedule`/`remarks`) |
@@ -39,18 +39,21 @@
 
 ### 1.1 `Listenable` 局部订阅表
 
-`AppModel` 为 Facade，内部拆为 5 控制器 + 独立监听源；UI 须按最小作用域订阅，禁盲目监听顶层 `AppModel`。**薄透传冻结**：`AppModel` 既有 1:1 转发（上限冻结 `<= 127`，`architecture_guard_test.dart` 守护）仅作向后兼容，后续新增状态或动作由新页面直接读/订对应子控制器，不再往 `AppModel` 新增透传包装：
+`AppModel` 为纯容器与跨控制器协调器（不再继承 `ChangeNotifier`，0 条 1:1 透传，`architecture_guard_test.dart` 守护）；UI 与后台服务直接订阅对应专职控制器的细粒度 `Listenable`：
 
 | 监听源 | 暴露位置 | 触发时机 | 订阅方 | 不触发场景 |
 | :--- | :--- | :--- | :--- | :--- |
-| `routeNotifier` (`ChangeNotifier`) | `AppModel.routeNotifier` | `AppStatus`/`message`/`errorCode` 变化或 `refreshCaptcha()` 完成 | 顶层路由切换器 | 翻页、转圈、气泡、学业、滑块 |
-| `hints` (`HintNoticeController`) | `AppModel.hints` | `globalHint`/`scheduleHint`/`academicHint` 变更；`storageNoticeEvent++` | `StatusPopup`、存储异常 `SnackBar` | 课表/周次/设置变更 |
-| `scheduleState` (`ScheduleController`) | `AppModel.scheduleState` | `schedule`/`terms`/`termStart`/跨天同步变更 | 课表网格、学期选择器 | 翻页 (`weekNotifier`)、转圈 (`refreshingNotifier`) |
-| `weekNotifier` (`WeekNotifier`) | `AppModel.weekNotifier` / `scheduleState.weekNotifier` | `goToWeek`/`goToThisWeek`/校准周次（支持同值 `.notify()`） | `WeekPager`、顶栏周次、回本周 | 静默刷新、学业、气泡 |
-| `refreshingNotifier` (`ValueNotifier<bool>`) | `AppModel.refreshingNotifier` / `scheduleState.refreshingNotifier` | 课表拉取或自动重登起止 | 刷新旋转动画、加载指示器 | 课表网格卡片 |
-| `academic` (`AcademicController`) | `AppModel.academic` / `academicNotifier` | `exams`/`grades`/`isNotEvaluated`/`academicLoading`/`academicError`/跨天倒计时 | `AcademicPage` | 翻页、课表刷新、滑块 |
-| `prefsNotifier` (`ValueNotifier<int>`) | `AppModel.prefsNotifier` / `prefs.prefsNotifier` | 偏好落盘、身份记忆、开学日、滑块防抖草稿（值 `++`） | 设置页、课表外观、`ReminderService`、`WidgetService` | `saveQuickSetup(notifyPrefsChanged: false)` |
-| `updateFlow` (`UpdateFlowController`) | `AppModel.updateFlow` / `prefs.updateFlow` | `stage`/`progress`/代理切换/后台事件序号变更 | `UpdateDialog`、更新角标 | 教务请求与课表操作 |
+| `routeNotifier` (`ChangeNotifier`) | `model.routeNotifier` | `AppStatus`/`message`/`errorCode` 变化或 `refreshCaptcha()` 完成 | 顶层路由切换器、`WidgetSettingsPage` | 翻页、转圈、气泡、学业、滑块 |
+| `hints` (`HintNoticeController`) | `model.hints` | `globalHint`/`scheduleHint`/`academicHint` 变更；`storageNoticeEvent++` | `StatusPopup`、存储异常 `SnackBar` | 课表/周次/设置变更 |
+| `session` (`AuthSessionController`) | `model.session` | 线路/账号/身份/验证码/切校挂起态变更 | 需感知身份或验证码的调用方 | 翻页、课表刷新、滑块 |
+| `scheduleState` (`ScheduleController`) | `model.scheduleState` | `schedule`/`terms`/`termStart`/跨天同步/批量合并完成变更 | 课表网格、学期选择器、`ReminderService`、`WidgetService` | 翻页 (`weekNotifier`)、转圈 (`refreshingNotifier`) |
+| `weekNotifier` (`WeekNotifier`) | `model.scheduleState.weekNotifier` | `goToWeek`/`goToThisWeek`/校准周次（支持同值 `.notify()`） | `WeekPager`、顶栏周次、回本周 | 静默刷新、学业、气泡 |
+| `refreshingNotifier` (`ValueNotifier<bool>`) | `model.scheduleState.refreshingNotifier` | 课表拉取或自动重登起止 | 刷新旋转动画、加载指示器 | 课表网格卡片 |
+| `academic` (`AcademicController`) | `model.academic` | `exams`/`grades`/`isNotEvaluated`/`academicLoading`/`academicError`/切学期/跨天倒计时 | `AcademicPage`、`WidgetSettingsPage` | 翻页、课表刷新、滑块 |
+| `prefsNotifier` (`ValueNotifier<int>`) | `model.prefs.prefsNotifier` | 非外观偏好落盘、身份记忆、开学日（值 `++`） | 设置页、作息、提醒、`WidgetService` | 外观滑块、`setShow*`、`saveQuickSetup` |
+| `appearanceNotifier` (`ValueNotifier<int>`) | `model.prefs.appearanceNotifier` | 外观滑块草稿与 `setShowTeacher`/`setShowLocation`/`setShowScheduleRemarks`/`setShowExamsInSchedule`（每次单发） | `SchedulePage`、`AppearanceSheet` | 离屏设置页、`ReminderService` |
+| `showExamsInScheduleNotifier` (`ValueNotifier<bool>`) | `model.prefs.showExamsInScheduleNotifier` | 仅「周课表/小组件显示考试」开关变动或重绑 | `DesktopWidgetService`、`WidgetSettingsPage` | 外观滑块、其他显示开关 |
+| `updateFlow` (`UpdateFlowController`) | `model.updateFlow` | `stage`/`progress`/代理同步/自动检查/后台事件序号变更 | `UpdateDialog`、更新角标 | 教务请求与课表操作 |
 
 ### 1.2 `AppStatus` 流转
 
@@ -67,15 +70,18 @@
 ### 1.3 `AppModel` 核心签名与 `boot()` 流水线
 
 ```dart
-class AppModel extends ChangeNotifier {
+class AppModel {
   AppModel({ScheduleService? service, SessionRepository? repository, CredentialStore? credentials,
-    Preferences? preferences, ScheduleCache? scheduleCache, ExamCache? examCache, GradesCache? gradesCache,
-    AcademicService? academicService, UpdateFlowController? updateFlow, String? schoolBaseUrl,
-    Future<Directory> Function()? supportDirectoryLoader});
+    Preferences? preferences, ScheduleCache? scheduleCache, ScheduleOverlayStore? overlayStore,
+    ExamCache? examCache, GradesCache? gradesCache, AcademicService? academicService,
+    UpdateFlowController? updateFlow, String? schoolBaseUrl,
+    Future<Directory> Function()? supportDirectoryLoader, FileExportGateway? fileExportGateway});
+  // 容器持有的专职控制器：hints / updateFlow / diagnostics / prefs / session / scheduleState / scheduleOverlay / academic / routeNotifier
   Future<void> boot();
   Future<void> onAppShown();
   Future<void> syncSilently(); // 独立单飞总调度：并行拉起课表线与学业静默线（跨学期自动补跑）
   Future<void> refresh();      // 仅课表线（不触发学业同步）
+  Future<void> applyBlockedSync();
   Future<void> signIn(String username, String password);
   Future<void> submitCaptcha(String code);
   Future<void> refreshCaptcha();
@@ -86,23 +92,15 @@ class AppModel extends ChangeNotifier {
   void retryAfterSessionLoss();
   Future<void> signOut();
   void dismissError();
-  bool get hasPendingSchoolSwitch;
-  bool get canRetryError;      // schedule != null && errorCode != 'WEB_LOGIN_REQUIRED'
-  bool get needsReloginError;  // 非切校失败且 SESSION_EXPIRED / INVALID_CREDENTIALS
-  bool get academicNeedsRelogin;
-  void goToWeek(int week);
-  void goToThisWeek();
-  Future<void> calibrateCurrentWeek(int week);
-  Future<void> resetCalendar();
-  void setAcademicTerm(String termId);
+  bool get canRetryError;             // schedule != null && errorCode != 'WEB_LOGIN_REQUIRED'
+  bool get needsReloginError;         // 非切校失败且 SESSION_EXPIRED / INVALID_CREDENTIALS
+  bool get signedIn;
+  bool get isGlobalPopupActive;
+  List<String> get schools;
+  bool get showScheduleRemarksSection;
   Future<UpdateCheckResult> checkForUpdates();
-  Future<ProxyTestResult> testUpdateProxy(String proxyUrl);
-  Future<int> cleanOldUpdateFiles({String? currentVersion, Directory? targetDirectory});
-  Future<bool> openExternalUrl(String rawUrl);
-  Future<void> setAutoCheckUpdate(bool value);
-  Future<void> loadAcademicData({String? termId, bool forceRefresh = false, bool showHint = false});
-  Future<void> refreshAcademicData({bool showHint = true});
-  Future<void> clearAcademicDataForDebug();
+  void checkAutoUpdate({required void Function(UpdateCheckResult) onHasUpdate, UpdateService? updateService, Duration initialDelay});
+  void dispose();
 }
 ```
 
@@ -116,12 +114,14 @@ class AppModel extends ChangeNotifier {
 ### 1.4 五大子控制器契约 (`lib/src/state/*`)
 
 - **`AuthSessionController` (`auth_session_controller.dart`)**：
+  - `extends ChangeNotifier`；收拢 `authEpoch`、`resetAuthFlight()`、切校事务锁与回滚上下文（`PendingSchoolSwitch`、`beginSchoolSwitch`/`endSchoolSwitch`/`takeCaptchaSchoolSwitch`）、`loginPrefillUsername` 与 `resolveAccountForPasswordChange()`。
   - `accountKey({String? username}) => buildAccountKey(_schoolBaseUrl, username ?? _username)`（`ScheduleService._accountKey` 同调 `buildAccountKey(_baseUrl, account)`，账号回退：`显式 > accountHint > sessionInfo?.username ?? ''`）。
   - **空 `username` 兜底**：免登冷启动必须经 `restoreAccount()` 将 `accountOf` 写入 `service.accountHint`，否则重登时 `accountKey` 缺账号导致取不到密码。
-  - **改密账号解析 (`_resolveAccountForPasswordChange`)**：`service.sessionInfo?.username` -> `username` -> `service.accountHint` -> `studentId`。
+  - **epoch/disposed 保护**：`syncIdentityQuietly()`、`rememberIdentity()` 与 `refreshCaptcha()` 跨 `await` 校验 `epoch == _authEpoch && !_disposed` 且完成后清 `_identitySync`。
   - **重登验证码挂起**：`handleCaptcha` 建 `_captchaCompleter`（旧未完成先 `complete(null)`）切 `needCaptcha`，`hasPendingReloginCaptcha == true`；`submitCaptcha` 走 `completePendingCaptcha` 唤醒原 `_reloginFlight`。
   - **切校事务回滚 (`rollbackSchool`)**：切校前仅从内存取 `previousCookies = service.exportCurrentCookies()`；`service.signIn()` 用 `_ensureClient(loadCookies: false)` 跳过 `bootstrap()` 防误删磁盘原校快照；仅 `AuthenticatedState` 后落盘 `currentSchool` 并清旧缓存（同校重登不清 `scheduleCache`）。失败/遇 `WebLoginState`/取消验证码时 `rollbackSchool` 恢复原校、账号与非空内存 Cookie。
 - **`ScheduleController` (`schedule_controller.dart`)**：
+  - 与 `AcademicController` 零反向闭包：经 `setCurrentTermExams(termId, exams)` 单向接收当前学期考试；经 `runOverlayBatch(...)` 在 `_loadSchedule`/`applyBlockedSync`/`_restoreCachedSchedule` 期间合并「课表写入 + overlay 激活 + 三方合并」并在全部就绪后一次性通知。
   - `maxWeek = max(defaultMaxWeeks(18), maxWeeksOf(entries))`，手动校准/自建课/单课调周/整天调课/考试周超出时自动撑大；`gridSectionCount = max(_dataMaxPeriod, _prefs.sectionCount)`（`_dataMaxPeriod` 按 `(identical(schedule), overlay.revision)` 记忆化，超出时 `hasSectionsBeyondTimetable == true`）。
   - 统一投影缓存 `_resolvedWeekCache` 由 `_ensureWeekViewCacheValid()` 校验 `identical(schedule)` / `_termStart` / `_maxWeek` / `overlay.revision` / `showExams` / `identical(exams)` / `identical(examSections)` / `gridSectionCount` / `prefs.timetableVersion`（与宽泛 `prefsNotifier` 解耦），失效或 `_invalidateWeekCaches()` 清空并 `_dataRevision++`；`previewDay(date)` 直接复用 `resolvedWeekFor(week)` + `summarizeDayFromWeekView()`；`syncExamWeekBound()` 在最大周次或考试输入变化时立即推进 `_dataRevision`（外观滑块拖拽零误触发）。
   - `syncCalendarDay()`：跨天且停在昨日自然周时自动推进 `_week`；`shouldRefreshOnShow`：`autoRefresh && !refreshing && hasSchedule && (lastFetchedAt == null || elapsed >= intervalMinutes)`。
@@ -129,15 +129,16 @@ class AppModel extends ChangeNotifier {
   - `_commit()` / `undoLastChange()` 拦截 `termId.isEmpty` 防止静默丢数据；落盘失败自动回滚内存态与撤销栈并通过 `onStorageError` 触发 `hints.emitStorageNotice`。
   - `ScheduleOverlay.unresolvedConflicts` 懒计算并缓存只读列表；`reconcileScheduleSync()` 补齐 `CoursePatch` 多时段精确匹配、远端删课 `remoteDeleted` 冲突与过期/孤儿已解决冲突清理（`resolvedConflictRetention = 30d`、`maxRetainedResolvedConflicts = 32`）；`resolveConflictKeepUser()` 相对新远端基准重算增量补丁，杜绝静默采纳远端未改字段。
 - **`AcademicController` (`academic_controller.dart`)**：
-  - `academicTermId` 优先级：显式选中 `_academicTermId` > `_fallbackTermIdReader()` (`scheduleState.termId`) > `_termsReader()?.currentId` > `''`。
+  - 零反向闭包依赖：由协调器通过 `syncScheduleContext(termId:, terms:)` 与 `setSessionBlocked(bool)` 单向同步上下文；自行拉取学期列表时经 `fetchedTermsNotifier` 通知协调器回填课表。
+  - `academicTermId` 优先级：显式选中 `_academicTermId` > `_scheduleTermId` > `_knownTerms?.currentId` > `''`；`setAcademicTerm()` 立即同步 `notifyListeners()` 再异步加载。
   - `loadedAcademicTerm` 防串台：切到无缓存新学期拉取前立即清空 `_exams`/`_grades`、置 `_isNotEvaluated = false`、更新 `_loadedAcademicTerm = target`。
-  - 错误处理：考试 `ErrorCode.notOpen` 静默；成绩 `ErrorCode.notEvaluated` 置 `_isNotEvaluated = true`、保留 `existingGrades` 并写回 `GradesCache`、不写 `_academicError`；其余经 `humanizeError` 记入 `_academicError`（供诊断），UI 统一走右上角 `HintScope.academic` 气泡（无顶部红底横幅）：手动加载遇 `sessionExpired`/`invalidCredentials` 置 `_academicNeedsRelogin = true` 并弹常驻错误气泡（含「关闭 / 重新登录」），其余手动/静默错误均弹 3s `更新失败：...`。
-  - `syncQuietly(termId)`：单飞防重入，与 `loadAcademicData()` 共享 `_academicLoadSeq`（停在目标学期时置 `_academicLoading = true` 并在 `HintScope.academic` 走 `更新中... → 已更新 (1.5s)` / `更新失败：... (3s)`，避免切入空页重复发请求；停在历史学期时仅后台刷当前学期缓存与全局喜报，不污染历史学期 UI；遇真实错误仅空页时同步记 `_academicError` 且不置 `_academicNeedsRelogin`；重登保持 `reportReloginStage: false`）。
+  - 错误处理：考试 `ErrorCode.notOpen` 静默；成绩 `ErrorCode.notEvaluated` 置 `_isNotEvaluated = true`、保留 `existingGrades` 并写回 `GradesCache`、不写 `_academicError`；`catch` 分支直接写最新错误（禁 `??=` 复用脏错误），UI 统一走右上角 `HintScope.academic` 气泡：手动加载遇 `sessionExpired`/`invalidCredentials` 置 `_academicNeedsRelogin = true` 并弹常驻错误气泡（含「关闭 / 重新登录」），其余手动/静默错误均弹 3s `更新失败：...`。
+  - `syncQuietly(termId)`：单飞防重入并在完成时清 `_academicSync`，与 `loadAcademicData()` 共享 `_academicLoadSeq`；收尾仅在 `viewingNow && seq == _academicLoadSeq` 时清 `_academicLoading` 与写/清 `HintScope.academic`，杜绝静默同步切学期误清 loading 或覆写新学期气泡；重登保持 `reportReloginStage: false`。
   - `_diffChangeMessage`：原有缓存 (`hasOldExams || hasOldGrades`) 或 `_academicDataClearedForDebug` 且 `!listEquals` 时弹 3s 全局喜报（`isAcademicUpdate: true`，点击切回当前课表学期并跳转学业页）。
 - **`PreferencesController` (`preferences_controller.dart`)**：
+  - 彻底剥离 `UpdateFlowController`（更新状态机与 `checkAutoUpdate` 统一归属 `UpdateFlowController` / `AppModel`），仅管纯偏好持久化。
   - `activeSections` 按 `(identical(prefs), prefs.timetableRevision, month*100+day)` 记忆化，`timetableVersion` 仅在作息表/节数变更或偏好重绑时递增；仅保留只读 `legacyReschedules` 与 `clearLegacyReschedules()` 供冷启动一次性无损迁移旧调课。
-  - 300ms 防抖草稿与细粒度通道：`setCellHeight` / `setAutoFitCellHeight` / `setCourseTextScale` 仅更草稿并通知独立 `appearanceNotifier`（不触发根 `AppModel` 与宽泛 `prefsNotifier`，切断对离屏 `SettingsPage` 及后台提醒/小组件的波及），到期或 `flushAppearance()` 合并调 `Preferences.setAppearance()` 落盘；`dispose()` 置 `_disposed = true`、取消定时器并清空草稿（**不触发落盘**）。
-  - `checkAutoUpdate`：`!_hasCheckedAutoUpdate && autoCheckUpdate && !_disposed` 时延迟 `initialDelay = 1s` 执行（`updateService == null` 时委托 `_updateFlow.checkForUpdates`）；遇 `UpdateStatus.networkError`/异常重试 2 次（间隔 2s）；`hasUpdate` 调 `_updateFlow.setAvailableUpdate` + `onHasUpdate`。
+  - 300ms 防抖草稿与细粒度通道：`setCellHeight`/`setAutoFitCellHeight`/`setCourseTextScale` 与 `setShowTeacher`/`setShowLocation`/`setShowScheduleRemarks`/`setShowExamsInSchedule` 仅触发单次 `appearanceNotifier`（零 `prefsNotifier` 误唤醒，消除 2–3 次连环重建）；`setShowExamsInSchedule` 同步更新 `showExamsInScheduleNotifier` 精准通知小组件；`dispose()` 置 `_disposed = true`、取消定时器并清空草稿（**不触发落盘**）。
 - **`HintNoticeController` (`hint_notice_controller.dart`)**：
   - 四槽独立隔离与显示优先级：`systemGlobalHint` > `academicUpdateHint` > `scheduleHint` > `academicHint`；`clearGlobalHint()` 仅清系统全局槽、绝不误清 `academicUpdateHint`；`setSystemStatusBusy()` 联动系统忙碌/错误态，使跨页喜报在被系统层遮挡时延后至真正露面才启动 3s 倒计时；`isGlobalPopupActive`：`AppStatus` 为 `booting`/`loading`/`signingIn`/`failed` 或 `_globalHint`/`_academicUpdateHint` 非空。
   - `humanizeError(AcademicError)` 映射：
@@ -167,12 +168,12 @@ class AppModel extends ChangeNotifier {
 
 | 机制 / 变量 | 位置 | 核心不变量 |
 | :--- | :--- | :--- |
-| `_authEpoch` (`int`) | `AppModel` | `_resetAuthFlight()`（`signIn`/`changeSchool`/`signOut` 触发）自增 `_authEpoch` 并清空 `scheduleLoad`/`refreshing`/`_reloginStageActive`/挂起 `captcha`。重登恢复后须校验 `epoch == _authEpoch`。 |
+| `authEpoch` (`int`) | `AuthSessionController` | `resetAuthFlight()`（`signIn`/`changeSchool`/`signOut` 触发）自增 `authEpoch` 并清空挂起 `captcha` 与在途切校；`syncIdentityQuietly`/`refreshCaptcha`/`rememberIdentity` 及课表加载跨 `await` 均校验 `epoch == session.authEpoch`。 |
 | `scheduleLoad` (`Future<Schedule>?`) | `ScheduleController` | `_loadSchedule` 登记所有权指针；`await` 返回/异常后须校验 `scheduleLoad == loadFuture` 才写状态；置 `null` 即作废在途请求。 |
-| `_reloginFlight` / `_reloginEpoch` / `_sessionVersion` / `_reloginAttemptSeq` | `ScheduleService` | `getSchedule`/`fetchTerms`/`fetchExams`/`fetchGrades` 遇 `sessionExpired` 先比对 `_sessionVersion`（已升级则直接拿新凭证重试 1 次，防并发时间差二次重登），同批次慢请求若检测到 `_reloginAttemptSeq` 已对同版本失败则直接复用该错误不重复重登，否则共享全局单 flight 重登（返回递增 `_reloginEpoch`）；`reportReloginStage` 隔离可见/静默重登，网关自行广播 `stageRelogin`/`stageReloginFinished` 摘牌，不触碰课表 `refreshing`；同批次并发再过期按 `_reloginEpoch` 去重仅计 1 次。 |
+| `_reloginFlight` / `_reloginEpoch` / `_sessionVersion` / `_reloginAttemptSeq` | `ScheduleService` | `getSchedule`/`fetchTerms`/`fetchExams`/`fetchGrades` 遇 `sessionExpired` 先比对 `_sessionVersion`（已升级则直接拿新凭证重试 1 次，防并发时间差二次重登），同批次慢请求若检测到 `_reloginAttemptSeq` 已对同版本失败则直接复用该错误不重复重登，否则共享全局单 flight 重登（返回递增 `_reloginEpoch`）；`reportReloginStage` 隔离可见/静默重登，网关自行广播 `stageRelogin`/`stageReloginFinished` 摘牌，不触碰课表 `refreshing`；同批次并发再过期按 `_reloginEpoch` 去重仅计 1 次；达阈值即刻翻 `_breakerOpen = true` 并触发 `relogin:breaker-opened` 埋点。 |
 | `_silentSyncFlight` | `AppModel` | `syncSilently()` 总调度单飞防重入；并行拉起课表与学业静默线（双线均 `reportReloginStage: false`，课表失败不连累学业），课表刷新复用本次 `lastTerms` 免二次 `fetchTerms()`，跨学期时自动为学业补跑；静默重登遇验证码取消且有本地课表时留 `ready` 轻提示不踢登录页。 |
-| `_schoolSwitchInFlight` / `_schoolSwitchSeq` | `AppModel` | 覆盖读安全存储到新校登录完整窗口防连点重入；`_resetAuthFlight()` 递增 `_schoolSwitchSeq` 作废在途切校。 |
-| `_inFlight` / `_clientFlight` | `ScheduleService` | `_inFlight` 合并并发 `getSchedule()`；`_clientFlight` 合并 `_ensureClient()` 首次构造与 `bootstrap()`。 |
+| `_schoolSwitchInFlight` / `_schoolSwitchSeq` | `AuthSessionController` | 覆盖读安全存储到新校登录完整窗口防连点重入；`resetAuthFlight()` 递增 `_schoolSwitchSeq` 作废在途切校。 |
+| `_inFlightByTerm` / `_clientFlight` | `ScheduleService` | `_inFlightByTerm` 按 `termId` 分桶合并同学期并发 `getSchedule()`（不同学期互不串用）；`_clientFlight` 合并 `_ensureClient()` 首次构造与 `bootstrap()`，跨 `await bootstrap()` 校验 `_sessionVersion`/`_disposed`/`_baseUrl`。 |
 | `_academicLoadSeq` / `_networkSyncedRevision` | `AcademicController` | `loadAcademicData()` / `resetOnSignOut()` 自增 `_academicLoadSeq`；`restoreCachedData` 额外校验 `_networkSyncedRevision` 防冷启动旧读盘结果覆盖已落盘的新网络同步。 |
 | `SafeJsonFile._queues` & `_pendingWrites` | `SafeJsonFile` | 以 `SafeJsonFile.normalizeLockKey(file.absolute.path)`（Windows 统一反斜杠并转小写）为键串行化 `readJson`/`writeJson`/`updateJson`/`clear`；`writeJson(coalesce: true)` 最多保留 1 在写 + 1 待写 `_PendingWrite`（原地替换 `buildPayload`）；读/改/清立即封口或取消待写。 |
 
@@ -189,11 +190,11 @@ class AppModel extends ChangeNotifier {
   3. 备份 `rollback = client.exportCookies()`（`client.login()` 入口会 `_cookies.invalidate()`）；**仅登录动作本身失败时 `_restore(client, rollback)`**，重登成功持久化并递增 `_sessionVersion` 后，后续业务重试失败绝不回滚为过期旧 Cookie。
   4. `client.login(saved)` 严格白名单计次：
      - **立即熔断 (`_breakerOpen = true`)**：`invalidCredentials`（防锁号）；
-     - **计入 10m/3次窗口**：`captchaRequired`（验证码提交失败）/ `webLoginRequired` / 未知非成功态，及重登后紧接业务重试仍报 `sessionExpired`（按 `_reloginEpoch` 去重计 1 次）；
+     - **计入 10m/3次窗口（统一 `_appendAutoLoginFailure`，达阈值当场翻 `_breakerOpen = true` 并埋点 `relogin:breaker-opened`）**：`captchaRequired`（验证码提交失败）/ `webLoginRequired` / 未知非成功态，及重登后紧接业务重试仍报 `sessionExpired`（按 `_reloginEpoch` 去重计 1 次）；
      - **永不计次**：用户在验证码页主动取消（`code == null`），以及一切网络/环境异常（`networkRetryable`/`timeout`/`serverError`/`accessForbidden`/`untrustedUrl`/`pageChanged`/`validationFailed`/`staleContext`/`resultUnknown`/`cancelled`）；
      - **清零/解除**：重登后业务成功清空 `_autoLoginFailures`；`_breakerOpen == true` 仅手动 `signIn`/`submitCaptcha` 成功或 `switchSchool` 调 `resetBreaker()` 解除。
   5. 校验 `_client == client` 后 `_persist(client)`、递增 `_sessionVersion` 并返回新 `_reloginEpoch`。
-  6. `signIn()` 走 `_ensureClient(loadCookies: restoreSessionOnFailure)`（普通登录/切校跳过 `bootstrap()` 护磁盘原校快照；`changePassword` 传 `restoreSessionOnFailure: true` 加载并在验证失败/遇验证码时自动回滚原内存 Cookie）；`exportCurrentCookies()` 仅导出当前内存非空快照。
+  6. `signIn()` 走 `_ensureClient(loadCookies: restoreSessionOnFailure)`（普通登录/切校跳过 `bootstrap()` 护磁盘原校快照；`changePassword` 传 `restoreSessionOnFailure: true` 加载并在验证失败/遇验证码时自动回滚原内存 Cookie）；`ensureIdentity()` 在缓存命中 `_client == null` 时按需 `_ensureClient()` 并跨 `await` 校验 `_sessionVersion`/`_disposed`/客户端引用；`exportCurrentCookies()` 仅导出当前内存非空快照。
 
 ### 3.2 `AcademicService` & `GradeStats` (`lib/src/academic_service.dart`)
 

@@ -136,6 +136,8 @@ class FakeBackend implements ScheduleBackend {
   Future<AuthState> Function(int call, String code)? submitBehavior;
   Future<Terms> Function(int call)? termsBehavior;
   Future<ZfProbeReport> Function()? probeBehavior;
+  Future<SessionState> Function()? checkSessionBehavior;
+  Future<CaptchaState> Function()? refreshCaptchaBehavior;
 
   CookieStoreSnapshot cookies;
 
@@ -219,6 +221,8 @@ class FakeBackend implements ScheduleBackend {
   @override
   Future<CaptchaState> refreshCaptcha() async {
     refreshCount++;
+    final behavior = refreshCaptchaBehavior;
+    if (behavior != null) return behavior();
     return const CaptchaState(
       continuationId: 'c2',
       imageBase64: 'iVBORw0KGgo=',
@@ -229,6 +233,8 @@ class FakeBackend implements ScheduleBackend {
   @override
   Future<SessionState> checkSession() async {
     checkSessionCount++;
+    final behavior = checkSessionBehavior;
+    if (behavior != null) return behavior();
     if (sessionExpired) {
       return const SessionState(
         status: SessionStatus.expired,

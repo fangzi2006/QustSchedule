@@ -33,7 +33,7 @@ class ReminderService {
        _now = now ?? DateTime.now {
     model.scheduleState.addListener(_onModelChanged);
     model.routeNotifier.addListener(_onModelChanged);
-    model.prefsNotifier.addListener(_onModelChanged);
+    model.prefs.prefsNotifier.addListener(_onModelChanged);
     model.scheduleOverlay.addListener(_onModelChanged);
   }
 
@@ -194,7 +194,7 @@ class ReminderService {
   Future<ReminderSyncResult?> _syncOnce({required bool force}) async {
     if (_disposed) return null;
     // 冷启动保护：偏好还没读到，默认的 false 不代表用户关掉了提醒。
-    if (!model.preferencesLoaded) return null;
+    if (!model.prefs.preferencesLoaded) return null;
 
     final epoch = _syncEpoch;
     final input = _capturePlanInput();
@@ -249,22 +249,26 @@ class ReminderService {
   }
 
   _ReminderPlanInput? _capturePlanInput() {
-    if (!model.preferencesLoaded || !model.reminderEnabled) return null;
-    final schedule = model.schedule;
-    final termStart = model.termStart;
+    if (!model.prefs.preferencesLoaded || !model.prefs.reminderEnabled) {
+      return null;
+    }
+    final schedule = model.scheduleState.schedule;
+    final termStart = model.scheduleState.termStart;
     if (schedule == null || termStart == null) return null;
     return _ReminderPlanInput(
       entries: List<ScheduleEntry>.unmodifiable(schedule.entries),
       termStart: termStart,
-      timetables: List<Timetable>.unmodifiable(model.timetables),
-      sectionCounts: Map<PeriodGroup, int>.unmodifiable(model.sectionCounts),
+      timetables: List<Timetable>.unmodifiable(model.prefs.timetables),
+      sectionCounts: Map<PeriodGroup, int>.unmodifiable(
+        model.prefs.sectionCounts,
+      ),
       now: _now(),
-      leadMinutes: model.reminderLeadMinutes,
-      maxWeek: model.maxWeek,
+      leadMinutes: model.prefs.reminderLeadMinutes,
+      maxWeek: model.scheduleState.maxWeek,
       overlay: model.scheduleOverlay.overlay,
       termId: schedule.termId,
-      style: model.reminderStyle,
-      fluidUntilEnd: model.reminderFluidUntilEnd,
+      style: model.prefs.reminderStyle,
+      fluidUntilEnd: model.prefs.reminderFluidUntilEnd,
     );
   }
 
@@ -375,7 +379,7 @@ class ReminderService {
   /// 形态取用户当前设置：开了流体云就测卡片，否则测横幅。
   Future<bool> sendTestReminder({int delaySeconds = 60}) async {
     return _gateway.sendTestReminder(
-      style: model.reminderStyle.wireName,
+      style: model.prefs.reminderStyle.wireName,
       delaySeconds: delaySeconds,
     );
   }
@@ -383,9 +387,9 @@ class ReminderService {
   /// 立刻显示一条示例提醒，不挂闹钟（诊断页预览形态用）。
   Future<bool> previewReminder() {
     return _gateway.previewReminder(
-      style: model.reminderStyle.wireName,
-      leadMinutes: model.reminderLeadMinutes,
-      untilEnd: model.reminderFluidUntilEnd,
+      style: model.prefs.reminderStyle.wireName,
+      leadMinutes: model.prefs.reminderLeadMinutes,
+      untilEnd: model.prefs.reminderFluidUntilEnd,
     );
   }
 
@@ -406,7 +410,7 @@ class ReminderService {
     _timer = null;
     model.scheduleState.removeListener(_onModelChanged);
     model.routeNotifier.removeListener(_onModelChanged);
-    model.prefsNotifier.removeListener(_onModelChanged);
+    model.prefs.prefsNotifier.removeListener(_onModelChanged);
     model.scheduleOverlay.removeListener(_onModelChanged);
     final queued = _queuedSyncCompleter;
     _queuedSyncCompleter = null;

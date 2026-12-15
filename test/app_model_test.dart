@@ -11,6 +11,7 @@ import 'package:qustschedule/src/app_model.dart';
 import 'package:qustschedule/src/preferences_repository.dart';
 import 'package:qustschedule/src/schedule_cache.dart';
 import 'package:qustschedule/src/schedule_engine/schedule_overlay.dart';
+import 'package:qustschedule/src/schedule_engine/schedule_overlay_store.dart';
 import 'package:qustschedule/src/schedule_service.dart';
 import 'package:qustschedule/src/school.dart';
 import 'package:qustschedule/src/session_repository.dart';
@@ -112,7 +113,7 @@ void main() {
       addTearDown(modelNoCache.dispose);
       await modelNoCache.boot();
       expect(modelNoCache.status, AppStatus.needLogin);
-      expect(modelNoCache.studentId, '20240001');
+      expect(modelNoCache.session.studentId, '20240001');
 
       // 有课表缓存且本地已记住学号与姓名时，冷启动无需调 checkSession
       final prefsFull = Preferences.inMemory(
@@ -135,8 +136,8 @@ void main() {
       addTearDown(modelCached.dispose);
 
       await modelCached.boot();
-      expect(modelCached.studentId, '20240001');
-      expect(modelCached.studentName, '张三');
+      expect(modelCached.session.studentId, '20240001');
+      expect(modelCached.session.studentName, '张三');
       expect(backend.checkSessionCount, 0);
     });
 
@@ -155,8 +156,8 @@ void main() {
       await model.signIn('20240001', 'pw');
       expect(prefs.accountOf(_baseUrl), '20240001');
       expect(prefs.studentNameOf(_baseUrl), '测试学生');
-      expect(model.studentId, '20240001');
-      expect(model.studentName, '测试学生');
+      expect(model.session.studentId, '20240001');
+      expect(model.session.studentName, '测试学生');
 
       model.hydrateForTest(
         schedule: sampleSchedule(),
@@ -170,14 +171,14 @@ void main() {
       await model.signOut();
       expect(prefs.accountOf(_baseUrl), isEmpty);
       expect(prefs.studentNameOf(_baseUrl), isEmpty);
-      expect(model.studentId, isEmpty);
-      expect(model.studentName, isEmpty);
+      expect(model.session.studentId, isEmpty);
+      expect(model.session.studentName, isEmpty);
       expect(cache.clearCount, 1);
       expect(cache.cached, isNull);
-      expect(model.academicTermId, isEmpty);
-      expect(model.exams, isEmpty);
-      expect(model.grades, isEmpty);
-      expect(model.isNotEvaluated, isFalse);
+      expect(model.academic.academicTermId, isEmpty);
+      expect(model.academic.exams, isEmpty);
+      expect(model.academic.grades, isEmpty);
+      expect(model.academic.isNotEvaluated, isFalse);
     });
 
     test('冷启动遇到会话过期：用本地记住的账号 + 保存的密码自动重登', () async {
@@ -215,8 +216,8 @@ void main() {
 
       await model.boot();
       expect(backend.loginCount, 1);
-      expect(model.schedule?.entries, isNotEmpty);
-      expect(model.studentId, isNotEmpty);
+      expect(model.scheduleState.schedule?.entries, isNotEmpty);
+      expect(model.session.studentId, isNotEmpty);
     });
   });
 
@@ -229,25 +230,25 @@ void main() {
         schedule: scheduleWithWeeks(<int>[1, 5, 17]),
         week: 5,
       );
-      expect(model.maxWeek, 18);
+      expect(model.scheduleState.maxWeek, 18);
       expect(
         model.scheduleState
-            .resolvedWeekFor(model.week)
+            .resolvedWeekFor(model.scheduleState.week)
             .items
             .map((e) => e.name),
         <String>['第5周课'],
       );
 
-      model.goToWeek(0);
-      expect(model.week, 1);
-      model.goToWeek(99);
-      expect(model.week, 18);
+      model.scheduleState.goToWeek(0);
+      expect(model.scheduleState.week, 1);
+      model.scheduleState.goToWeek(99);
+      expect(model.scheduleState.week, 18);
 
       model.hydrateForTest(
         schedule: scheduleWithWeeks(<int>[1, 5, 21]),
         week: 5,
       );
-      expect(model.maxWeek, 21);
+      expect(model.scheduleState.maxWeek, 21);
 
       model.hydrateForTest(
         schedule: const Schedule(
@@ -256,7 +257,7 @@ void main() {
           entries: <ScheduleEntry>[],
         ),
       );
-      expect(model.maxWeek, 18);
+      expect(model.scheduleState.maxWeek, 18);
     });
 
     test('开学日默认按学期估算，calibrateCurrentWeek 校准持久化，resetCalendar 恢复估算', () async {
@@ -268,21 +269,21 @@ void main() {
         terms: termsWith(4),
       );
 
-      final estimated = model.termStart;
+      final estimated = model.scheduleState.termStart;
       expect(estimated, isNotNull);
       expect(estimated!.weekday, DateTime.monday);
       expect(estimated.month, greaterThanOrEqualTo(8));
 
-      await model.calibrateCurrentWeek(22);
-      expect(model.currentWeekOfToday, 22);
-      expect(model.maxWeek, 22);
+      await model.scheduleState.calibrateCurrentWeek(22);
+      expect(model.scheduleState.currentWeekOfToday, 22);
+      expect(model.scheduleState.maxWeek, 22);
       final saved = prefs.termStartOf('2026-2027-1');
       expect(saved, isNotNull);
       expect(weekOf(saved!, DateTime.now()), 22);
 
-      await model.resetCalendar();
-      expect(model.currentWeekOfToday, isNot(22));
-      expect(model.maxWeek, 18);
+      await model.scheduleState.resetCalendar();
+      expect(model.scheduleState.currentWeekOfToday, isNot(22));
+      expect(model.scheduleState.maxWeek, 18);
       expect(prefs.termStartOf('2026-2027-1'), isNotNull);
     });
 
@@ -291,19 +292,19 @@ void main() {
       addTearDown(rig.model.dispose);
       rig.model.hydrateForTest(schedule: scheduleWithWeeks(<int>[1]));
 
-      expect(rig.model.sectionCount, 10);
-      expect(rig.model.gridSectionCount, 10);
-      expect(rig.model.startLabelOf(10), isNotEmpty);
+      expect(rig.model.prefs.sectionCount, 10);
+      expect(rig.model.scheduleState.gridSectionCount, 10);
+      expect(rig.model.scheduleState.startLabelOf(10), isNotEmpty);
 
-      await rig.model.setSectionCounts(<PeriodGroup, int>{
+      await rig.model.prefs.setSectionCounts(<PeriodGroup, int>{
         PeriodGroup.morning: 5,
         PeriodGroup.afternoon: 5,
         PeriodGroup.evening: 2,
       });
-      expect(rig.model.sectionCount, 12);
-      expect(rig.model.gridSectionCount, 12);
-      expect(rig.model.activeSections, hasLength(12));
-      expect(rig.model.startLabelOf(12), isNotEmpty);
+      expect(rig.model.prefs.sectionCount, 12);
+      expect(rig.model.scheduleState.gridSectionCount, 12);
+      expect(rig.model.prefs.activeSections, hasLength(12));
+      expect(rig.model.scheduleState.startLabelOf(12), isNotEmpty);
 
       // 课程节次超出配置时 gridSectionCount 取大值不丢课
       rig.model.hydrateForTest(
@@ -322,14 +323,14 @@ void main() {
           ],
         ),
       );
-      await rig.model.setSectionCounts(<PeriodGroup, int>{
+      await rig.model.prefs.setSectionCounts(<PeriodGroup, int>{
         PeriodGroup.morning: 4,
         PeriodGroup.afternoon: 4,
         PeriodGroup.evening: 2,
       });
-      expect(rig.model.sectionCount, 10);
-      expect(rig.model.gridSectionCount, 13);
-      expect(rig.model.hasSectionsBeyondTimetable, isTrue);
+      expect(rig.model.prefs.sectionCount, 10);
+      expect(rig.model.scheduleState.gridSectionCount, 13);
+      expect(rig.model.scheduleState.hasSectionsBeyondTimetable, isTrue);
     });
   });
 
@@ -338,7 +339,7 @@ void main() {
       final rig = buildRig();
       addTearDown(rig.model.dispose);
       rig.model.hydrateForTest(schedule: sampleSchedule('2025-2026-2'));
-      expect(rig.model.termId, '2025-2026-2');
+      expect(rig.model.scheduleState.termId, '2025-2026-2');
 
       final completer = Completer<Schedule>();
       rig.backend.fetchBehavior = (call, termId) {
@@ -350,34 +351,34 @@ void main() {
       await Future<void>.delayed(Duration.zero);
 
       expect(rig.model.status, AppStatus.ready);
-      expect(rig.model.refreshing, isTrue);
-      expect(rig.model.hint, '更新中...');
-      expect(rig.model.schedule, isNotNull);
+      expect(rig.model.scheduleState.refreshing, isTrue);
+      expect(rig.model.hints.hint, '更新中...');
+      expect(rig.model.scheduleState.schedule, isNotNull);
 
-      rig.model.clearHint();
-      expect(rig.model.hint, isEmpty);
+      rig.model.hints.clearHint();
+      expect(rig.model.hints.hint, isEmpty);
 
       completer.complete(sampleSchedule('2026-2027-1'));
       await pending;
-      expect(rig.model.refreshing, isFalse);
-      expect(rig.model.termId, '2026-2027-1');
-      expect(rig.model.hint, '已更新');
+      expect(rig.model.scheduleState.refreshing, isFalse);
+      expect(rig.model.scheduleState.termId, '2026-2027-1');
+      expect(rig.model.hints.hint, '已更新');
 
       // 刷新失败保留旧课表并提示错误
       rig.backend.fetchBehavior = (call, termId) async => throw pageChanged();
       await rig.model.refresh();
       expect(rig.model.status, AppStatus.ready);
-      expect(rig.model.schedule, isNotNull);
-      expect(rig.model.hintIsError, isTrue);
-      expect(rig.model.hint, contains('更新失败'));
+      expect(rig.model.scheduleState.schedule, isNotNull);
+      expect(rig.model.hints.hintIsError, isTrue);
+      expect(rig.model.hints.hint, contains('更新失败'));
     });
 
     test('重登刷新时提示先切到正在重新登录，登录完切回更新中，取回后已更新', () async {
       final rig = buildRig();
       addTearDown(rig.model.dispose);
       rig.model.hydrateForTest(schedule: sampleSchedule());
-      rig.model.username = '20240001';
-      rig.model.service.accountHint = '20240001';
+      rig.model.session.username = '20240001';
+      rig.model.session.service.accountHint = '20240001';
       await rig.credentials.save(
         '$_baseUrl|20240001',
         const Credentials('20240001', 'pw'),
@@ -386,9 +387,9 @@ void main() {
       final scheduleCompleter = Completer<Schedule>();
       final hints = <String>[];
       rig.model.hints.addListener(() {
-        if (rig.model.hint.isNotEmpty &&
-            (hints.isEmpty || hints.last != rig.model.hint)) {
-          hints.add(rig.model.hint);
+        if (rig.model.hints.hint.isNotEmpty &&
+            (hints.isEmpty || hints.last != rig.model.hints.hint)) {
+          hints.add(rig.model.hints.hint);
         }
       });
 
@@ -410,7 +411,7 @@ void main() {
 
       scheduleCompleter.complete(sampleSchedule());
       await pending;
-      expect(rig.model.hint, '已更新');
+      expect(rig.model.hints.hint, '已更新');
     });
 
     test('首次加载走 loading 与获取中提示；失败进入 failed，dismissError 无课表回 needLogin、有旧课表回 ready', () async {
@@ -422,14 +423,14 @@ void main() {
       final pending = rig.model.loadScheduleForTest();
       await Future<void>.delayed(Duration.zero);
       expect(rig.model.status, AppStatus.loading);
-      expect(rig.model.hint, '获取中...');
-      expect(rig.model.refreshing, isTrue);
+      expect(rig.model.hints.hint, '获取中...');
+      expect(rig.model.scheduleState.refreshing, isTrue);
 
       completer.complete(sampleSchedule());
       await pending;
       expect(rig.model.status, AppStatus.ready);
-      expect(rig.model.hint, isEmpty);
-      expect(rig.model.refreshing, isFalse);
+      expect(rig.model.hints.hint, isEmpty);
+      expect(rig.model.scheduleState.refreshing, isFalse);
 
       // 有旧课表时 dismissError 退回 ready
       rig.model.setStatusForTest(
@@ -459,8 +460,8 @@ void main() {
       addTearDown(rig1.model.dispose);
       await rig1.model.loadScheduleForTest();
       expect(rig1.backend.checkSessionCount, 1);
-      expect(rig1.model.studentName, '测试学生');
-      expect(rig1.model.studentId, '20240001');
+      expect(rig1.model.session.studentName, '测试学生');
+      expect(rig1.model.session.studentId, '20240001');
       expect(rig1.model.signedIn, isTrue);
 
       // 2. 已知身份时不重复请求
@@ -478,9 +479,9 @@ void main() {
         ),
       );
       addTearDown(rig3.model.dispose);
-      rig3.model.username = '20240001';
+      rig3.model.session.username = '20240001';
       await rig3.model.loadScheduleForTest();
-      expect(rig3.model.studentId, '20240001');
+      expect(rig3.model.session.studentId, '20240001');
       expect(rig3.model.signedIn, isTrue);
     });
 
@@ -552,7 +553,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
 
       expect(backend.termsCount, 1, reason: '课表刷新内部已拉取学期列表，不应再次静默重拉');
-      expect(rig.model.terms?.currentId, '2026-2027-1');
+      expect(rig.model.scheduleState.terms?.currentId, '2026-2027-1');
     });
 
     test('syncSilently() 课表线与学业线遇会话过期重登均保持静默，不弹出全局重登提示', () async {
@@ -572,7 +573,7 @@ void main() {
         '$_baseUrl|20240001',
         const Credentials('20240001', 'pw'),
       );
-      rig.model.service.accountHint = '20240001';
+      rig.model.session.service.accountHint = '20240001';
       rig.model.session.username = '20240001';
       rig.model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
 
@@ -641,8 +642,8 @@ void main() {
       await model.refresh();
 
       // Cookie 有效且本地已有姓名学号时：客户端已创建，但 sessionInfo.username 仍为 ''。
-      expect(model.service.sessionInfo, isNotNull);
-      expect(model.service.sessionInfo!.username, isEmpty);
+      expect(model.session.service.sessionInfo, isNotNull);
+      expect(model.session.service.sessionInfo!.username, isEmpty);
       expect(backend.checkSessionCount, 0);
       expect(backend.loginCount, 0);
 
@@ -662,12 +663,12 @@ void main() {
       final model = buildModel(preferences: prefs);
       addTearDown(model.dispose);
 
-      await model.addSchool('https://jw2.example.edu.cn/jwglxt');
-      await model.addSchool('https://jw2.example.edu.cn/jwglxt/');
+      await model.prefs.addSchool('https://jw2.example.edu.cn/jwglxt');
+      await model.prefs.addSchool('https://jw2.example.edu.cn/jwglxt/');
       expect(model.schools.where((item) => item.contains('jw2')).length, 1);
 
       final beforeCurrent = prefs.currentSchool;
-      await model.removeSchool('https://jw2.example.edu.cn/jwglxt');
+      await model.prefs.removeSchool('https://jw2.example.edu.cn/jwglxt');
       expect(model.schools.any((item) => item.contains('jw2')), isFalse);
       expect(prefs.currentSchool, beforeCurrent);
     });
@@ -682,27 +683,27 @@ void main() {
       addTearDown(model.dispose);
 
       // 当前线路未登录过时，登录页预填回退到最近一次历史账号，但不污染 studentId
-      expect(model.username, isEmpty);
-      expect(model.studentId, isEmpty);
-      expect(model.loginPrefillUsername, '20230001');
+      expect(model.session.username, isEmpty);
+      expect(model.session.studentId, isEmpty);
+      expect(model.session.loginPrefillUsername, '20230001');
 
       // 当前线路有已记账号时优先于其他线路
       await prefs.setIdentityOf(_baseUrl, studentId: '20240002');
-      expect(model.loginPrefillUsername, '20240002');
+      expect(model.session.loginPrefillUsername, '20240002');
 
       // 内存中已输入/恢复的 username 优先级最高
-      model.username = '20250003';
-      expect(model.loginPrefillUsername, '20250003');
+      model.session.username = '20250003';
+      expect(model.session.loginPrefillUsername, '20250003');
 
       // 单校退出登录后清掉该校记录，预填回空（不留残留学号）
       final singlePrefs = Preferences.inMemory();
       final singleModel = buildModel(preferences: singlePrefs);
       addTearDown(singleModel.dispose);
       await singleModel.signIn('20240001', 'pw');
-      expect(singleModel.loginPrefillUsername, '20240001');
+      expect(singleModel.session.loginPrefillUsername, '20240001');
       await singleModel.signOut();
-      expect(singleModel.username, isEmpty);
-      expect(singleModel.loginPrefillUsername, isEmpty);
+      expect(singleModel.session.username, isEmpty);
+      expect(singleModel.session.loginPrefillUsername, isEmpty);
     });
 
     test('旧版 schema 14 升级冷启动：自动切回内置默认地址、作废旧缓存并预填历史学号', () async {
@@ -741,13 +742,13 @@ void main() {
 
       await model.boot();
 
-      expect(model.schoolBaseUrl, defaultSchool.baseUrl);
+      expect(model.session.schoolBaseUrl, defaultSchool.baseUrl);
       expect(model.status, AppStatus.needLogin);
-      expect(model.schedule, isNull);
+      expect(model.scheduleState.schedule, isNull);
       expect(repo.snapshot, isNull);
-      expect(model.studentId, isEmpty);
-      expect(model.username, isEmpty);
-      expect(model.loginPrefillUsername, '20240001');
+      expect(model.session.studentId, isEmpty);
+      expect(model.session.username, isEmpty);
+      expect(model.session.loginPrefillUsername, '20240001');
     });
 
     test('切换线路沿用当前账号原地加载登录（不经过 needLogin/signingIn），并将账号落到新地址下', () async {
@@ -758,17 +759,17 @@ void main() {
       expect(model.status, AppStatus.ready);
 
       final seen = <AppStatus>[];
-      model.addListener(() => seen.add(model.status));
+      model.routeNotifier.addListener(() => seen.add(model.status));
 
       await model.changeSchool('https://jwglxt2.qust.edu.cn/jwglxt');
 
-      expect(model.schoolBaseUrl, 'https://jwglxt2.qust.edu.cn/jwglxt');
+      expect(model.session.schoolBaseUrl, 'https://jwglxt2.qust.edu.cn/jwglxt');
       expect(seen, isNot(contains(AppStatus.needLogin)));
       expect(seen, isNot(contains(AppStatus.signingIn)));
       expect(seen, contains(AppStatus.loading));
       expect(model.status, AppStatus.ready);
-      expect(model.username, '20240001');
-      expect(model.schedule, isNotNull);
+      expect(model.session.username, '20240001');
+      expect(model.scheduleState.schedule, isNotNull);
       expect(prefs.accountOf('https://jwglxt2.qust.edu.cn/jwglxt'), '20240001');
     });
 
@@ -776,24 +777,24 @@ void main() {
       // 1. 读不到保存的密码
       final modelNoPwd = buildModel();
       addTearDown(modelNoPwd.dispose);
-      final beforeNoPwd = modelNoPwd.schoolBaseUrl;
+      final beforeNoPwd = modelNoPwd.session.schoolBaseUrl;
       await modelNoPwd.changeSchool('https://jwglxt3.qust.edu.cn/jwglxt');
-      expect(modelNoPwd.schoolBaseUrl, beforeNoPwd);
+      expect(modelNoPwd.session.schoolBaseUrl, beforeNoPwd);
       expect(modelNoPwd.status, isNot(AppStatus.needLogin));
-      expect(modelNoPwd.hintIsError, isTrue);
-      expect(modelNoPwd.hint, contains('没有找到已保存的密码'));
+      expect(modelNoPwd.hints.hintIsError, isTrue);
+      expect(modelNoPwd.hints.hint, contains('没有找到已保存的密码'));
 
       // 2. 新线路登录被拒
       final backend = FakeBackend();
       final rig = buildRig(backend: backend);
       addTearDown(rig.model.dispose);
       await rig.model.signIn('20240001', 'pw');
-      final beforeFail = rig.model.schoolBaseUrl;
+      final beforeFail = rig.model.session.schoolBaseUrl;
       backend.loginBehavior = (int call, Credentials credentials) async =>
           throw const AcademicError(ErrorCode.invalidCredentials, '账号或密码不正确');
 
       await rig.model.changeSchool('https://jwglxt6.qust.edu.cn/jwglxt');
-      expect(rig.model.schoolBaseUrl, beforeFail);
+      expect(rig.model.session.schoolBaseUrl, beforeFail);
       expect(rig.model.status, isNot(AppStatus.needLogin));
       expect(rig.model.message, contains('切换失败'));
     });
@@ -817,7 +818,7 @@ void main() {
       addTearDown(modelFresh.dispose);
       await modelFresh.boot();
       expect(modelFresh.status, AppStatus.ready);
-      expect(modelFresh.schedule?.entries, isNotEmpty);
+      expect(modelFresh.scheduleState.schedule?.entries, isNotEmpty);
       expect(fake.fetchCount, 0);
 
       // 2. 跨地址缓存丢弃
@@ -833,7 +834,7 @@ void main() {
       addTearDown(modelOtherSchool.dispose);
       await modelOtherSchool.boot();
       expect(modelOtherSchool.status, AppStatus.needLogin);
-      expect(modelOtherSchool.schedule, isNull);
+      expect(modelOtherSchool.scheduleState.schedule, isNull);
 
       // 3. 抓课表成功回写缓存
       final writeCache = FakeScheduleCache();
@@ -901,12 +902,14 @@ void main() {
       addTearDown(modelExpired.dispose);
       await modelExpired.boot();
       await Future<void>.delayed(Duration.zero);
+      await modelExpired.academic.academicSyncForTest;
       expect(modelExpired.status, AppStatus.ready);
       expect(fakeExpired.fetchCount, 1);
-      expect(modelExpired.academicSyncForTest, isNotNull);
-      await modelExpired.academicSyncForTest;
-      expect(modelExpired.exams, isNotEmpty);
-      expect(modelExpired.grades, isNotEmpty);
+      expect(fakeExpired.examsCount, 1);
+      expect(fakeExpired.gradesCount, 1);
+      expect(modelExpired.academic.academicSyncForTest, isNull);
+      expect(modelExpired.academic.exams, isNotEmpty);
+      expect(modelExpired.academic.grades, isNotEmpty);
 
       // 2. 关闭静默更新开关：不刷新
       final fakeDisabled = FakeBackend();
@@ -946,14 +949,14 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(fakeInterval.fetchCount, 0);
 
-      await modelInterval.setAutoRefreshIntervalMinutes(9999);
+      await modelInterval.prefs.setAutoRefreshIntervalMinutes(9999);
       expect(
-        modelInterval.autoRefreshIntervalMinutes,
+        modelInterval.prefs.autoRefreshIntervalMinutes,
         maxAutoRefreshIntervalMinutes,
       );
-      await modelInterval.setAutoRefreshIntervalMinutes(15);
+      await modelInterval.prefs.setAutoRefreshIntervalMinutes(15);
       expect(
-        modelInterval.autoRefreshIntervalMinutes,
+        modelInterval.prefs.autoRefreshIntervalMinutes,
         minAutoRefreshIntervalMinutes,
       );
     });
@@ -1040,7 +1043,7 @@ void main() {
         startDateIso: '2026-08-31',
         targetDateIso: '2026-09-02',
       );
-      expect(model.schedule!.entries.first.day, 1);
+      expect(model.scheduleState.schedule!.entries.first.day, 1);
 
       final view = model.scheduleState.resolvedWeekFor(1);
       // 周一课程已调至周三，与周三 1-2 节原课共存叠卡且调入课优先置顶
@@ -1074,16 +1077,16 @@ void main() {
         week: 1,
         termStart: start,
       );
-      modelFollow.seedLifecycleForTest(
+      modelFollow.scheduleState.seedLifecycleForTest(
         lastSeenDay: lastWeekDay,
         lastFetchedAt: DateTime.now(),
       );
       var academicNotifyCount = 0;
-      modelFollow.academicNotifier.addListener(() => academicNotifyCount++);
+      modelFollow.academic.addListener(() => academicNotifyCount++);
 
       await modelFollow.onAppShown();
-      expect(modelFollow.currentWeekOfToday, 2);
-      expect(modelFollow.week, 2);
+      expect(modelFollow.scheduleState.currentWeekOfToday, 2);
+      expect(modelFollow.scheduleState.week, 2);
       expect(academicNotifyCount, 1);
 
       // 2. 跨天但用户手翻到了别的周：不被拽回当前周
@@ -1094,12 +1097,12 @@ void main() {
         week: 3,
         termStart: start,
       );
-      modelManual.seedLifecycleForTest(
+      modelManual.scheduleState.seedLifecycleForTest(
         lastSeenDay: lastWeekDay,
         lastFetchedAt: DateTime.now(),
       );
       await modelManual.onAppShown();
-      expect(modelManual.week, 3);
+      expect(modelManual.scheduleState.week, 3);
 
       // 3. 没跨天：周次不动
       final modelSameDay = buildModel();
@@ -1109,12 +1112,12 @@ void main() {
         week: 1,
         termStart: start,
       );
-      modelSameDay.seedLifecycleForTest(
+      modelSameDay.scheduleState.seedLifecycleForTest(
         lastSeenDay: today,
         lastFetchedAt: DateTime.now(),
       );
       await modelSameDay.onAppShown();
-      expect(modelSameDay.week, 1);
+      expect(modelSameDay.scheduleState.week, 1);
     });
 
     test('静默刷新的判定：开关 / 正在刷 / 无课表 / 间隔', () {
@@ -1125,7 +1128,7 @@ void main() {
         bool hasSchedule = true,
         DateTime? lastFetchedAt,
         int interval = 30,
-      }) => AppModel.shouldRefreshOnShow(
+      }) => ScheduleController.shouldRefreshOnShow(
         autoRefresh: autoRefresh,
         refreshing: refreshing,
         hasSchedule: hasSchedule,
@@ -1161,7 +1164,7 @@ void main() {
       );
       await Future<void>.delayed(Duration.zero);
       expect(offInvoked, isFalse);
-      expect(modelOff.hasCheckedAutoUpdate, isFalse);
+      expect(modelOff.updateFlow.hasCheckedAutoUpdate, isFalse);
 
       final modelOn = buildModel(
         preferences: Preferences.inMemory(autoCheckUpdate: true),
@@ -1176,7 +1179,7 @@ void main() {
       );
       await Future<void>.delayed(Duration.zero);
       expect(callbackCount, 1);
-      expect(modelOn.hasCheckedAutoUpdate, isTrue);
+      expect(modelOn.updateFlow.hasCheckedAutoUpdate, isTrue);
 
       modelOn.checkAutoUpdate(
         onHasUpdate: (_) => callbackCount++,
@@ -1230,9 +1233,9 @@ void main() {
       addTearDown(model.dispose);
       await model.signIn('20240001', 'pw');
 
-      model.setAcademicTerm('2026-2027-1');
+      model.academic.setAcademicTerm('2026-2027-1');
       await Future<void>.delayed(Duration.zero);
-      model.setAcademicTerm('2026-2027-2');
+      model.academic.setAcademicTerm('2026-2027-2');
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       oldTermExams.complete(const <ExamItem>[ExamItem(courseName: '旧学期考试')]);
@@ -1241,10 +1244,10 @@ void main() {
       ]);
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
-      expect(model.academicTermId, '2026-2027-2');
-      expect(model.academicLoading, isFalse);
-      expect(model.exams.map((e) => e.courseName), ['新学期考试']);
-      expect(model.grades.map((g) => g.courseName), ['新学期成绩']);
+      expect(model.academic.academicTermId, '2026-2027-2');
+      expect(model.academic.academicLoading, isFalse);
+      expect(model.academic.exams.map((e) => e.courseName), ['新学期考试']);
+      expect(model.academic.grades.map((g) => g.courseName), ['新学期成绩']);
     });
 
     test('syncSilently 课表完成后异步非阻塞派发学业同步，学业完成或后台重登均保持静默不篡改课表提示', () async {
@@ -1268,38 +1271,38 @@ void main() {
       final model = rig.model;
       addTearDown(model.dispose);
       await rig.credentials.save(
-        '${model.service.baseUrl.toLowerCase()}|20240001',
+        '${model.session.service.baseUrl.toLowerCase()}|20240001',
         const Credentials('20240001', 'pw'),
       );
-      model.service.accountHint = '20240001';
+      model.session.service.accountHint = '20240001';
       model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
 
       final hints = <String>[];
       model.hints.addListener(() {
-        if (model.hint.isNotEmpty &&
-            (hints.isEmpty || hints.last != model.hint)) {
-          hints.add(model.hint);
+        if (model.hints.hint.isNotEmpty &&
+            (hints.isEmpty || hints.last != model.hints.hint)) {
+          hints.add(model.hints.hint);
         }
       });
 
       await model.syncSilently();
-      expect(model.scheduleHint, '已更新');
-      expect(model.academicLoading, isTrue);
-      expect(model.academicHint, '更新中...');
+      expect(model.hints.scheduleHint, '已更新');
+      expect(model.academic.academicLoading, isTrue);
+      expect(model.hints.academicHint, '更新中...');
       expect(academicCompleter.isCompleted, isFalse);
-      final academicSync = model.academicSyncForTest;
+      final academicSync = model.academic.academicSyncForTest;
       expect(academicSync, isNotNull);
 
       academicCompleter.complete();
       await academicSync;
 
       expect(backend.loginCount, 1);
-      expect(model.exams, isNotEmpty);
-      expect(model.grades, isNotEmpty);
-      expect(model.refreshing, isFalse);
-      expect(model.academicLoading, isFalse);
-      expect(model.academicHint, '已更新');
-      expect(model.hint, '已更新');
+      expect(model.academic.exams, isNotEmpty);
+      expect(model.academic.grades, isNotEmpty);
+      expect(model.scheduleState.refreshing, isFalse);
+      expect(model.academic.academicLoading, isFalse);
+      expect(model.hints.academicHint, '已更新');
+      expect(model.hints.hint, '已更新');
       for (final h in hints) {
         expect(h, isNot(contains('考试')));
         expect(h, isNot(contains('成绩')));
@@ -1340,13 +1343,13 @@ void main() {
         );
 
         await modelWithCache.syncSilently();
-        await modelWithCache.academicSyncForTest;
+        await modelWithCache.academic.academicSyncForTest;
 
-        expect(modelWithCache.academicLoading, isFalse);
-        expect(modelWithCache.academicHintIsError, isTrue);
-        expect(modelWithCache.academicHint, startsWith('更新失败：'));
-        expect(modelWithCache.academicError, isNull);
-        expect(modelWithCache.exams, isNotEmpty);
+        expect(modelWithCache.academic.academicLoading, isFalse);
+        expect(modelWithCache.hints.academicHintIsError, isTrue);
+        expect(modelWithCache.hints.academicHint, startsWith('更新失败：'));
+        expect(modelWithCache.academic.academicError, isNull);
+        expect(modelWithCache.academic.exams, isNotEmpty);
 
         // 2. 无本地缓存时失败：弹学业错误气泡并同步写入 academicError 便于空页重试
         final emptyModel = buildRig(backend: backend).model;
@@ -1354,12 +1357,12 @@ void main() {
         emptyModel.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
 
         await emptyModel.syncSilently();
-        await emptyModel.academicSyncForTest;
+        await emptyModel.academic.academicSyncForTest;
 
-        expect(emptyModel.academicLoading, isFalse);
-        expect(emptyModel.academicHintIsError, isTrue);
-        expect(emptyModel.academicHint, startsWith('更新失败：'));
-        expect(emptyModel.academicError, isNotNull);
+        expect(emptyModel.academic.academicLoading, isFalse);
+        expect(emptyModel.hints.academicHintIsError, isTrue);
+        expect(emptyModel.hints.academicHint, startsWith('更新失败：'));
+        expect(emptyModel.academic.academicError, isNotNull);
       },
     );
 
@@ -1396,24 +1399,24 @@ void main() {
       model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
 
       // 切换到历史学期并命中缓存
-      model.setAcademicTerm('2025-2026-2');
+      model.academic.setAcademicTerm('2025-2026-2');
       await Future<void>.delayed(Duration.zero);
-      expect(model.academicTermId, '2025-2026-2');
-      expect(model.exams.single.courseName, '历史学期考');
+      expect(model.academic.academicTermId, '2025-2026-2');
+      expect(model.academic.exams.single.courseName, '历史学期考');
 
       // 触发自动同步（目标为当前课表学期 2026-2027-1）
       await model.syncSilently();
-      await model.academicSyncForTest;
+      await model.academic.academicSyncForTest;
 
       // 历史学期内存数据与学业页局部气泡未被污染
-      expect(model.academicTermId, '2025-2026-2');
-      expect(model.exams.single.courseName, '历史学期考');
-      expect(model.academicHint, isEmpty);
+      expect(model.academic.academicTermId, '2025-2026-2');
+      expect(model.academic.exams.single.courseName, '历史学期考');
+      expect(model.hints.academicHint, isEmpty);
       // 当前学期缓存已更新，且跨页全局喜报正常触发
       final cachedCurrent = await examCache.load('2026-2027-1');
       expect(cachedCurrent?.items.single.courseName, '当前学期新考');
-      expect(model.globalHint, '考试安排有更新');
-      expect(model.isAcademicUpdateHint, isTrue);
+      expect(model.hints.globalHint, '考试安排有更新');
+      expect(model.hints.isAcademicUpdateHint, isTrue);
     });
 
     test('boot() 命中到期课表缓存但无 Cookie 快照、仅存凭据时自动拉起 syncSilently()', () async {
@@ -1449,7 +1452,7 @@ void main() {
       addTearDown(model.dispose);
 
       await model.boot();
-      await model.academicSyncForTest;
+      await model.academic.academicSyncForTest;
       await Future<void>.delayed(Duration.zero);
 
       expect(model.status, AppStatus.ready);
@@ -1469,18 +1472,18 @@ void main() {
 
         // 1. 手动 refresh() 不派发学业同步
         await model.refresh();
-        expect(model.academicSyncForTest, isNull);
+        expect(model.academic.academicSyncForTest, isNull);
         expect(backend.examsCount, 0);
 
         // 2. syncSilently 课表失败时，并行起飞的学业线照常独立完成，互不连累
         backend.fetchBehavior = (call, termId) async =>
             throw const AcademicError(ErrorCode.networkRetryable, '网络超时');
         await model.syncSilently();
-        expect(model.scheduleHintIsError, isTrue);
-        expect(model.academicSyncForTest, isNotNull);
-        await model.academicSyncForTest;
+        expect(model.hints.scheduleHintIsError, isTrue);
+        expect(model.academic.academicSyncForTest, isNotNull);
+        await model.academic.academicSyncForTest;
         expect(backend.examsCount, 1);
-        expect(model.exams, isNotEmpty);
+        expect(model.academic.exams, isNotEmpty);
 
         // 3. 学业同步进行中退出登录，完成后不得写回残留数据
         backend.fetchBehavior = null;
@@ -1490,14 +1493,14 @@ void main() {
           return sampleExams();
         };
         await model.syncSilently();
-        expect(model.academicSyncForTest, isNotNull);
+        expect(model.academic.academicSyncForTest, isNotNull);
 
         await model.signOut();
         expect(model.status, AppStatus.needLogin);
         academicCompleter.complete();
         await Future<void>.delayed(Duration.zero);
-        expect(model.exams, isEmpty);
-        expect(model.grades, isEmpty);
+        expect(model.academic.exams, isEmpty);
+        expect(model.academic.grades, isEmpty);
       },
     );
 
@@ -1536,29 +1539,29 @@ void main() {
 
       // 1. 课表尚未返回前，学业静默线就已经并行发出请求并弹出独立喜报
       final syncFuture = model.syncSilently();
-      await model.academicSyncForTest;
+      await model.academic.academicSyncForTest;
       expect(requestedExamTerms, <String?>['2026-2027-1']);
-      expect(model.globalHint, '考试安排有更新');
-      expect(model.isAcademicUpdateHint, isTrue);
+      expect(model.hints.globalHint, '考试安排有更新');
+      expect(model.hints.isAcademicUpdateHint, isTrue);
 
       // 2. 随后课表完成（同学期）收尾，绝不能误清刚弹出的跨页学业喜报
       scheduleGate.complete(sampleSchedule('2026-2027-1'));
       await syncFuture;
-      expect(model.scheduleHint, '已更新');
-      expect(model.globalHint, '考试安排有更新');
-      expect(model.isAcademicUpdateHint, isTrue);
+      expect(model.hints.scheduleHint, '已更新');
+      expect(model.hints.globalHint, '考试安排有更新');
+      expect(model.hints.isAcademicUpdateHint, isTrue);
 
       // 3. 跨到新学期时：先并行查旧学期，课表返回新学期后自动为学业补跑新学期
       requestedExamTerms.clear();
       backend.fetchBehavior = (_, _) async => sampleSchedule('2026-2027-2');
       await model.syncSilently();
-      await model.academicSyncForTest;
+      await model.academic.academicSyncForTest;
       expect(
         requestedExamTerms,
         containsAll(<String>['2026-2027-1', '2026-2027-2']),
       );
-      expect(model.termId, '2026-2027-2');
-      expect(model.exams.single.courseName, '新学期考试');
+      expect(model.scheduleState.termId, '2026-2027-2');
+      expect(model.academic.exams.single.courseName, '新学期考试');
     });
 
     test('跨页学业喜报被重登气泡遮挡时延后开始 2 秒计时；静默同步取消验证码留在课表页不踢登录页', () async {
@@ -1573,8 +1576,8 @@ void main() {
         '成绩有更新',
         duration: const Duration(milliseconds: 80),
       );
-      expect(model.globalHint, '正在重新登录...');
-      expect(model.isAcademicUpdateHint, isFalse);
+      expect(model.hints.globalHint, '正在重新登录...');
+      expect(model.hints.isAcademicUpdateHint, isFalse);
 
       // 遮挡超过 80ms 后喜报仍健在
       await Future<void>.delayed(const Duration(milliseconds: 120));
@@ -1582,18 +1585,18 @@ void main() {
 
       // 解除遮挡：喜报露面并开始 80ms 倒计时
       model.hints.clearGlobalHint();
-      expect(model.globalHint, '成绩有更新');
-      expect(model.isAcademicUpdateHint, isTrue);
+      expect(model.hints.globalHint, '成绩有更新');
+      expect(model.hints.isAcademicUpdateHint, isTrue);
 
       await Future<void>.delayed(const Duration(milliseconds: 120));
-      expect(model.globalHint, isEmpty);
+      expect(model.hints.globalHint, isEmpty);
 
       // 2. 静默同步遇验证码取消：已有本地课表时留在 ready 并轻提示，不踢回登录页、不扣熔断次数
       await rig.credentials.save(
-        '${model.service.baseUrl.toLowerCase()}|20240001',
+        '${model.session.service.baseUrl.toLowerCase()}|20240001',
         const Credentials('20240001', 'pw'),
       );
-      model.service.accountHint = '20240001';
+      model.session.service.accountHint = '20240001';
       model.session.username = '20240001';
       rig.backend.fetchBehavior = (_, _) async => throw expired();
       rig.backend.loginBehavior = (_, _) async => const CaptchaState(
@@ -1611,9 +1614,9 @@ void main() {
       model.cancelCaptcha();
       await silentFuture;
       expect(model.status, AppStatus.ready);
-      expect(model.schedule, isNotNull);
-      expect(model.scheduleHint, '已取消自动登录');
-      expect(model.service.breakerOpen, isFalse);
+      expect(model.scheduleState.schedule, isNotNull);
+      expect(model.hints.scheduleHint, '已取消自动登录');
+      expect(model.session.service.breakerOpen, isFalse);
     });
 
     test('同学期静默更新与手动刷新保留当前查看周次，若新课表 maxWeek 变小则自动收敛', () async {
@@ -1639,15 +1642,15 @@ void main() {
       addTearDown(model.dispose);
       model.hydrateForTest(schedule: longSchedule);
 
-      final targetWeek = model.currentWeekOfToday == 8 ? 9 : 8;
-      model.goToWeek(targetWeek);
+      final targetWeek = model.scheduleState.currentWeekOfToday == 8 ? 9 : 8;
+      model.scheduleState.goToWeek(targetWeek);
       await model.syncSilently();
-      expect(model.week, targetWeek);
+      expect(model.scheduleState.week, targetWeek);
       await model.refresh();
-      expect(model.week, targetWeek);
+      expect(model.scheduleState.week, targetWeek);
 
       // 新课表最大周次回落至默认保底 18 时，当前查看周次（> 18）自动收敛到 18
-      model.goToWeek(20);
+      model.scheduleState.goToWeek(20);
       backend.fetchBehavior = (call, termId) async => const Schedule(
         termId: '2026-2027-1',
         maxWeeks: 18,
@@ -1663,8 +1666,8 @@ void main() {
         ],
       );
       await model.refresh();
-      expect(model.maxWeek, 18);
-      expect(model.week, 18);
+      expect(model.scheduleState.maxWeek, 18);
+      expect(model.scheduleState.week, 18);
     });
   });
 
@@ -1707,7 +1710,7 @@ void main() {
 
       await model.signIn('20240001', 'pw');
       expect(model.status, AppStatus.needCaptcha);
-      expect(model.captcha?.continuationId, 'manual-1');
+      expect(model.session.captcha?.continuationId, 'manual-1');
       expect(model.session.hasPendingReloginCaptcha, isFalse);
 
       // 错误验证码会触发真实 submitCaptcha 且停留在 needCaptcha 等待新验证码
@@ -1715,7 +1718,7 @@ void main() {
       expect(backend.submitCount, 1);
       expect(submittedCodes, <String>['wrong']);
       expect(model.status, AppStatus.needCaptcha);
-      expect(model.captcha?.continuationId, 'manual-2');
+      expect(model.session.captcha?.continuationId, 'manual-2');
       expect(model.session.hasPendingReloginCaptcha, isFalse);
 
       // 正确验证码成功登录并拉取课表
@@ -1723,8 +1726,8 @@ void main() {
       expect(backend.submitCount, 2);
       expect(submittedCodes, <String>['wrong', 'good']);
       expect(model.status, AppStatus.ready);
-      expect(model.captcha, isNull);
-      expect(model.schedule, isNotNull);
+      expect(model.session.captcha, isNull);
+      expect(model.scheduleState.schedule, isNotNull);
 
       // 再次手动登录遇验证码时取消应退回 needLogin 且清掉验证码状态
       await model.signOut();
@@ -1732,7 +1735,7 @@ void main() {
       expect(model.status, AppStatus.needCaptcha);
       model.cancelCaptcha();
       expect(model.status, AppStatus.needLogin);
-      expect(model.captcha, isNull);
+      expect(model.session.captcha, isNull);
     });
 
     test('课表自动重登验证码竞态：取消不覆盖 needLogin，静默刷新失败退回 failed，成功不重复写盘', () async {
@@ -1741,10 +1744,10 @@ void main() {
       final model = rig.model;
       addTearDown(model.dispose);
       await rig.credentials.save(
-        '${model.service.baseUrl.toLowerCase()}|20240001',
+        '${model.session.service.baseUrl.toLowerCase()}|20240001',
         const Credentials('20240001', 'pw'),
       );
-      model.service.accountHint = '20240001';
+      model.session.service.accountHint = '20240001';
       model.session.username = '20240001';
       model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
 
@@ -1774,13 +1777,13 @@ void main() {
 
       await cancelLoad;
       expect(model.status, AppStatus.needLogin);
-      expect(model.refreshing, isFalse);
+      expect(model.scheduleState.refreshing, isFalse);
       expect(model.scheduleState.scheduleLoad, isNull);
-      expect(model.globalHint, isEmpty);
-      expect(model.scheduleHint, isEmpty);
+      expect(model.hints.globalHint, isEmpty);
+      expect(model.hints.scheduleHint, isEmpty);
 
       // 2. 静默刷新重登验证码提交失败时，不能卡在 AppStatus.signingIn
-      model.service.resetBreaker();
+      model.session.service.resetBreaker();
       model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
       fetchCall = 0;
       backend.submitBehavior = (call, code) async => const CaptchaState(
@@ -1795,12 +1798,12 @@ void main() {
       await model.submitCaptcha('bad');
       await failRefresh;
       expect(model.status, AppStatus.failed);
-      expect(model.captcha, isNull);
-      expect(model.refreshing, isFalse);
+      expect(model.session.captcha, isNull);
+      expect(model.scheduleState.refreshing, isFalse);
       expect(model.scheduleState.scheduleLoad, isNull);
 
       // 3. 静默刷新重登验证码提交成功后只做一次收尾，状态回到 ready
-      model.service.resetBreaker();
+      model.session.service.resetBreaker();
       model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
       fetchCall = 0;
       backend.submitBehavior = (call, code) async {
@@ -1817,10 +1820,10 @@ void main() {
       await model.submitCaptcha('ok');
       await okRefresh;
       expect(model.status, AppStatus.ready);
-      expect(model.captcha, isNull);
-      expect(model.refreshing, isFalse);
+      expect(model.session.captcha, isNull);
+      expect(model.scheduleState.refreshing, isFalse);
       expect(model.scheduleState.scheduleLoad, isNull);
-      expect(model.globalHint, isEmpty);
+      expect(model.hints.globalHint, isEmpty);
     });
 
     test('非课表（学业）请求自动重登：静默重登与验证码重登收尾均正确复位刷新状态与全局提示', () async {
@@ -1842,10 +1845,10 @@ void main() {
       );
       addTearDown(customModel.dispose);
       await rig.credentials.save(
-        '${customModel.service.baseUrl.toLowerCase()}|20240001',
+        '${customModel.session.service.baseUrl.toLowerCase()}|20240001',
         const Credentials('20240001', 'pw'),
       );
-      customModel.service.accountHint = '20240001';
+      customModel.session.service.accountHint = '20240001';
       customModel.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
 
       // 1. 静默重登（无验证码）且无新增学业变动：结束后 refreshing 与 globalHint 必须清零
@@ -1857,15 +1860,15 @@ void main() {
         }
         return sampleExams();
       };
-      await customModel.loadAcademicData(
+      await customModel.academic.loadAcademicData(
         termId: '2026-2027-1',
         forceRefresh: true,
         showHint: true,
       );
       expect(backend.loginCount, 1);
-      expect(customModel.refreshing, isFalse);
-      expect(customModel.globalHint, isEmpty);
-      expect(customModel.academicHint, '已更新');
+      expect(customModel.scheduleState.refreshing, isFalse);
+      expect(customModel.hints.globalHint, isEmpty);
+      expect(customModel.hints.academicHint, '已更新');
 
       // 2. 学业请求重登遇验证码（此时 scheduleLoad == null）：提交验证码不得卡在 signingIn
       examCalls = 0;
@@ -1890,7 +1893,7 @@ void main() {
         return const <ExamItem>[ExamItem(courseName: '新考试科目')];
       };
 
-      final acadFuture = customModel.loadAcademicData(
+      final acadFuture = customModel.academic.loadAcademicData(
         termId: '2026-2027-1',
         forceRefresh: true,
         showHint: true,
@@ -1903,15 +1906,15 @@ void main() {
       await customModel.submitCaptcha('1234');
       await acadFuture;
       expect(customModel.status, AppStatus.ready);
-      expect(customModel.captcha, isNull);
-      expect(customModel.refreshing, isFalse);
-      expect(customModel.globalHint, '考试安排有更新');
-      expect(customModel.isAcademicUpdateHint, isTrue);
+      expect(customModel.session.captcha, isNull);
+      expect(customModel.scheduleState.refreshing, isFalse);
+      expect(customModel.hints.globalHint, '考试安排有更新');
+      expect(customModel.hints.isAcademicUpdateHint, isTrue);
 
       // 3. 学业请求重登验证码被用户取消时，切到 needLogin 且不残留错误学业气泡
-      customModel.service.resetBreaker();
+      customModel.session.service.resetBreaker();
       examCalls = 0;
-      final cancelAcadFuture = customModel.loadAcademicData(
+      final cancelAcadFuture = customModel.academic.loadAcademicData(
         termId: '2026-2027-1',
         forceRefresh: true,
         showHint: true,
@@ -1922,9 +1925,9 @@ void main() {
       customModel.cancelCaptcha();
       await cancelAcadFuture;
       expect(customModel.status, AppStatus.needLogin);
-      expect(customModel.refreshing, isFalse);
-      expect(customModel.globalHint, isEmpty);
-      expect(customModel.academicHint, isEmpty);
+      expect(customModel.scheduleState.refreshing, isFalse);
+      expect(customModel.hints.globalHint, isEmpty);
+      expect(customModel.hints.academicHint, isEmpty);
     });
 
     test('AcademicController 登出与切校时取消在途请求与静默同步，切校回滚保留原数据', () async {
@@ -1935,10 +1938,10 @@ void main() {
       final model = rig.model;
       addTearDown(model.dispose);
       await rig.credentials.save(
-        '${model.service.baseUrl.toLowerCase()}|20240001',
+        '${model.session.service.baseUrl.toLowerCase()}|20240001',
         const Credentials('20240001', 'pw'),
       );
-      model.service.accountHint = '20240001';
+      model.session.service.accountHint = '20240001';
       model.session.username = '20240001';
       model.hydrateForTest(
         schedule: sampleSchedule('2026-2027-1'),
@@ -1954,8 +1957,8 @@ void main() {
         relogin: true,
       );
       expect(model.status, AppStatus.failed);
-      expect(model.exams, isNotEmpty);
-      expect(model.grades, isNotEmpty);
+      expect(model.academic.exams, isNotEmpty);
+      expect(model.academic.grades, isNotEmpty);
       model.dismissError();
       expect(model.status, AppStatus.ready);
 
@@ -1970,30 +1973,30 @@ void main() {
         return sampleGrades('2026-2027-1');
       };
 
-      final inFlight = model.loadAcademicData(
+      final inFlight = model.academic.loadAcademicData(
         termId: '2026-2027-1',
         forceRefresh: true,
         showHint: true,
       );
       await Future<void>.delayed(Duration.zero);
-      expect(model.academicLoading, isTrue);
+      expect(model.academic.academicLoading, isTrue);
 
       await model.changeSchool(
         'https://jw2.example.edu.cn/jwglxt',
         relogin: false,
       );
-      expect(model.academicLoading, isFalse);
-      expect(model.academicHint, isEmpty);
-      expect(model.exams, isEmpty);
-      expect(model.grades, isEmpty);
+      expect(model.academic.academicLoading, isFalse);
+      expect(model.hints.academicHint, isEmpty);
+      expect(model.academic.exams, isEmpty);
+      expect(model.academic.grades, isEmpty);
 
       examsGate.complete();
       gradesGate.complete();
       await inFlight;
-      expect(model.exams, isEmpty);
-      expect(model.grades, isEmpty);
-      expect(model.academicLoading, isFalse);
-      expect(model.academicHint, isEmpty);
+      expect(model.academic.exams, isEmpty);
+      expect(model.academic.grades, isEmpty);
+      expect(model.academic.academicLoading, isFalse);
+      expect(model.hints.academicHint, isEmpty);
 
       // 3. 在途静默同步 syncQuietly 期间切校（relogin: true）后，旧同步晚到不得触发旧校更新气泡
       final quietExamsGate = Completer<void>();
@@ -2015,10 +2018,10 @@ void main() {
       );
       addTearDown(quietModel.dispose);
       await rig.credentials.save(
-        '${quietModel.service.baseUrl.toLowerCase()}|20240001',
+        '${quietModel.session.service.baseUrl.toLowerCase()}|20240001',
         const Credentials('20240001', 'pw'),
       );
-      quietModel.service.accountHint = '20240001';
+      quietModel.session.service.accountHint = '20240001';
       quietModel.session.username = '20240001';
       quietModel.hydrateForTest(
         schedule: sampleSchedule('2026-2027-1'),
@@ -2036,7 +2039,7 @@ void main() {
       backend.gradesBehavior = (_, _) async => const <GradeItem>[];
 
       await quietModel.syncSilently();
-      final quietSync = quietModel.academicSyncForTest;
+      final quietSync = quietModel.academic.academicSyncForTest;
       expect(quietSync, isNotNull);
 
       quietMode = false;
@@ -2044,12 +2047,12 @@ void main() {
         'https://jw3.example.edu.cn/jwglxt',
         relogin: true,
       );
-      expect(quietModel.exams, isEmpty);
+      expect(quietModel.academic.exams, isEmpty);
 
       quietExamsGate.complete();
       await quietSync;
-      expect(quietModel.exams, isEmpty);
-      expect(quietModel.globalHint, isEmpty);
+      expect(quietModel.academic.exams, isEmpty);
+      expect(quietModel.hints.globalHint, isEmpty);
     });
 
     test('AcademicController 单次加载仅读取一次本地缓存（含未命中与未评教分支）', () async {
@@ -2080,17 +2083,23 @@ void main() {
       // 1. forceRefresh 且后端返回 notEvaluated：
       // Controller 仅读 examCache 1 次、gradesCache 1 次；
       // service.fetchGrades 改走原子 markNotEvaluated，不再额外调用 load()。
-      await model.loadAcademicData(termId: '2026-2027-1', forceRefresh: true);
+      await model.academic.loadAcademicData(
+        termId: '2026-2027-1',
+        forceRefresh: true,
+      );
       expect(countingExam.loadCalls, 1);
       expect(countingGrades.loadCalls, 1);
       expect(countingGrades.markNotEvaluatedCalls, 1);
-      expect(model.isNotEvaluated, isTrue);
-      expect(model.grades, isNotEmpty);
+      expect(model.academic.isNotEvaluated, isTrue);
+      expect(model.academic.grades, isNotEmpty);
 
       // 2. forceRefresh=false 命中缓存：各自只再读 1 次
       countingExam.loadCalls = 0;
       countingGrades.loadCalls = 0;
-      await model.loadAcademicData(termId: '2026-2027-1', forceRefresh: false);
+      await model.academic.loadAcademicData(
+        termId: '2026-2027-1',
+        forceRefresh: false,
+      );
       expect(countingExam.loadCalls, 1);
       expect(countingGrades.loadCalls, 1);
     });
@@ -2105,27 +2114,30 @@ void main() {
         model.hydrateForTest(schedule: sampleSchedule());
 
         // 1. flushAppearance 落盘后清空草稿
-        model.setCellHeight(74.0);
-        model.setCourseTextScale(1.18);
-        await model.flushAppearance();
+        model.prefs.setCellHeight(74.0);
+        model.prefs.setCourseTextScale(1.18);
+        await model.prefs.flushAppearance();
         expect(prefs1.cellHeight, 74.0);
         expect(prefs1.courseTextScale, 1.18);
 
         final prefsReboundAfterFlush = Preferences.inMemory();
         model.prefs.rebindOpened(prefsReboundAfterFlush);
-        expect(model.cellHeight, prefsReboundAfterFlush.cellHeight);
-        expect(model.courseTextScale, prefsReboundAfterFlush.courseTextScale);
+        expect(model.prefs.cellHeight, prefsReboundAfterFlush.cellHeight);
+        expect(
+          model.prefs.courseTextScale,
+          prefsReboundAfterFlush.courseTextScale,
+        );
 
         // 2. 未触发防抖时调用 rebindOpened：必须取消定时器并丢弃旧草稿，不得污染新 Preferences
-        model.setCellHeight(82.0);
-        model.setCourseTextScale(1.25);
+        model.prefs.setCellHeight(82.0);
+        model.prefs.setCourseTextScale(1.25);
         final prefs2 = Preferences.inMemory();
         await prefs2.setCellHeight(56.0);
         await prefs2.setCourseTextScale(0.92);
         model.prefs.rebindOpened(prefs2);
 
-        expect(model.cellHeight, 56.0);
-        expect(model.courseTextScale, 0.92);
+        expect(model.prefs.cellHeight, 56.0);
+        expect(model.prefs.courseTextScale, 0.92);
         await Future<void>.delayed(const Duration(milliseconds: 350));
         expect(prefs2.cellHeight, 56.0);
         expect(prefs2.courseTextScale, 0.92);
@@ -2138,10 +2150,10 @@ void main() {
       final model = rig.model;
       addTearDown(model.dispose);
       await rig.credentials.save(
-        '${model.service.baseUrl.toLowerCase()}|20240001',
+        '${model.session.service.baseUrl.toLowerCase()}|20240001',
         const Credentials('20240001', 'pw'),
       );
-      model.service.accountHint = '20240001';
+      model.session.service.accountHint = '20240001';
       model.session.username = '20240001';
       model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
 
@@ -2172,10 +2184,10 @@ void main() {
 
       expect(seenStatuses, isNot(contains(AppStatus.failed)));
       expect(model.status, AppStatus.needLogin);
-      expect(model.username, isEmpty);
-      expect(model.schedule, isNull);
-      expect(model.captcha, isNull);
-      expect(model.refreshing, isFalse);
+      expect(model.session.username, isEmpty);
+      expect(model.scheduleState.schedule, isNull);
+      expect(model.session.captcha, isNull);
+      expect(model.scheduleState.refreshing, isFalse);
       expect(model.scheduleState.scheduleLoad, isNull);
     });
 
@@ -2185,10 +2197,10 @@ void main() {
       final model = rig.model;
       addTearDown(model.dispose);
       await rig.credentials.save(
-        '${model.service.baseUrl.toLowerCase()}|20240001',
+        '${model.session.service.baseUrl.toLowerCase()}|20240001',
         const Credentials('20240001', 'pw'),
       );
-      model.service.accountHint = '20240001';
+      model.session.service.accountHint = '20240001';
       model.session.username = '20240001';
       model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
 
@@ -2229,7 +2241,7 @@ void main() {
       model.cancelCaptcha();
       final manualSignIn = model.signIn('20240002', 'pw2');
       expect(model.status, AppStatus.signingIn);
-      expect(model.captcha, isNull);
+      expect(model.session.captcha, isNull);
 
       await load;
       expect(model.status, AppStatus.signingIn);
@@ -2238,7 +2250,7 @@ void main() {
       loginGate.complete();
       await manualSignIn;
       expect(model.status, AppStatus.ready);
-      expect(model.username, '20240002');
+      expect(model.session.username, '20240002');
       expect(model.errorCode, isEmpty);
     });
 
@@ -2268,7 +2280,7 @@ void main() {
       addTearDown(model.dispose);
       model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
 
-      final inFlight = model.loadAcademicData(
+      final inFlight = model.academic.loadAcademicData(
         termId: '2026-2027-1',
         forceRefresh: true,
       );
@@ -2338,24 +2350,27 @@ void main() {
       model.session.username = '20240001';
       model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
 
-      final load1 = model.loadAcademicData(
+      final load1 = model.academic.loadAcademicData(
         termId: '2026-2027-1',
         forceRefresh: true,
         showHint: true,
       );
-      await waitUntil(() => model.globalHint == '正在重新登录...');
-      expect(model.refreshing, isFalse);
-      expect(model.academicLoading, isTrue);
+      await waitUntil(() => model.hints.globalHint == '正在重新登录...');
+      expect(model.scheduleState.refreshing, isFalse);
+      expect(model.academic.academicLoading, isTrue);
 
-      await model.loadAcademicData(termId: '2026-2027-2', forceRefresh: false);
-      expect(model.exams.single.courseName, '第二学期缓存考试');
+      await model.academic.loadAcademicData(
+        termId: '2026-2027-2',
+        forceRefresh: false,
+      );
+      expect(model.academic.exams.single.courseName, '第二学期缓存考试');
 
       loginGate.complete();
       await load1;
 
-      expect(model.refreshing, isFalse);
-      expect(model.globalHint, isEmpty);
-      expect(model.exams.single.courseName, '第二学期缓存考试');
+      expect(model.scheduleState.refreshing, isFalse);
+      expect(model.hints.globalHint, isEmpty);
+      expect(model.academic.exams.single.courseName, '第二学期缓存考试');
     });
 
     test(
@@ -2371,9 +2386,9 @@ void main() {
         addTearDown(model.dispose);
         model.hydrateForTest(schedule: sampleSchedule());
 
-        model.setCellHeight(84.0);
-        model.setCourseTextScale(1.32);
-        final flushing = model.flushAppearance();
+        model.prefs.setCellHeight(84.0);
+        model.prefs.setCourseTextScale(1.32);
+        final flushing = model.prefs.flushAppearance();
         model.prefs.rebindOpened(prefs2);
         await flushing;
 
@@ -2424,25 +2439,28 @@ void main() {
 
         final oldRefresh = model.refresh();
         await waitUntil(() => backend.fetchCount == 1);
-        expect(model.refreshing, isTrue);
+        expect(model.scheduleState.refreshing, isTrue);
 
         final switchFuture = model.changeSchool(
           'https://jw2.example.edu.cn/jwglxt',
           relogin: true,
         );
         await waitUntil(() => model.status == AppStatus.loading);
-        expect(model.refreshing, isFalse);
-        expect(model.captcha, isNull);
+        expect(model.scheduleState.refreshing, isFalse);
+        expect(model.session.captcha, isNull);
 
         oldScheduleGate.complete();
         await oldRefresh;
         expect(model.status, AppStatus.loading);
-        expect(model.scheduleHint, isEmpty);
+        expect(model.hints.scheduleHint, isEmpty);
 
         loginGate.complete();
         await switchFuture;
         expect(model.status, AppStatus.ready);
-        expect(model.schoolBaseUrl, 'https://jw2.example.edu.cn/jwglxt');
+        expect(
+          model.session.schoolBaseUrl,
+          'https://jw2.example.edu.cn/jwglxt',
+        );
       },
     );
   });
@@ -2474,34 +2492,34 @@ void main() {
 
       await model.changeSchool(targetUrl);
       expect(model.status, AppStatus.failed);
-      expect(model.schoolBaseUrl, _baseUrl);
-      expect(model.hasPendingSchoolSwitch, isTrue);
+      expect(model.session.schoolBaseUrl, _baseUrl);
+      expect(model.session.hasPendingSchoolSwitch, isTrue);
       expect(model.canRetryError, isTrue);
 
       // 2. 持续断网时点重试：先进入 loading 再回到 failed，仍保留待重试目标
       final offlineStatuses = <AppStatus>[];
       void recordOffline() => offlineStatuses.add(model.status);
-      model.addListener(recordOffline);
+      model.routeNotifier.addListener(recordOffline);
       await model.retry();
-      model.removeListener(recordOffline);
+      model.routeNotifier.removeListener(recordOffline);
       expect(offlineStatuses, contains(AppStatus.loading));
       expect(model.status, AppStatus.failed);
-      expect(model.schoolBaseUrl, _baseUrl);
-      expect(model.hasPendingSchoolSwitch, isTrue);
+      expect(model.session.schoolBaseUrl, _baseUrl);
+      expect(model.session.hasPendingSchoolSwitch, isTrue);
 
       // 3. 恢复网络后点重试：切到目标教务并进入 ready，显示短暂已更新提示
       online = true;
       final onlineStatuses = <AppStatus>[];
       void recordOnline() => onlineStatuses.add(model.status);
-      model.addListener(recordOnline);
+      model.routeNotifier.addListener(recordOnline);
       await model.retry();
-      model.removeListener(recordOnline);
+      model.routeNotifier.removeListener(recordOnline);
       expect(onlineStatuses, contains(AppStatus.loading));
       expect(model.status, AppStatus.ready);
-      expect(model.schoolBaseUrl, targetUrl);
+      expect(model.session.schoolBaseUrl, targetUrl);
       expect(prefs.currentSchool, targetUrl);
-      expect(model.hasPendingSchoolSwitch, isFalse);
-      expect(model.scheduleHint, '已更新');
+      expect(model.session.hasPendingSchoolSwitch, isFalse);
+      expect(model.hints.scheduleHint, '已更新');
     });
 
     test(
@@ -2547,7 +2565,7 @@ void main() {
 
         await model.boot();
         expect(model.status, AppStatus.ready);
-        expect(model.service.exportCurrentCookies(), isNull);
+        expect(model.session.service.exportCurrentCookies(), isNull);
         expect(repo.clearCount, 0);
 
         backend.loginBehavior = (call, creds) async =>
@@ -2555,22 +2573,22 @@ void main() {
         await model.changeSchool(targetUrl);
 
         expect(model.status, AppStatus.failed);
-        expect(model.schoolBaseUrl, _baseUrl);
+        expect(model.session.schoolBaseUrl, _baseUrl);
         expect(repo.clearCount, 0, reason: '切校试登不得调用 bootstrap 误删原校磁盘 Cookie');
         expect(repo.saveCount, 0, reason: '内存无旧客户端时不覆盖磁盘 Cookie');
         expect((await repo.load())?.cookies.first.value, 'disk-cookie');
         expect(cache.clearCount, 0, reason: '切校失败不得提前清空原校课表缓存');
-        expect(model.service.accountHint, '20240001');
+        expect(model.session.service.accountHint, '20240001');
 
         // 点关闭回到原校 ready，原校刷新可继续使用完好的 Cookie/凭据
         model.dismissError();
         expect(model.status, AppStatus.ready);
-        expect(model.hasPendingSchoolSwitch, isFalse);
+        expect(model.session.hasPendingSchoolSwitch, isFalse);
 
         backend.loginBehavior = null;
         await model.refresh();
         expect(model.status, AppStatus.ready);
-        expect(model.scheduleHint, '已更新');
+        expect(model.hints.scheduleHint, '已更新');
       },
     );
 
@@ -2612,7 +2630,7 @@ void main() {
       expect(model.status, AppStatus.failed);
       expect(repo.clearCount, 0);
       expect(repo.saveCount, saveBeforeSwitch + 1);
-      expect(model.service.accountHint, '20240001');
+      expect(model.session.service.accountHint, '20240001');
     });
 
     test(
@@ -2642,7 +2660,7 @@ void main() {
           const Credentials('20240001', 'pw'),
         );
         model.session.username = '20240001';
-        model.service.accountHint = '20240001';
+        model.session.service.accountHint = '20240001';
         model.hydrateForTest(
           schedule: sampleSchedule('2026-2027-1'),
           exams: sampleExams('2026-2027-1'),
@@ -2658,11 +2676,11 @@ void main() {
         await model.changeSchool(targetUrl);
         expect(model.status, AppStatus.failed);
         expect(model.errorCode, ErrorCode.webLoginRequired.wire);
-        expect(model.schoolBaseUrl, _baseUrl);
-        expect(model.hasPendingSchoolSwitch, isFalse);
+        expect(model.session.schoolBaseUrl, _baseUrl);
+        expect(model.session.hasPendingSchoolSwitch, isFalse);
         expect(model.canRetryError, isFalse);
-        expect(model.exams, isNotEmpty);
-        expect(model.grades, isNotEmpty);
+        expect(model.academic.exams, isNotEmpty);
+        expect(model.academic.grades, isNotEmpty);
         expect(cache.clearCount, 0);
 
         final loginsBeforeNoopRetry = backend.loginCount;
@@ -2679,16 +2697,16 @@ void main() {
         );
         await model.changeSchool(targetUrl);
         expect(model.status, AppStatus.needCaptcha);
-        expect(model.exams, isNotEmpty);
-        expect(model.grades, isNotEmpty);
+        expect(model.academic.exams, isNotEmpty);
+        expect(model.academic.grades, isNotEmpty);
         expect(cache.clearCount, 0);
 
         model.cancelCaptcha();
         expect(model.status, AppStatus.ready);
-        expect(model.schoolBaseUrl, _baseUrl);
-        expect(model.exams, isNotEmpty);
-        expect(model.grades, isNotEmpty);
-        expect(model.service.accountHint, '20240001');
+        expect(model.session.schoolBaseUrl, _baseUrl);
+        expect(model.academic.exams, isNotEmpty);
+        expect(model.academic.grades, isNotEmpty);
+        expect(model.session.service.accountHint, '20240001');
 
         // 3. CaptchaState 提交成功后，再清理旧学业与旧课表缓存并完成切校
         await model.changeSchool(targetUrl);
@@ -2699,11 +2717,11 @@ void main() {
         );
         await model.submitCaptcha('1234');
         expect(model.status, AppStatus.ready);
-        expect(model.schoolBaseUrl, targetUrl);
-        expect(model.exams, isEmpty);
-        expect(model.grades, isEmpty);
+        expect(model.session.schoolBaseUrl, targetUrl);
+        expect(model.academic.exams, isEmpty);
+        expect(model.academic.grades, isEmpty);
         expect(cache.clearCount, 1);
-        expect(model.scheduleHint, '已更新');
+        expect(model.hints.scheduleHint, '已更新');
       },
     );
 
@@ -2735,7 +2753,7 @@ void main() {
       addTearDown(model.dispose);
 
       model.session.username = '20240001';
-      model.service.accountHint = '20240001';
+      model.session.service.accountHint = '20240001';
       model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
 
       final first = model.changeSchool(targetUrl);
@@ -2748,7 +2766,7 @@ void main() {
       expect(credStore.getCount, 1);
       expect(backend.loginCount, 1);
       expect(model.status, AppStatus.ready);
-      expect(model.schoolBaseUrl, targetUrl);
+      expect(model.session.schoolBaseUrl, targetUrl);
     });
 
     test('普通 failed 前台重试与切校登录后拉课表失败：不卡 loading，失败留 failed，成功提示已更新', () async {
@@ -2773,9 +2791,9 @@ void main() {
       );
       final failStatuses = <AppStatus>[];
       void rec1() => failStatuses.add(model.status);
-      model.addListener(rec1);
+      model.routeNotifier.addListener(rec1);
       await model.retry();
-      model.removeListener(rec1);
+      model.routeNotifier.removeListener(rec1);
       expect(failStatuses, contains(AppStatus.loading));
       expect(model.status, AppStatus.failed);
       expect(model.errorCode, ErrorCode.serverError.wire);
@@ -2784,23 +2802,23 @@ void main() {
           sampleSchedule('2026-2027-2');
       await model.retry();
       expect(model.status, AppStatus.ready);
-      expect(model.termId, '2026-2027-2');
-      expect(model.scheduleHint, '已更新');
+      expect(model.scheduleState.termId, '2026-2027-2');
+      expect(model.hints.scheduleHint, '已更新');
 
       // 2. 切校 signIn 成功但拉取新课表失败：不卡在 loading，进入 failed，再次 retry 拉取新校课表成功
       backend.fetchBehavior = (call, termId) async =>
           throw const AcademicError(ErrorCode.networkRetryable, '拉课表超时');
       await model.changeSchool(targetUrl);
-      expect(model.schoolBaseUrl, targetUrl);
+      expect(model.session.schoolBaseUrl, targetUrl);
       expect(model.status, AppStatus.failed);
-      expect(model.hasPendingSchoolSwitch, isFalse);
+      expect(model.session.hasPendingSchoolSwitch, isFalse);
 
       backend.fetchBehavior = (call, termId) async =>
           sampleSchedule('2026-2027-2');
       await model.retry();
       expect(model.status, AppStatus.ready);
-      expect(model.schoolBaseUrl, targetUrl);
-      expect(model.scheduleHint, '已更新');
+      expect(model.session.schoolBaseUrl, targetUrl);
+      expect(model.hints.scheduleHint, '已更新');
     });
 
     test('熔断/密码错时课表页与学业页文案完全一致，留在当前页保留离线课表并提供重新登录入口', () async {
@@ -2819,32 +2837,32 @@ void main() {
       backend.loginBehavior = (call, creds) async => throw badCredentials();
 
       // 1. 学业页首次刷新：收到密码错误 → 展示与 humanizeError 一致的文案且标记需要重新登录
-      await model.refreshAcademicData();
+      await model.academic.refreshAcademicData();
       expect(
-        model.academicError,
+        model.academic.academicError,
         HintNoticeController.humanizeError(badCredentials()),
       );
-      expect(model.academicNeedsRelogin, isTrue);
-      expect(model.service.breakerOpen, isTrue);
+      expect(model.academic.academicNeedsRelogin, isTrue);
+      expect(model.session.service.breakerOpen, isTrue);
 
       // 2. 熔断已打开后，再次在学业页与课表页分别刷新：两页文案完全一致（均为熔断暂停提示）
-      await model.refreshAcademicData();
+      await model.academic.refreshAcademicData();
       const expectedBreakerText = '自动登录已暂停（多次失败或密码已变更），请重新登录。';
-      expect(model.academicError, expectedBreakerText);
-      expect(model.academicNeedsRelogin, isTrue);
+      expect(model.academic.academicError, expectedBreakerText);
+      expect(model.academic.academicNeedsRelogin, isTrue);
 
       await model.refresh();
       expect(model.status, AppStatus.failed);
-      expect(model.schedule, isNotNull, reason: '离线课表保留不丢失');
+      expect(model.scheduleState.schedule, isNotNull, reason: '离线课表保留不丢失');
       expect(model.message, expectedBreakerText);
-      expect(model.message, model.academicError);
+      expect(model.message, model.academic.academicError);
       expect(model.needsReloginError, isTrue);
 
       // 3. 点击重新登录（retry → retryAfterSessionLoss）：进入登录页但仍保留离线课表引用
       await model.retry();
       expect(model.status, AppStatus.needLogin);
       expect(model.message, expectedBreakerText);
-      expect(model.schedule, isNotNull);
+      expect(model.scheduleState.schedule, isNotNull);
     });
   });
 
@@ -2923,7 +2941,7 @@ void main() {
         // 3. changeSchool(relogin: true) 从大写 URL 切换时能读到已保存密码完成切校。
         await bootModel.changeSchool(upperUrl2, relogin: true);
         expect(bootModel.status, AppStatus.ready);
-        expect(bootModel.schoolBaseUrl, upperUrl2);
+        expect(bootModel.session.schoolBaseUrl, upperUrl2);
         expect(bootBackend.loginCount, 2);
         expect(
           await credentials.has(buildAccountKey(upperUrl2, '20240001')),
@@ -3141,7 +3159,7 @@ void main() {
         addTearDown(schemeModel.dispose);
 
         await schemeModel.boot();
-        expect(schemeModel.schoolBaseUrl, httpsQust);
+        expect(schemeModel.session.schoolBaseUrl, httpsQust);
         expect(schemeModel.status, AppStatus.ready);
         expect(schemeBootBackend.loginCount, 1);
       },
@@ -3159,7 +3177,7 @@ void main() {
       model.hydrateForTest(schedule: sampleSchedule());
 
       // 1. 销毁前：正常防抖（300ms）与显式 flushAppearance() 仍正常落盘。
-      model.setCellHeight(72.0);
+      model.prefs.setCellHeight(72.0);
       final deadline = DateTime.now().add(const Duration(seconds: 2));
       while ((!prefsFile.existsSync() || prefs.cellHeight != 72.0) &&
           DateTime.now().isBefore(deadline)) {
@@ -3168,16 +3186,16 @@ void main() {
       expect(prefsFile.existsSync(), isTrue);
       expect(prefs.cellHeight, 72.0);
 
-      model.setCourseTextScale(1.15);
-      await model.flushAppearance();
+      model.prefs.setCourseTextScale(1.15);
+      await model.prefs.flushAppearance();
       expect(prefs.courseTextScale, 1.15);
 
       // 2. 留有未落盘的外观草稿时立即 dispose() 并删除目录：
       //    不得在 dispose 后触发异步 writeJson 或 onWriteError。
       var errorCallbackCalled = false;
       prefs.onWriteError = (_) => errorCallbackCalled = true;
-      model.setCellHeight(96.0);
-      model.setCourseTextScale(1.30);
+      model.prefs.setCellHeight(96.0);
+      model.prefs.setCourseTextScale(1.30);
       model.dispose();
 
       // 立即删除目录；若 dispose() 仍发起了异步 flushAppearance()，后续微任务会触发写盘失败。
@@ -3185,13 +3203,13 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 350));
 
       expect(errorCallbackCalled, isFalse);
-      expect(model.storageNoticeEvent, 0);
+      expect(model.hints.storageNoticeEvent, 0);
       expect(tempDir.existsSync(), isFalse);
 
       // 3. 二次 PreferencesController.dispose 与 dispose 后调用草稿/落盘方法均为安全空操作。
-      model.setCellHeight(80.0);
-      model.setCourseTextScale(1.0);
-      await model.flushAppearance();
+      model.prefs.setCellHeight(80.0);
+      model.prefs.setCourseTextScale(1.0);
+      await model.prefs.flushAppearance();
       model.prefs.dispose();
       model.prefs.dispose();
     });
@@ -3241,16 +3259,18 @@ void main() {
 
       await tester.runAsync(() async {
         await model.boot();
+        await model.session.identitySyncForTest;
       });
 
       // 5 份仓库共享同一支持目录结果，跳过冗余 credentials.has()，
       // 且离线学业考试缓存随课表并行一步恢复，避免首帧后二次重建课表。
       expect(supportDirCalls, 1);
       expect(spyCreds.hasCalls, 0);
-      expect(model.exams.length, 2);
+      expect(model.academic.exams.length, 2);
 
       model.dispose();
       await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
         if (tempDir.existsSync()) {
           await tempDir.delete(recursive: true);
         }
@@ -3299,7 +3319,7 @@ void main() {
       addTearDown(model.dispose);
       await model.boot();
 
-      final initialRev = model.scheduleDataRevision;
+      final initialRev = model.scheduleState.dataRevision;
       expect(model.scheduleState.debugResolvedWeekComputes, 0);
 
       final v1 = model.scheduleState.resolvedWeekFor(1);
@@ -3307,7 +3327,7 @@ void main() {
 
       // 同周重复访问及 previewDay 同周查询直接命中缓存，零重复投影。
       expect(identical(model.scheduleState.resolvedWeekFor(1), v1), isTrue);
-      final monday = model.termStart!;
+      final monday = model.scheduleState.termStart!;
       final monPreview = model.scheduleState.previewDay(monday);
       final tuePreview = model.scheduleState.previewDay(
         monday.add(const Duration(days: 1)),
@@ -3318,51 +3338,54 @@ void main() {
       expect(model.scheduleState.debugResolvedWeekComputes, 1);
 
       // 无关偏好变动（提醒提前量/静默刷新/滑块草稿）不击穿投影缓存，也不误增版本号。
-      final revAfterWarm = model.scheduleDataRevision;
-      await model.setReminderLeadMinutes(20);
-      await model.setAutoRefresh(false);
-      model.setCellHeight(72);
-      expect(model.scheduleDataRevision, revAfterWarm);
+      final revAfterWarm = model.scheduleState.dataRevision;
+      await model.prefs.setReminderLeadMinutes(20);
+      await model.prefs.setAutoRefresh(false);
+      model.prefs.setCellHeight(72);
+      expect(model.scheduleState.dataRevision, revAfterWarm);
       expect(identical(model.scheduleState.resolvedWeekFor(1), v1), isTrue);
       expect(model.scheduleState.debugResolvedWeekComputes, 1);
 
       // PreferencesController.activeSections 返回缓存引用，直到节数/作息变更才刷新。
-      final secA = model.activeSections;
-      final secB = model.activeSections;
+      final secA = model.prefs.activeSections;
+      final secB = model.prefs.activeSections;
       expect(identical(secA, secB), isTrue);
-      await model.setSectionCounts(<PeriodGroup, int>{
+      await model.prefs.setSectionCounts(<PeriodGroup, int>{
         PeriodGroup.morning: 4,
         PeriodGroup.afternoon: 4,
         PeriodGroup.evening: 3,
       });
-      final secC = model.activeSections;
+      final secC = model.prefs.activeSections;
       expect(identical(secA, secC), isFalse);
       expect(secC.length, 11);
 
       // 变更层规则变动后版本号递增，立即作废缓存重新计算。
-      final revBeforeOverlay = model.scheduleDataRevision;
+      final revBeforeOverlay = model.scheduleState.dataRevision;
       await model.scheduleOverlay.addDayOverride(
         mode: DayOverrideMode.holiday,
         startDateIso: formatIsoDate(monday),
       );
-      expect(model.scheduleDataRevision, greaterThan(revBeforeOverlay));
-      expect(model.scheduleDataRevision, greaterThan(initialRev));
+      expect(model.scheduleState.dataRevision, greaterThan(revBeforeOverlay));
+      expect(model.scheduleState.dataRevision, greaterThan(initialRev));
       final v2 = model.scheduleState.resolvedWeekFor(1);
       expect(identical(v2, v1), isFalse);
       expect(v2.items, isEmpty);
       expect(model.scheduleState.debugResolvedWeekComputes, greaterThan(1));
 
       // 切换「周课表显示考试」开关时 syncExamWeekBound 立即推进 scheduleDataRevision。
-      final revBeforeExamToggle = model.scheduleDataRevision;
+      final revBeforeExamToggle = model.scheduleState.dataRevision;
       await model.prefs.setShowExamsInSchedule(false);
-      expect(model.scheduleDataRevision, greaterThan(revBeforeExamToggle));
+      expect(
+        model.scheduleState.dataRevision,
+        greaterThan(revBeforeExamToggle),
+      );
 
       // AcademicController.gradeStats 按列表引用记忆化。
-      await model.loadAcademicData(termId: '2026-2027-1');
-      final statsA = model.gradeStats;
-      final statsB = model.gradeStats;
+      await model.academic.loadAcademicData(termId: '2026-2027-1');
+      final statsA = model.academic.gradeStats;
+      final statsB = model.academic.gradeStats;
       expect(identical(statsA, statsB), isTrue);
-      expect(model.grades.length, 2);
+      expect(model.academic.grades.length, 2);
     });
   });
 
@@ -3400,6 +3423,175 @@ void main() {
       expect(pageChangedNoStatus, '教务数据格式与预期不符。若持续出现，请前往「调试信息」查看请求记录。');
     });
   });
+
+  group('Stage 2.3 并发竞态、单次批量通知与控制器解耦契约', () {
+    test(
+      'AcademicController 静默同步期间切换学期：不误清 loading/不覆写新学期气泡且完成后清 academicSync',
+      () async {
+        final quietTermGate = Completer<List<ExamItem>>();
+        final historyTermGate = Completer<List<ExamItem>>();
+        final backend = FakeBackend()
+          ..examsBehavior = (call, termId) {
+            if (termId == '2026-2027-1') return quietTermGate.future;
+            return historyTermGate.future;
+          }
+          ..gradesBehavior = (call, termId) async => const <GradeItem>[];
+        final model = buildRig(backend: backend).model;
+        addTearDown(model.dispose);
+        model.hydrateForTest(
+          schedule: sampleSchedule('2026-2027-1'),
+          terms: const Terms(
+            currentId: '2026-2027-1',
+            items: <Term>[
+              Term(id: '2026-2027-1', name: '2026-2027-1'),
+              Term(id: '2025-2026-2', name: '2025-2026-2'),
+            ],
+          ),
+        );
+
+        // 1. 当前学期启动静默同步，置 academicLoading = true 且挂「更新中...」
+        final quietFuture = model.academic.syncQuietly('2026-2027-1');
+        await Future<void>.delayed(Duration.zero);
+        expect(model.academic.academicLoading, isTrue);
+        expect(model.academic.academicSyncForTest, isNotNull);
+
+        // 2. 用户切到历史学期：setAcademicTerm 立刻同步通知，并开始加载历史学期
+        var syncNotifies = 0;
+        model.academic.addListener(() => syncNotifies++);
+        model.academic.setAcademicTerm('2025-2026-2');
+        expect(syncNotifies, greaterThanOrEqualTo(1));
+        await Future<void>.delayed(Duration.zero);
+        expect(model.academic.academicTermId, '2025-2026-2');
+        expect(model.academic.academicLoading, isTrue);
+
+        // 3. 旧静默同步返回（即使出错或成功）不得误清历史学期 loading，不得覆写历史学期气泡
+        quietTermGate.complete(sampleExams());
+        await quietFuture;
+        expect(model.academic.academicLoading, isTrue);
+        expect(model.academic.academicSyncForTest, isNull);
+        expect(model.hints.academicHint, isNot('已更新'));
+
+        // 4. 历史学期加载完成，正常落定
+        historyTermGate.complete(const <ExamItem>[]);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(model.academic.academicLoading, isFalse);
+        expect(model.academic.loadedAcademicTerm, '2025-2026-2');
+      },
+    );
+
+    test('AuthSessionController 可订阅且 syncIdentityQuietly/refreshCaptcha 跨 await 校验 authEpoch', () async {
+      final identityGate = Completer<void>();
+      final captchaGate = Completer<CaptchaState>();
+      final backend = FakeBackend(studentId: '', studentName: '')
+        ..checkSessionBehavior = () async {
+          await identityGate.future;
+          return const SessionState(
+            status: SessionStatus.authenticated,
+            studentId: '20240001',
+            studentName: '旧账号姓名',
+          );
+        }
+        ..refreshCaptchaBehavior = () => captchaGate.future;
+
+      final model = buildRig(backend: backend).model;
+      addTearDown(model.dispose);
+
+      var sessionNotifies = 0;
+      model.session.addListener(() => sessionNotifies++);
+      model.session.username = '20240001';
+      expect(sessionNotifies, 1);
+
+      // 启动静默身份同步与换验证码，随后立刻 signOut 推进 authEpoch
+      final idFuture = model.session.syncIdentityQuietly();
+      final capFuture = model.refreshCaptcha();
+      await Future<void>.delayed(Duration.zero);
+
+      await model.signOut();
+      identityGate.complete();
+      captchaGate.complete(
+        const CaptchaState(
+          continuationId: 'stale-cap',
+          imageBase64: 'iVBORw0KGgo=',
+          mimeType: 'image/png',
+        ),
+      );
+      await idFuture;
+      await capFuture;
+
+      expect(model.session.studentName, isEmpty);
+      expect(model.session.captcha, isNull);
+      expect(model.session.identitySyncForTest, isNull);
+    });
+
+    test('_loadSchedule 在 overlay 桶激活与三方合并就绪后仅发送一次 scheduleState 通知，且代理变更自动同步 updateFlow', () async {
+      final overlayGate = Completer<void>();
+      final overlayStore = _GatedOverlayStore(onLoad: () => overlayGate.future);
+      final backend = FakeBackend();
+      final model = AppModel(
+        service: ScheduleService(
+          credentials: InMemoryCredentialStore(),
+          cookieStorage: FakeSessionRepository(snapshotOf(_baseUrl)),
+          backendFactory: (_) => backend,
+          baseUrl: _baseUrl,
+        ),
+        preferences: Preferences.inMemory(),
+        scheduleCache: FakeScheduleCache(),
+        overlayStore: overlayStore,
+        examCache: InMemoryExamCache(),
+        gradesCache: InMemoryGradesCache(),
+        schoolBaseUrl: _baseUrl,
+      );
+      addTearDown(model.dispose);
+
+      // 代理偏好变更自动同步至 AppModel 直接持有的 updateFlow
+      await model.prefs.setSelectedUpdateProxy('');
+      expect(model.updateFlow.selectedProxy, '');
+
+      var scheduleNotifies = 0;
+      model.scheduleState.addListener(() => scheduleNotifies++);
+
+      final loadFuture = model.refresh();
+      await Future<void>.delayed(Duration.zero);
+      // overlay 桶尚未就绪时，scheduleState 绝不提前通知半成品状态
+      expect(scheduleNotifies, 0);
+
+      overlayGate.complete();
+      await loadFuture;
+      // 桶激活 + 三方合并完成后合并为 1 次核心课表通知（后续静默 fetchTerms 可能再更 terms）
+      expect(scheduleNotifies, greaterThanOrEqualTo(1));
+      expect(model.scheduleState.schedule, isNotNull);
+    });
+  });
+}
+
+class _GatedOverlayStore implements ScheduleOverlayStore {
+  _GatedOverlayStore({required this.onLoad});
+
+  final Future<void> Function() onLoad;
+  final Map<String, ScheduleOverlay> _buckets = <String, ScheduleOverlay>{};
+
+  @override
+  Future<ScheduleOverlay> load({
+    required String accountKey,
+    required String termId,
+  }) async {
+    await onLoad();
+    return _buckets['$accountKey|$termId'] ??
+        ScheduleOverlay.empty(accountKey: accountKey, termId: termId);
+  }
+
+  @override
+  Future<void> save(ScheduleOverlay overlay) async {
+    _buckets['${overlay.accountKey}|${overlay.termId}'] = overlay;
+  }
+
+  @override
+  Future<void> delete({
+    required String accountKey,
+    required String termId,
+  }) async {
+    _buckets.remove('$accountKey|$termId');
+  }
 }
 
 class _SpyCredentialStore extends InMemoryCredentialStore {

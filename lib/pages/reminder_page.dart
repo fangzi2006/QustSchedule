@@ -80,7 +80,7 @@ class _ReminderPageState extends State<ReminderPage>
       while (_queuedLeadMinutes != null && mounted) {
         final target = _queuedLeadMinutes!;
         _queuedLeadMinutes = null;
-        await widget.model.setReminderLeadMinutes(target);
+        await widget.model.prefs.setReminderLeadMinutes(target);
         await widget.service.syncNow(force: true);
         await _refreshStatus();
       }
@@ -90,7 +90,7 @@ class _ReminderPageState extends State<ReminderPage>
   }
 
   Future<void> _toggleReminder(bool value) => _run(() async {
-    await widget.model.setReminderEnabled(value);
+    await widget.model.prefs.setReminderEnabled(value);
     await widget.service.syncNow(force: true);
     await _refreshStatus();
   });
@@ -103,7 +103,7 @@ class _ReminderPageState extends State<ReminderPage>
 
   Future<void> _toggleFluid(bool enabled) => _run(() async {
     final style = enabled ? ReminderStyle.fluid : ReminderStyle.banner;
-    await widget.model.setReminderStyle(style);
+    await widget.model.prefs.setReminderStyle(style);
     if (!enabled) {
       await widget.service.stopFluid();
     }
@@ -276,10 +276,10 @@ class _ReminderSettingsCardState extends State<_ReminderSettingsCard> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return ListenableBuilder(
-      listenable: widget.model.prefsNotifier,
+      listenable: widget.model.prefs.prefsNotifier,
       builder: (context, _) {
         final model = widget.model;
-        final lead = _leadDraft ?? model.reminderLeadMinutes;
+        final lead = _leadDraft ?? model.prefs.reminderLeadMinutes;
         return Card(
           child: Column(
             children: <Widget>[
@@ -291,11 +291,11 @@ class _ReminderSettingsCardState extends State<_ReminderSettingsCard> {
                 ),
                 title: const Text('上课前提醒'),
                 subtitle: Text(
-                  model.reminderEnabled
-                      ? '每节课开始前 ${model.reminderLeadMinutes} 分钟提醒一次'
+                  model.prefs.reminderEnabled
+                      ? '每节课开始前 ${model.prefs.reminderLeadMinutes} 分钟提醒一次'
                       : '关闭时不排任何闹钟',
                 ),
-                value: model.reminderEnabled,
+                value: model.prefs.reminderEnabled,
                 onChanged: widget.onToggleReminder,
               ),
               const Divider(height: 0, indent: 56),
@@ -387,11 +387,11 @@ class _ReminderSettingsCardState extends State<_ReminderSettingsCard> {
                 secondary: const Icon(Icons.podcasts_rounded, size: 20),
                 title: const Text('流体云卡片'),
                 subtitle: Text(
-                  model.reminderStyle == ReminderStyle.fluid
+                  model.prefs.reminderStyle == ReminderStyle.fluid
                       ? '确保通知设置中打开了 ⌈流体云显示实时活动⌋ 选项'
                       : '开启后通知类型升级为实时通知，OPPO手机可显示为流体云卡片',
                 ),
-                value: model.reminderStyle == ReminderStyle.fluid,
+                value: model.prefs.reminderStyle == ReminderStyle.fluid,
                 onChanged: widget.onToggleFluid,
               ),
               ValueListenableBuilder<ReminderRuntimeStatus?>(
@@ -508,10 +508,10 @@ class _DiagnosticsCard extends StatelessWidget {
                       value: _timeText(service.lastPlan?.coverageEndMs),
                     ),
                     ListenableBuilder(
-                      listenable: model.prefsNotifier,
+                      listenable: model.prefs.prefsNotifier,
                       builder: (context, _) => _InfoRow(
                         label: '提醒形态',
-                        value: model.reminderStyle == ReminderStyle.fluid
+                        value: model.prefs.reminderStyle == ReminderStyle.fluid
                             ? '流体云卡片'
                             : '横幅通知',
                       ),

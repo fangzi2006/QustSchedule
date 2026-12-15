@@ -90,7 +90,6 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
 
   void _initSheetListenable() {
     _sheetListenable = Listenable.merge(<Listenable>[
-      model.prefsNotifier,
       model.prefs.appearanceNotifier,
       if (widget.effectiveCellHeight != null) widget.effectiveCellHeight!,
     ]);
@@ -99,9 +98,9 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
   @override
   void initState() {
     super.initState();
-    _heightAtDefault = (model.cellHeight - defaultCellHeight).abs() < 1;
+    _heightAtDefault = (model.prefs.cellHeight - defaultCellHeight).abs() < 1;
     _scaleAtDefault =
-        (model.courseTextScale - defaultCourseTextScale).abs() < 0.026;
+        (model.prefs.courseTextScale - defaultCourseTextScale).abs() < 0.026;
     _initSheetListenable();
   }
 
@@ -118,7 +117,7 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
   void dispose() {
     _ghostController.dispose();
     // 关面板（包括点外面关掉）立即落盘，不等防抖定时器。
-    unawaited(model.flushAppearance());
+    unawaited(model.prefs.flushAppearance());
     super.dispose();
   }
 
@@ -133,14 +132,16 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
     switch (_tab) {
       case _AppearanceTab.size:
         model.prefs.setAutoFitCellHeight(defaultAutoFitCellHeight);
-        model.setCellHeight(defaultCellHeight);
-        model.setCourseTextScale(defaultCourseTextScale);
+        model.prefs.setCellHeight(defaultCellHeight);
+        model.prefs.setCourseTextScale(defaultCourseTextScale);
         _heightAtDefault = true;
         _scaleAtDefault = true;
       case _AppearanceTab.display:
-        unawaited(model.setShowTeacher(true));
-        unawaited(model.setShowLocation(true));
-        unawaited(model.setShowScheduleRemarks(defaultShowScheduleRemarks));
+        unawaited(model.prefs.setShowTeacher(true));
+        unawaited(model.prefs.setShowLocation(true));
+        unawaited(
+          model.prefs.setShowScheduleRemarks(defaultShowScheduleRemarks),
+        );
         unawaited(
           model.prefs.setShowExamsInSchedule(defaultShowExamsInSchedule),
         );
@@ -283,8 +284,9 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
 
   Widget _buildSizeTab(BuildContext context, bool isDragging) {
     final autoFit = model.prefs.autoFitCellHeight;
-    final liveHeight = widget.effectiveCellHeight?.value ?? model.cellHeight;
-    final shownHeight = autoFit ? liveHeight : model.cellHeight;
+    final liveHeight =
+        widget.effectiveCellHeight?.value ?? model.prefs.cellHeight;
+    final shownHeight = autoFit ? liveHeight : model.prefs.cellHeight;
     final sliderHeight = clampCellHeight(shownHeight);
 
     final activeTarget = _draggingTarget ?? _lastDraggedTarget;
@@ -326,7 +328,7 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
                 final atDefault = (rounded - defaultCellHeight).abs() < 1;
                 _maybeHaptic(atDefault, _heightAtDefault);
                 _heightAtDefault = atDefault;
-                model.setCellHeight(rounded);
+                model.prefs.setCellHeight(rounded);
               },
               onChangeEnd: (_) => _endDrag(_DragTarget.cellHeight),
             ),
@@ -341,12 +343,12 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
                 : const AlwaysStoppedAnimation<double>(1.0),
             child: _SliderRow(
               label: '课程文字大小',
-              valueText: '${(model.courseTextScale * 100).round()}%',
+              valueText: '${(model.prefs.courseTextScale * 100).round()}%',
               min: minCourseTextScale,
               max: maxCourseTextScale,
               divisions: _scaleDivisions,
               defaultValue: defaultCourseTextScale,
-              value: model.courseTextScale,
+              value: model.prefs.courseTextScale,
               ghostProgress: activeTarget == _DragTarget.textScale
                   ? _ghostProgress
                   : const AlwaysStoppedAnimation<double>(0.0),
@@ -356,7 +358,7 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
                     (value - defaultCourseTextScale).abs() < 0.026;
                 _maybeHaptic(atDefault, _scaleAtDefault);
                 _scaleAtDefault = atDefault;
-                model.setCourseTextScale(value);
+                model.prefs.setCourseTextScale(value);
               },
               onChangeEnd: (_) => _endDrag(_DragTarget.textScale),
             ),
@@ -373,22 +375,23 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
         _DisplaySwitchRow(
           icon: Icons.person_outline_rounded,
           label: '显示教师',
-          value: model.showTeacher,
-          onChanged: (value) => unawaited(model.setShowTeacher(value)),
+          value: model.prefs.showTeacher,
+          onChanged: (value) => unawaited(model.prefs.setShowTeacher(value)),
         ),
         const Divider(height: 0, indent: 36),
         _DisplaySwitchRow(
           icon: Icons.place_outlined,
           label: '显示上课地点',
-          value: model.showLocation,
-          onChanged: (value) => unawaited(model.setShowLocation(value)),
+          value: model.prefs.showLocation,
+          onChanged: (value) => unawaited(model.prefs.setShowLocation(value)),
         ),
         const Divider(height: 0, indent: 36),
         _DisplaySwitchRow(
           icon: Icons.sticky_note_2_outlined,
           label: '显示课表备注',
-          value: model.showScheduleRemarks,
-          onChanged: (value) => unawaited(model.setShowScheduleRemarks(value)),
+          value: model.prefs.showScheduleRemarks,
+          onChanged: (value) =>
+              unawaited(model.prefs.setShowScheduleRemarks(value)),
         ),
         const Divider(height: 0, indent: 36),
         _DisplaySwitchRow(
@@ -398,10 +401,16 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
           onChanged: (value) {
             unawaited(model.prefs.setShowExamsInSchedule(value));
             if (value &&
-                model.termId.isNotEmpty &&
-                model.academic.currentTermExamsFor(model.termId).isEmpty &&
+                model.scheduleState.termId.isNotEmpty &&
+                model.academic
+                    .currentTermExamsFor(model.scheduleState.termId)
+                    .isEmpty &&
                 !model.academic.academicLoading) {
-              unawaited(model.academic.loadAcademicData(termId: model.termId));
+              unawaited(
+                model.academic.loadAcademicData(
+                  termId: model.scheduleState.termId,
+                ),
+              );
             }
           },
         ),

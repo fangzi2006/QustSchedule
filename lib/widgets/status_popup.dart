@@ -74,20 +74,20 @@ class StatusPopup extends StatelessWidget {
                     }
                     break;
                   case HintScope.schedule:
-                    model.clearScheduleHint();
+                    model.hints.clearScheduleHint();
                     break;
                   case HintScope.academic:
-                    model.clearAcademicHint();
+                    model.hints.clearAcademicHint();
                     break;
                 }
               },
               onRetry: () {
                 if (scope == HintScope.academic) {
-                  if (model.academicNeedsRelogin) {
-                    model.clearAcademicHint();
+                  if (model.academic.academicNeedsRelogin) {
+                    model.hints.clearAcademicHint();
                     model.retryAfterSessionLoss();
                   } else {
-                    model.refreshAcademicData();
+                    model.academic.refreshAcademicData();
                   }
                 } else {
                   model.retry();
@@ -95,7 +95,7 @@ class StatusPopup extends StatelessWidget {
               },
               retryLabel:
                   (scope == HintScope.academic
-                      ? model.academicNeedsRelogin
+                      ? model.academic.academicNeedsRelogin
                       : model.needsReloginError)
                   ? '重新登录'
                   : '重试',
@@ -155,11 +155,11 @@ class StatusPopup extends StatelessWidget {
         if (model.isGlobalPopupActive) {
           return null;
         }
-        if (model.scheduleHint.isNotEmpty) {
-          final error = model.scheduleHintIsError;
+        if (model.hints.scheduleHint.isNotEmpty) {
+          final error = model.hints.scheduleHintIsError;
           return _PopupData(
-            text: model.scheduleHint,
-            busy: model.refreshing && !error,
+            text: model.hints.scheduleHint,
+            busy: model.scheduleState.refreshing && !error,
             error: error,
           );
         }
@@ -170,13 +170,13 @@ class StatusPopup extends StatelessWidget {
         if (model.isGlobalPopupActive) {
           return null;
         }
-        if (model.academicHint.isNotEmpty) {
-          final error = model.academicHintIsError;
+        if (model.hints.academicHint.isNotEmpty) {
+          final error = model.hints.academicHintIsError;
           return _PopupData(
-            text: model.academicHint,
-            busy: model.academicLoading && !error,
+            text: model.hints.academicHint,
+            busy: model.academic.academicLoading && !error,
             error: error,
-            showActions: error && model.academicNeedsRelogin,
+            showActions: error && model.academic.academicNeedsRelogin,
           );
         }
         return null;

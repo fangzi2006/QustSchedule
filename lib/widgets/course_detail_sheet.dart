@@ -31,8 +31,9 @@ const List<String> kDayLabels = <String>['一', '二', '三', '四', '五', '六
   ScheduleEntry? matched;
   ScheduleEntry? slotFallback;
   ScheduleEntry? uidFallback;
-  for (final e in model.schedule?.entries ?? const <ScheduleEntry>[]) {
-    if (courseUidOf(e, model.termId) != item.courseUid) continue;
+  for (final e
+      in model.scheduleState.schedule?.entries ?? const <ScheduleEntry>[]) {
+    if (courseUidOf(e, model.scheduleState.termId) != item.courseUid) continue;
     uidFallback ??= e;
     if (anchor == null ||
         e.day != anchor.day ||

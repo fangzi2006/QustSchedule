@@ -15,18 +15,18 @@
 ### 1.2 状态控制器 (`lib/src/app_model.dart`, `lib/src/state/`)
 | 文件 | 核心导出 | 职责 / 通知源 |
 |---|---|---|
-| [`lib/src/app_model.dart`](../../lib/src/app_model.dart) | `AppModel`, `AppStatus` | 门面协调器；`_authEpoch`、`boot()`、登录/切校/登出、`onAppShown()`、改密账号解析、`updateFlow` 转发 |
-| [`lib/src/state/auth_session_controller.dart`](../../lib/src/state/auth_session_controller.dart) | `AuthSessionController` | `ScheduleService`、`schoolBaseUrl`、`buildAccountKey`、身份快照、验证码 `Completer`、脱敏日志 |
-| [`lib/src/state/schedule_controller.dart`](../../lib/src/state/schedule_controller.dart) | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`maxWeek`/`termStart`、统一投影缓存（`resolvedWeekFor`、`previewDay` 复用、`_dataMaxPeriod` 缓存、精细 `timetableVersion` 失效与 `syncExamWeekBound` 推进 `_dataRevision`）；`weekNotifier`、`refreshingNotifier` |
+| [`lib/src/app_model.dart`](../../lib/src/app_model.dart) | `AppModel`, `AppStatus` | 纯容器与跨控制器协调器（非 `ChangeNotifier`、零 1:1 透传）；直持 `updateFlow`；管 `routeNotifier`、`boot()`、登录/切校/登出、`onAppShown()`、`syncSilently()` |
+| [`lib/src/state/auth_session_controller.dart`](../../lib/src/state/auth_session_controller.dart) | `AuthSessionController`, `PendingSchoolSwitch` | `ChangeNotifier`：`ScheduleService`、`authEpoch`、切校回滚事务、`schoolBaseUrl`、`loginPrefillUsername`、`buildAccountKey`、身份快照、验证码 `Completer`、脱敏日志 |
+| [`lib/src/state/schedule_controller.dart`](../../lib/src/state/schedule_controller.dart) | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`maxWeek`/`termStart`、统一投影缓存（`resolvedWeekFor`、`previewDay` 复用、`_dataMaxPeriod` 缓存、`timetableVersion` 失效、`setCurrentTermExams`、`runOverlayBatch`）；`weekNotifier`、`refreshingNotifier` |
 | [`lib/src/state/schedule_overlay_controller.dart`](../../lib/src/state/schedule_overlay_controller.dart) | `ScheduleOverlayController` | 按 `(accountKey, termId)` 分桶的用户变更层控制器（空 `termId` 拦截、失败回滚与 `onStorageError` 告警） |
-| [`lib/src/state/academic_controller.dart`](../../lib/src/state/academic_controller.dart) | `AcademicController` | `academicNotifier`：考试/成绩/记忆化 `gradeStats`/未评教/`_academicLoadSeq`/静默差量 |
-| [`lib/src/state/preferences_controller.dart`](../../lib/src/state/preferences_controller.dart) | `PreferencesController` | `prefsNotifier` + `appearanceNotifier`：`Preferences`、`activeSections` 缓存 + `timetableVersion`、旧调课一次性只读迁移、外观 300ms 草稿（`dispose()` 清理不落盘）、`preferencesLoaded` 门控、更新延时检测 |
+| [`lib/src/state/academic_controller.dart`](../../lib/src/state/academic_controller.dart) | `AcademicController` | `academic`：考试/成绩/记忆化 `gradeStats`/未评教/`_academicLoadSeq`/单向 `syncScheduleContext` & `setSessionBlocked` & `fetchedTermsNotifier`/静默差量 |
+| [`lib/src/state/preferences_controller.dart`](../../lib/src/state/preferences_controller.dart) | `PreferencesController` | `prefsNotifier` + `appearanceNotifier` + `showExamsInScheduleNotifier`：`Preferences`、`activeSections` 缓存 + `timetableVersion`、旧调课一次性只读迁移、`setShow*` 单次外观通知、滑块 300ms 草稿（`dispose()` 清理不落盘）、`preferencesLoaded` 门控 |
 | [`lib/src/state/hint_notice_controller.dart`](../../lib/src/state/hint_notice_controller.dart) | `HintNoticeController`, `HintScope` | `hints`：三通道气泡 (`global`/`schedule`/`academic`)、存储告警与 `humanizeError` |
 
 ### 1.3 服务、领域模型与原生桥接 (`lib/src/`)
 | 文件 | 核心导出 | 职责 |
 |---|---|---|
-| [`lib/src/schedule_service.dart`](../../lib/src/schedule_service.dart) | `ScheduleService`, `ScheduleStageCallback` | 课表/学期抓取；10s 超时；`_reloginFlight` 单飞锁；10m×2 熔断；`readSavedCredentials()`/`_fallbackAccountKeys()` |
+| [`lib/src/schedule_service.dart`](../../lib/src/schedule_service.dart) | `ScheduleService` | 课表/学期抓取；10s 超时；按 `termId` 分桶 `_inFlightByTerm`；`_createClient`/`ensureIdentity` 跨 `await` 版本校验；`_reloginFlight` 单飞锁；10m×3 达阈值即刻熔断；`readSavedCredentials()`/`_fallbackAccountKeys()` |
 | [`lib/src/schedule_cache.dart`](../../lib/src/schedule_cache.dart) | `ScheduleCache`, `File/InMemory/LateScheduleCache`, `CachedSchedule` | `zf-schedule-cache.json` (`SafeJsonFile`) |
 | [`lib/src/academic_service.dart`](../../lib/src/academic_service.dart) | `AcademicService`, `GradeStats` | 考试/成绩抓取、未评教保历史成绩、静默同步、加权 GPA |
 | [`lib/src/academic_cache.dart`](../../lib/src/academic_cache.dart) | `ExamCache`, `GradesCache` (`markNotEvaluated`), `File/InMemory/Late*Cache`, `CachedTerm*` | 按 `termId` 分桶的 `zf-exam-cache.json` / `zf-grades-cache.json`（单次原子更新 + 无关学期原始透传） |
@@ -48,7 +48,7 @@
 | [`lib/src/app_version.dart`](../../lib/src/app_version.dart) | `appVersion`, `appVersionFull`, `loadAppVersion()` | 异步解析 `pubspec.yaml` 版本号 |
 | [`lib/src/reminder_planner.dart`](../../lib/src/reminder_planner.dart) | `ReminderStyle`, `CourseReminderEvent`, `ReminderPlan`, `planCourseReminders()`, `reminderFingerprint()`, `defaultReminderLeadMinutes` (10) | 14 天课前提醒规划纯函数与 FNV-1a 指纹 |
 | [`lib/src/reminder_gateway.dart`](../../lib/src/reminder_gateway.dart) | `ReminderGateway`, `MethodChannelReminderGateway`, `ReminderSyncResult`, `ReminderRuntimeStatus` | `qustschedule/reminder` 通道网关（12 方法 + `dirty` 状态） |
-| [`lib/src/reminder_service.dart`](../../lib/src/reminder_service.dart) | `ReminderService` | 监听 `AppModel` + `prefsNotifier`，300ms 防抖 + 单飞队列 + `cancelAll()` 串行同步原生提醒 |
+| [`lib/src/reminder_service.dart`](../../lib/src/reminder_service.dart) | `ReminderService` | 监听 `scheduleState`/`routeNotifier`/`prefsNotifier`/`scheduleOverlay`，300ms 防抖 + 单飞队列 + `cancelAll()` 串行同步原生提醒 |
 | [`lib/src/widget_style.dart`](../../lib/src/widget_style.dart) | `DesktopWidgetKind`, `WidgetThemeMode`, `WidgetDensity`, `FinishedCourseMode`, `WeekendColumnMode`, `WidgetStylePreset`, `DesktopWidgetStyle`, `DesktopWidgetConfigSet` | 三类小组件样式模型、5 预设与容错 JSON |
 | [`lib/src/widget_planner.dart`](../../lib/src/widget_planner.dart) | `WidgetTimelineItem`, `WidgetDayPlan`, `WidgetUpcomingExam`, `WidgetWeekBlock`, `WidgetWeekPlan`, `WidgetSnapshot`, `buildWidgetSnapshot()`, `buildSignedOutWidgetSnapshot()` | 14 天日程/30 天考试/2~3 周网格快照与指纹 |
 | [`lib/src/widget_gateway.dart`](../../lib/src/widget_gateway.dart) | `DesktopWidgetGateway`, `MethodChannelDesktopWidgetGateway` | `qustschedule/widget` 通道网关与实例计数监听 |
@@ -57,7 +57,7 @@
 ### 1.4 应用内更新（新版本） (`lib/src/updater/`，6 文件)
 | 文件 | 核心导出 | 职责 |
 |---|---|---|
-| [`lib/src/updater/update_flow_controller.dart`](../../lib/src/updater/update_flow_controller.dart) | `UpdateFlowController`, `UpdateFlowStage` | 单弹窗更新状态机、后台胶囊、`_downloadEpoch`/`_isTriggeringInstall` 防竞态与注入 `UpdaterGateway` |
+| [`lib/src/updater/update_flow_controller.dart`](../../lib/src/updater/update_flow_controller.dart) | `UpdateFlowController`, `UpdateFlowStage` | 单弹窗更新状态机、启动自动检查新版本（`checkAutoUpdate`）、后台胶囊、`_downloadEpoch`/`_isTriggeringInstall` 防竞态与注入 `UpdaterGateway` |
 | [`lib/src/updater/update_service.dart`](../../lib/src/updater/update_service.dart) | `UpdateService`, `CancelToken` | Releases 检查、代理测速、`>=4MB` 3 线程分片下载与 SHA-256 |
 | [`lib/src/updater/update_models.dart`](../../lib/src/updater/update_models.dart) | `UpdateStatus`, `ReleaseInfo`, `ReleaseAsset`, `DownloadProgress`, `ProxyTestResult`, `UpdateCheckResult`, `UpdateProxyPreset`, `defaultUpdateProxyUrl`, `kPresetUpdateProxyEntries`, `presetUpdateProxies`, `displayProxyName()` | 更新数据模型与预设代理真源 |
 | [`lib/src/updater/updater_gateway.dart`](../../lib/src/updater/updater_gateway.dart) | `UpdaterGateway`, `MethodChannelUpdaterGateway` | 隔离 `AppInstaller` 通道与 `url_launcher` 外部浏览器的网关接口 |

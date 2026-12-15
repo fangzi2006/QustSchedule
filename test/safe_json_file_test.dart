@@ -277,15 +277,15 @@ void main() {
       );
       addTearDown(model.dispose);
 
-      var notifyCount = 0;
+      var appearanceNotifyCount = 0;
       var prefsNotifyCount = 0;
-      model.addListener(() => notifyCount++);
-      model.prefsNotifier.addListener(() => prefsNotifyCount++);
+      model.prefs.appearanceNotifier.addListener(() => appearanceNotifyCount++);
+      model.prefs.prefsNotifier.addListener(() => prefsNotifyCount++);
 
-      final flushing = model.setShowTeacher(false);
-      expect(model.showTeacher, isFalse);
-      expect(notifyCount, 1);
-      expect(prefsNotifyCount, 1);
+      final flushing = model.prefs.setShowTeacher(false);
+      expect(model.prefs.showTeacher, isFalse);
+      expect(appearanceNotifyCount, 1);
+      expect(prefsNotifyCount, 0);
       await flushing;
 
       // 构造父路径阻塞文件，验证磁盘写入失败时的节流通知
@@ -304,13 +304,13 @@ void main() {
       );
       addTearDown(blockedModel.dispose);
 
-      expect(blockedModel.storageNoticeEvent, 0);
-      await blockedModel.setShowTeacher(false);
-      expect(blockedModel.storageNoticeEvent, 1);
-      expect(blockedModel.storageNoticeMessage, '本地设置保存失败，请检查存储空间');
+      expect(blockedModel.hints.storageNoticeEvent, 0);
+      await blockedModel.prefs.setShowTeacher(false);
+      expect(blockedModel.hints.storageNoticeEvent, 1);
+      expect(blockedModel.hints.storageNoticeMessage, '本地设置保存失败，请检查存储空间');
 
-      await blockedModel.setShowLocation(false);
-      expect(blockedModel.storageNoticeEvent, 1);
+      await blockedModel.prefs.setShowLocation(false);
+      expect(blockedModel.hints.storageNoticeEvent, 1);
     });
   });
 

@@ -21,11 +21,11 @@ class TimetableListPage extends StatelessWidget {
     // 只听**偏好**的通知源（见 [AppModel.prefsNotifier]）：课表刷新那些
     // 与本页无关的 model 通知，不该让整页重建一次。
     return ListenableBuilder(
-      listenable: model.prefsNotifier,
+      listenable: model.prefs.prefsNotifier,
       builder: (context, _) {
-        final tables = model.timetables;
-        final active = model.activeTimetable;
-        final counts = model.sectionCounts;
+        final tables = model.prefs.timetables;
+        final active = model.prefs.activeTimetable;
+        final counts = model.prefs.sectionCounts;
         final sectionCount = countsSum(counts);
         final theme = Theme.of(context);
         return Scaffold(
@@ -108,10 +108,10 @@ class TimetableListPage extends StatelessWidget {
   Future<void> _editSectionCount(BuildContext context, AppModel model) async {
     final picked = await showSectionCountWheel(
       context,
-      counts: model.sectionCounts,
+      counts: model.prefs.sectionCounts,
     );
     if (picked == null) return;
-    await model.setSectionCounts(picked);
+    await model.prefs.setSectionCounts(picked);
   }
 
   Future<void> _create(
@@ -126,7 +126,10 @@ class TimetableListPage extends StatelessWidget {
       id: 't${now.millisecondsSinceEpoch}',
       name: '作息表 ${existing.length + 1}',
       effectiveFrom: DateTime(now.year, now.month, now.day),
-      sections: reconcileSections(const <SectionTime>[], model.sectionCounts),
+      sections: reconcileSections(
+        const <SectionTime>[],
+        model.prefs.sectionCounts,
+      ),
     );
     if (!context.mounted) return;
     await _openEditor(context, model, draft.id, initial: draft);
@@ -171,7 +174,7 @@ class TimetableListPage extends StatelessWidget {
       ),
     );
     if (confirmed == true) {
-      await model.deleteTimetable(table.id);
+      await model.prefs.deleteTimetable(table.id);
     }
   }
 }

@@ -58,7 +58,9 @@ class _AboutPageState extends State<AboutPage> {
     _cleanupRouteHandle = scheduleAfterRouteSettled(
       context: context,
       isMounted: () => mounted,
-      task: () => widget.model.cleanOldUpdateFiles(),
+      task: () => widget.model.updateFlow.cleanOldUpdateFiles(
+        currentVersion: appVersion,
+      ),
     );
   }
 
@@ -91,8 +93,8 @@ class _AboutPageState extends State<AboutPage> {
             context,
             controller: widget.model.updateFlow,
             updateResult: result,
-            proxyPrefix: widget.model.selectedUpdateProxy,
-            backupProxies: widget.model.allUpdateProxies,
+            proxyPrefix: widget.model.prefs.selectedUpdateProxy,
+            backupProxies: widget.model.prefs.allUpdateProxies,
           );
           break;
         case UpdateStatus.noUpdate:
@@ -172,7 +174,9 @@ class _AboutPageState extends State<AboutPage> {
   }
 
   Future<void> _openProjectLink(BuildContext context) async {
-    final opened = await widget.model.openExternalUrl(kProjectHomeUrl);
+    final opened = await widget.model.updateFlow.openExternalUrl(
+      kProjectHomeUrl,
+    );
     if (!context.mounted || opened) return;
     showAppSnackBar(context, message: '无法打开链接', type: AppSnackBarType.error);
   }
@@ -182,7 +186,7 @@ class _AboutPageState extends State<AboutPage> {
     final theme = Theme.of(context);
 
     return ListenableBuilder(
-      listenable: widget.model.prefsNotifier,
+      listenable: widget.model.prefs.prefsNotifier,
       builder: (context, _) {
         return Scaffold(
           appBar: TactileAppBar(
@@ -302,7 +306,7 @@ class _AboutPageState extends State<AboutPage> {
                         leading: const Icon(Icons.tune_rounded, size: 20),
                         title: const Text('更新代理设置'),
                         subtitle: Text(
-                          '首选: ${displayProxyName(widget.model.selectedUpdateProxy)}',
+                          '首选: ${displayProxyName(widget.model.prefs.selectedUpdateProxy)}',
                         ),
                         trailing: const Icon(Icons.chevron_right_rounded),
                         onTap: () => Navigator.of(context).push(

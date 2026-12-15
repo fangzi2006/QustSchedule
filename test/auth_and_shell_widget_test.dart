@@ -316,7 +316,7 @@ void main() {
       // 3. 登录页残留提示不变成永远转的圈
       await tester.pumpWidget(const SizedBox());
       final m3 = buildModel();
-      m3.setHintForTest('登录中...');
+      m3.hints.showHint('登录中...');
       m3.setStatusForTest(AppStatus.needLogin, message: '已取消登录');
       await tester.pumpWidget(wrap(pageForStatus(m3)));
       await tester.pumpAndSettle();
@@ -498,7 +498,7 @@ void main() {
       expect(find.text('使用中'), findsOneWidget);
       expect(find.textContaining('节'), findsWidgets);
 
-      final id = model.timetables.first.id;
+      final id = model.prefs.timetables.first.id;
       await tester.pumpWidget(
         wrap(TimetableEditPage(model: model, timetableId: id)),
       );
@@ -880,7 +880,7 @@ void main() {
     testWidgets('四个页签渲染概览/200 错误页判定/未获取课表提示/解析结果，并提供清除学业数据按钮', (tester) async {
       final model = buildModel();
       model.hydrateForTest(schedule: sparseSchedule(), week: 3);
-      model.requestLog.add(
+      model.session.requestLog.add(
         const RequestLog(
           method: 'GET',
           url: 'https://jw.example.edu.cn/jwglxt/kbcx/xskbcx_cxXsKb.html',

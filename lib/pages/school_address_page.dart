@@ -23,7 +23,7 @@ class SchoolAddressPage extends StatelessWidget {
     // 只听**偏好**的通知源（见 [AppModel.prefsNotifier]）：课表刷新那些
     // 与本页无关的 model 通知，不该让整页重建一次。
     return ListenableBuilder(
-      listenable: model.prefsNotifier,
+      listenable: model.prefs.prefsNotifier,
       builder: (context, _) {
         final theme = Theme.of(context);
         final addresses = model.schools;
@@ -59,11 +59,11 @@ class SchoolAddressPage extends StatelessWidget {
                   Card(
                     child: ListTile(
                       leading: Icon(
-                        sameSchool(address, model.schoolBaseUrl)
+                        sameSchool(address, model.session.schoolBaseUrl)
                             ? Icons.radio_button_checked_rounded
                             : Icons.radio_button_unchecked_rounded,
                         size: 20,
-                        color: sameSchool(address, model.schoolBaseUrl)
+                        color: sameSchool(address, model.session.schoolBaseUrl)
                             ? theme.colorScheme.primary
                             : theme.hintColor,
                       ),
@@ -72,7 +72,7 @@ class SchoolAddressPage extends StatelessWidget {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      subtitle: sameSchool(address, model.schoolBaseUrl)
+                      subtitle: sameSchool(address, model.session.schoolBaseUrl)
                           ? Text(
                               '使用中',
                               style: TextStyle(
@@ -82,7 +82,7 @@ class SchoolAddressPage extends StatelessWidget {
                             )
                           : null,
                       trailing:
-                          sameSchool(address, model.schoolBaseUrl) ||
+                          sameSchool(address, model.session.schoolBaseUrl) ||
                               presetSchoolUrls.any(
                                 (preset) => sameSchool(preset, address),
                               )
@@ -116,7 +116,7 @@ class SchoolAddressPage extends StatelessWidget {
   }
 
   Future<void> _switchTo(BuildContext context, String address) async {
-    if (sameSchool(address, model.schoolBaseUrl)) return;
+    if (sameSchool(address, model.session.schoolBaseUrl)) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -154,7 +154,7 @@ class SchoolAddressPage extends StatelessWidget {
       builder: (context) => const _AddressDialog(),
     );
     if (entered == null) return;
-    await model.addSchool(entered);
+    await model.prefs.addSchool(entered);
   }
 
   Future<void> _remove(BuildContext context, String address) async {
@@ -177,7 +177,7 @@ class SchoolAddressPage extends StatelessWidget {
         ],
       ),
     );
-    if (confirmed == true) await model.removeSchool(address);
+    if (confirmed == true) await model.prefs.removeSchool(address);
   }
 }
 

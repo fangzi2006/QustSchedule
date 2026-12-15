@@ -287,10 +287,10 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _navigateToAcademicFromUpdateHint() {
-    final currentTermId = widget.model.termId;
+    final currentTermId = widget.model.scheduleState.termId;
     if (currentTermId.isNotEmpty &&
-        widget.model.academicTermId != currentTermId) {
-      widget.model.setAcademicTerm(currentTermId);
+        widget.model.academic.academicTermId != currentTermId) {
+      widget.model.academic.setAcademicTerm(currentTermId);
     }
     _switchToPage(1);
   }

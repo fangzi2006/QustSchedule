@@ -5,14 +5,10 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
-import '../app_version.dart';
 import '../preferences_repository.dart';
 import '../reminder_planner.dart';
 import '../school.dart';
 import '../timetable.dart';
-import '../updater/update_flow_controller.dart';
-import '../updater/update_models.dart';
-import '../updater/update_service.dart';
 import '../widget_style.dart';
 import 'hint_notice_controller.dart';
 
@@ -20,22 +16,19 @@ import 'hint_notice_controller.dart';
 class PreferencesController {
   PreferencesController({
     required Preferences? preferences,
-    required this._updateFlow,
     required this._hints,
-    required this._onStateChanged,
   }) : _preferences = preferences ?? Preferences.inMemory(),
        _preferencesLoaded = preferences != null {
+    showExamsInScheduleNotifier = ValueNotifier<bool>(
+      _preferences.showExamsInSchedule,
+    );
     attachStorageMonitor();
   }
 
   Preferences _preferences;
   Preferences get raw => _preferences;
 
-  final UpdateFlowController _updateFlow;
-  UpdateFlowController get updateFlow => _updateFlow;
-
   final HintNoticeController _hints;
-  final VoidCallback _onStateChanged;
 
   bool _preferencesLoaded;
 
@@ -47,8 +40,11 @@ class PreferencesController {
 
   /// 课表外观（格高/自动铺满/字号/字段开关）专用细粒度通知源。
   ///
-  /// 与 [prefsNotifier] 解耦，避免拖动外观滑块时触发离屏设置页、提醒与小组件重算。
+  /// 与 [prefsNotifier] 解耦，避免拖动外观滑块或切换显示开关时触发离屏设置页与提醒重算。
   final ValueNotifier<int> appearanceNotifier = ValueNotifier<int>(0);
+
+  /// 「在课表/小组件显示考试」开关独立监听源，供小组件服务与预览页精确响应而不受滑块干扰。
+  late final ValueNotifier<bool> showExamsInScheduleNotifier;
 
   bool _reportedWriteFailure = false;
   bool _disposed = false;
@@ -58,16 +54,11 @@ class PreferencesController {
   double? _courseTextScaleDraft;
   Timer? _appearanceTimer;
 
-  bool _hasCheckedAutoUpdate = false;
-  Timer? _autoUpdateTimer;
-
   int _timetableRebindEpoch = 0;
   Preferences? _cachedSectionsPrefs;
   int _cachedSectionsTimetableRev = -1;
   int _cachedSectionsDayKey = -1;
   List<SectionTime> _cachedActiveSections = const <SectionTime>[];
-
-  bool get hasCheckedAutoUpdate => _hasCheckedAutoUpdate;
 
   void notifyPrefs() {
     if (_disposed) return;
@@ -108,6 +99,7 @@ class PreferencesController {
     _preferences = loaded;
     _timetableRebindEpoch++;
     _cachedSectionsPrefs = null;
+    showExamsInScheduleNotifier.value = _preferences.showExamsInSchedule;
     attachStorageMonitor();
     if (_preferences.didResetFromCorruption) {
       _hints.emitStorageNotice('本地设置文件已损坏且无法恢复，已重置为默认设置');
@@ -122,14 +114,13 @@ class PreferencesController {
 
   Future<void> _commitPref(
     Future<void> Function() write, {
-    bool syncProxy = false,
     bool notifyPrefsChanged = true,
+    bool notifyAppearanceChanged = false,
   }) async {
     if (_disposed) return;
     final flushing = write();
-    if (syncProxy) syncUpdateProxy();
-    _onStateChanged();
     if (notifyPrefsChanged) notifyPrefs();
+    if (notifyAppearanceChanged) notifyAppearance();
     await flushing;
   }
 
@@ -217,26 +208,42 @@ class PreferencesController {
 
   Future<void> setShowTeacher(bool value) async {
     if (_preferences.showTeacher == value) return;
-    await _commitPref(() => _preferences.setShowTeacher(value));
-    notifyAppearance();
+    await _commitPref(
+      () => _preferences.setShowTeacher(value),
+      notifyPrefsChanged: false,
+      notifyAppearanceChanged: true,
+    );
   }
 
   Future<void> setShowLocation(bool value) async {
     if (_preferences.showLocation == value) return;
-    await _commitPref(() => _preferences.setShowLocation(value));
-    notifyAppearance();
+    await _commitPref(
+      () => _preferences.setShowLocation(value),
+      notifyPrefsChanged: false,
+      notifyAppearanceChanged: true,
+    );
   }
 
   Future<void> setShowScheduleRemarks(bool value) async {
     if (_preferences.showScheduleRemarks == value) return;
-    await _commitPref(() => _preferences.setShowScheduleRemarks(value));
-    notifyAppearance();
+    await _commitPref(
+      () => _preferences.setShowScheduleRemarks(value),
+      notifyPrefsChanged: false,
+      notifyAppearanceChanged: true,
+    );
   }
 
   Future<void> setShowExamsInSchedule(bool value) async {
     if (_preferences.showExamsInSchedule == value) return;
-    await _commitPref(() => _preferences.setShowExamsInSchedule(value));
-    notifyAppearance();
+    await _commitPref(
+      () {
+        final flushing = _preferences.setShowExamsInSchedule(value);
+        showExamsInScheduleNotifier.value = value;
+        return flushing;
+      },
+      notifyPrefsChanged: false,
+      notifyAppearanceChanged: true,
+    );
   }
 
   Future<void> setAutoRefresh(bool value) async {
@@ -384,7 +391,7 @@ class PreferencesController {
   }
 
   // ---------------------------------------------------------------------------
-  // 更新设置与自动检查
+  // 更新代理与自动检查偏好（纯持久化；执行状态机归属 UpdateFlowController）
   // ---------------------------------------------------------------------------
 
   String get selectedUpdateProxy => _preferences.selectedUpdateProxy;
@@ -392,112 +399,20 @@ class PreferencesController {
   List<String> get allUpdateProxies => _preferences.allUpdateProxies;
   bool get autoCheckUpdate => _preferences.autoCheckUpdate;
 
-  void syncUpdateProxy() {
-    if (_disposed) return;
-    _updateFlow.updateProxySelection(
-      selectedProxy: selectedUpdateProxy,
-      backupProxies: allUpdateProxies,
-    );
-  }
-
   Future<void> setSelectedUpdateProxy(String value) async {
     if (_preferences.selectedUpdateProxy == value.trim()) return;
-    await _commitPref(
-      () => _preferences.setSelectedUpdateProxy(value),
-      syncProxy: true,
-    );
+    await _commitPref(() => _preferences.setSelectedUpdateProxy(value));
   }
 
-  Future<void> addCustomUpdateProxy(String url) => _commitPref(
-    () => _preferences.addCustomUpdateProxy(url),
-    syncProxy: true,
-  );
+  Future<void> addCustomUpdateProxy(String url) =>
+      _commitPref(() => _preferences.addCustomUpdateProxy(url));
 
-  Future<void> removeCustomUpdateProxy(String url) => _commitPref(
-    () => _preferences.removeCustomUpdateProxy(url),
-    syncProxy: true,
-  );
+  Future<void> removeCustomUpdateProxy(String url) =>
+      _commitPref(() => _preferences.removeCustomUpdateProxy(url));
 
   Future<void> setAutoCheckUpdate(bool value) async {
     if (_preferences.autoCheckUpdate == value) return;
     await _commitPref(() => _preferences.setAutoCheckUpdate(value));
-  }
-
-  void cancelAutoUpdate() {
-    _autoUpdateTimer?.cancel();
-    _autoUpdateTimer = null;
-  }
-
-  void checkAutoUpdate({
-    required void Function(UpdateCheckResult result) onHasUpdate,
-    UpdateService? updateService,
-    Duration initialDelay = const Duration(seconds: 1),
-  }) {
-    if (_hasCheckedAutoUpdate || !autoCheckUpdate || _disposed) return;
-
-    var retryCount = 0;
-    late void Function(Duration delay) scheduleCheck;
-
-    Future<void> executeCheck() async {
-      if (_hasCheckedAutoUpdate || !autoCheckUpdate || _disposed) return;
-      try {
-        final result = updateService != null
-            ? await updateService.checkForUpdatesWithFallback(
-                currentVersion: appVersion,
-                selectedProxy: selectedUpdateProxy,
-                backupProxies: allUpdateProxies,
-              )
-            : await _updateFlow.checkForUpdates(
-                currentVersion: appVersion,
-                selectedProxy: selectedUpdateProxy,
-                backupProxies: allUpdateProxies,
-              );
-        if (_hasCheckedAutoUpdate || !autoCheckUpdate || _disposed) return;
-
-        if (result.status == UpdateStatus.hasUpdate) {
-          _hasCheckedAutoUpdate = true;
-          if (result.release != null) {
-            _updateFlow.setAvailableUpdate(
-              result: result,
-              selectedProxy: selectedUpdateProxy,
-              backupProxies: allUpdateProxies,
-            );
-            onHasUpdate(result);
-          }
-        } else if (result.status == UpdateStatus.noUpdate) {
-          _hasCheckedAutoUpdate = true;
-        } else if (result.status == UpdateStatus.networkError) {
-          if (retryCount < 2) {
-            retryCount++;
-            scheduleCheck(const Duration(seconds: 2));
-          } else {
-            _hasCheckedAutoUpdate = true;
-          }
-        } else {
-          _hasCheckedAutoUpdate = true;
-        }
-      } catch (_) {
-        if (_hasCheckedAutoUpdate || !autoCheckUpdate || _disposed) return;
-        if (retryCount < 2) {
-          retryCount++;
-          scheduleCheck(const Duration(seconds: 2));
-        } else {
-          _hasCheckedAutoUpdate = true;
-        }
-      }
-    }
-
-    scheduleCheck = (Duration delay) {
-      if (_disposed || _hasCheckedAutoUpdate || !autoCheckUpdate) return;
-      _autoUpdateTimer?.cancel();
-      if (delay == Duration.zero) {
-        unawaited(executeCheck());
-      } else {
-        _autoUpdateTimer = Timer(delay, executeCheck);
-      }
-    };
-
-    scheduleCheck(initialDelay);
   }
 
   // ---------------------------------------------------------------------------
@@ -519,7 +434,6 @@ class PreferencesController {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    cancelAutoUpdate();
     _appearanceTimer?.cancel();
     _appearanceTimer = null;
     _cellHeightDraft = null;
@@ -528,5 +442,6 @@ class PreferencesController {
     _detachStorageMonitor(_preferences);
     prefsNotifier.dispose();
     appearanceNotifier.dispose();
+    showExamsInScheduleNotifier.dispose();
   }
 }

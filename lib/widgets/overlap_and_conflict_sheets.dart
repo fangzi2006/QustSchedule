@@ -106,7 +106,7 @@ class _OverlapClusterSheet extends StatelessWidget {
           for (final item in cluster.items) ...<Widget>[
             _OverlapCourseRow(
               item: item,
-              showLocation: model.showLocation,
+              showLocation: model.prefs.showLocation,
               isPinned: item.instanceId == cluster.pinnedItem.instanceId,
               onPin: () async {
                 await model.scheduleOverlay.pinClusterInstance(
@@ -306,12 +306,13 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
   }
 
   Future<DateTime?> _openCalendar(DateTime current, String title) {
-    final termStart = widget.model.termStart ?? mondayOf(DateTime.now());
+    final termStart =
+        widget.model.scheduleState.termStart ?? mondayOf(DateTime.now());
     return showSemesterDatePicker(
       context,
       initialDate: current,
       termStart: termStart,
-      maxWeek: widget.model.maxWeek,
+      maxWeek: widget.model.scheduleState.maxWeek,
       title: title,
       hasCourseOnDate: (d) =>
           widget.model.scheduleState.previewDay(d).count > 0,

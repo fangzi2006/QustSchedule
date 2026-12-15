@@ -20,10 +20,6 @@ class AcademicController extends ChangeNotifier {
     required ExamCache examCache,
     required GradesCache gradesCache,
     required this._hints,
-    required this._fallbackTermIdReader,
-    required this._termsReader,
-    required this._termsSetter,
-    required this._isNeedLoginReader,
     AcademicService? academicService,
   }) : _service = service,
        _examCache = examCache,
@@ -41,14 +37,43 @@ class AcademicController extends ChangeNotifier {
   GradesCache _gradesCache;
   AcademicService _academicService;
   final HintNoticeController _hints;
-  final String Function() _fallbackTermIdReader;
-  final Terms? Function() _termsReader;
-  final void Function(Terms terms) _termsSetter;
-  final bool Function() _isNeedLoginReader;
+
+  String _scheduleTermId = '';
+  Terms? _knownTerms;
+  bool _sessionBlocked = false;
+
+  /// 当学业页在缺少课表学期上下文时自行拉取到学期列表时发出，供协调器单向同步至课表控制器。
+  final ValueNotifier<Terms?> fetchedTermsNotifier = ValueNotifier<Terms?>(
+    null,
+  );
 
   AcademicService get academicService => _academicService;
   ExamCache get examCache => _examCache;
   GradesCache get gradesCache => _gradesCache;
+
+  /// 由协调器单向注入当前课表学期与学期列表（零反向闭包依赖）。
+  void syncScheduleContext({String? termId, Terms? terms}) {
+    if (_disposed) return;
+    if (terms != null) {
+      _knownTerms = terms;
+    }
+    if (termId != null && _scheduleTermId != termId) {
+      _scheduleTermId = termId;
+      if (termId.isEmpty) {
+        _clearCurrentTermExams();
+      } else if (_loadedAcademicTerm == termId) {
+        _syncCurrentTermExams(termId, _exams);
+      } else if (_currentTermExamsTermId.isNotEmpty &&
+          _currentTermExamsTermId != termId) {
+        _clearCurrentTermExams();
+      }
+    }
+  }
+
+  /// 由协调器单向同步登录阻塞态（如进入 `AppStatus.needLogin`），阻止后台静默同步写入缓存或气泡。
+  void setSessionBlocked(bool blocked) {
+    _sessionBlocked = blocked;
+  }
 
   String _academicTermId = '';
   String _loadedAcademicTerm = '';
@@ -58,9 +83,8 @@ class AcademicController extends ChangeNotifier {
 
   String get academicTermId {
     if (_academicTermId.isNotEmpty) return _academicTermId;
-    final currentScheduleTerm = _fallbackTermIdReader();
-    if (currentScheduleTerm.isNotEmpty) return currentScheduleTerm;
-    final terms = _termsReader();
+    if (_scheduleTermId.isNotEmpty) return _scheduleTermId;
+    final terms = _knownTerms;
     if (terms != null && terms.currentId.isNotEmpty) {
       return terms.currentId;
     }
@@ -72,6 +96,9 @@ class AcademicController extends ChangeNotifier {
 
   List<ExamItem> _currentTermExams = const <ExamItem>[];
   String _currentTermExamsTermId = '';
+
+  String get currentTermExamsTermId => _currentTermExamsTermId;
+  List<ExamItem> get currentTermExams => _currentTermExams;
 
   /// 仅当当前课表学期的考试列表实际变化时递增，供周课表与小组件细粒度订阅。
   final ValueNotifier<int> currentTermExamsNotifier = ValueNotifier<int>(0);
@@ -86,8 +113,7 @@ class AcademicController extends ChangeNotifier {
 
   void _syncCurrentTermExams(String termId, List<ExamItem> exams) {
     if (termId.isEmpty) return;
-    final scheduleTerm = _fallbackTermIdReader();
-    if (scheduleTerm.isNotEmpty && scheduleTerm != termId) return;
+    if (_scheduleTermId.isNotEmpty && _scheduleTermId != termId) return;
     final sameList =
         _currentTermExamsTermId == termId &&
         listEquals(_currentTermExams, exams);
@@ -146,6 +172,7 @@ class AcademicController extends ChangeNotifier {
   bool _academicDataClearedForDebug = false;
   int _networkSyncedRevision = 0;
   Future<void>? _academicSync;
+  Future<void>? _activeUiLoadFuture;
   bool _disposed = false;
 
   Future<void>? get academicSyncForTest => _academicSync;
@@ -168,11 +195,12 @@ class AcademicController extends ChangeNotifier {
     }
   }
 
-  /// 切换学业查看学期。
+  /// 切换学业查看学期（立即同步通知顶栏与页面，再异步加载目标学期数据）。
   void setAcademicTerm(String termId) {
     if (_academicTermId == termId) return;
     _academicTermId = termId;
-    loadAcademicData(termId: termId);
+    if (!_disposed) notifyListeners();
+    unawaited(loadAcademicData(termId: termId));
   }
 
   /// 课表跨到新学期时，若学业页原本正跟随旧课表学期（而非刻意停在历史学期），
@@ -202,7 +230,7 @@ class AcademicController extends ChangeNotifier {
       if (_disposed ||
           seq != _academicLoadSeq ||
           syncRev != _networkSyncedRevision ||
-          _isNeedLoginReader()) {
+          _sessionBlocked) {
         return;
       }
       if (cachedExams != null || cachedGrades != null) {
@@ -235,12 +263,22 @@ class AcademicController extends ChangeNotifier {
     String? termId,
     bool forceRefresh = false,
     bool showHint = false,
-  }) => _syncTerm(
-    termId: termId,
-    forceRefresh: forceRefresh,
-    showHint: showHint,
-    silentAutoSync: false,
-  );
+  }) {
+    late final Future<void> tracked;
+    tracked =
+        _syncTerm(
+          termId: termId,
+          forceRefresh: forceRefresh,
+          showHint: showHint,
+          silentAutoSync: false,
+        ).whenComplete(() {
+          if (identical(_activeUiLoadFuture, tracked)) {
+            _activeUiLoadFuture = null;
+          }
+        });
+    _activeUiLoadFuture = tracked;
+    return tracked;
+  }
 
   /// 手动刷新当前学业数据。
   Future<void> refreshAcademicData({bool showHint = true}) => loadAcademicData(
@@ -260,16 +298,22 @@ class AcademicController extends ChangeNotifier {
       return _academicSync!;
     }
     if (_academicLoading && _loadingAcademicTerm == termId) {
-      return _academicSync ?? Future<void>.value();
+      return _activeUiLoadFuture ?? _academicSync ?? Future<void>.value();
     }
-    final future = _syncTerm(
-      termId: termId,
-      forceRefresh: true,
-      showHint: true,
-      silentAutoSync: true,
-    );
-    _academicSync = future;
-    return future;
+    late final Future<void> tracked;
+    tracked =
+        _syncTerm(
+          termId: termId,
+          forceRefresh: true,
+          showHint: true,
+          silentAutoSync: true,
+        ).whenComplete(() {
+          if (identical(_academicSync, tracked)) {
+            _academicSync = null;
+          }
+        });
+    _academicSync = tracked;
+    return tracked;
   }
 
   Future<void> _syncTerm({
@@ -294,12 +338,12 @@ class AcademicController extends ChangeNotifier {
     if (silentAutoSync) _activeQuietSyncTerm = target;
 
     bool canCache() =>
-        !_disposed && resetEpoch == _resetEpoch && !_isNeedLoginReader();
+        !_disposed && resetEpoch == _resetEpoch && !_sessionBlocked;
 
     bool canDriveUi() =>
         !_disposed &&
         resetEpoch == _resetEpoch &&
-        (!silentAutoSync || !_isNeedLoginReader()) &&
+        (!silentAutoSync || !_sessionBlocked) &&
         seq == _academicLoadSeq &&
         (!silentAutoSync || academicTermId == target);
 
@@ -308,7 +352,7 @@ class AcademicController extends ChangeNotifier {
     bool startedUiLoading = false;
     try {
       if (!silentAutoSync && target.isEmpty) {
-        final existingTerms = _termsReader();
+        final existingTerms = _knownTerms;
         if (existingTerms != null && existingTerms.currentId.isNotEmpty) {
           target = existingTerms.currentId;
           _academicTermId = target;
@@ -316,7 +360,8 @@ class AcademicController extends ChangeNotifier {
           try {
             final fetched = await _service.fetchTerms();
             if (!isStillValid()) return;
-            _termsSetter(fetched);
+            _knownTerms = fetched;
+            if (!_disposed) fetchedTermsNotifier.value = fetched;
             target = fetched.currentId;
             _academicTermId = target;
           } catch (_) {}
@@ -446,19 +491,21 @@ class AcademicController extends ChangeNotifier {
       );
 
       if (startedUiLoading) {
-        _academicLoading = false;
-        _loadingAcademicTerm = null;
         startedUiLoading = false;
+        if (viewingNow && seq == _academicLoadSeq) {
+          _academicLoading = false;
+          _loadingAcademicTerm = null;
+        }
       }
       if (viewingNow) notifyListeners();
 
-      if (_isNeedLoginReader()) {
-        if (drivesUi) _hints.clearAcademicHint();
+      if (_sessionBlocked) {
+        if (viewingNow) _hints.clearAcademicHint();
       } else if (changeMsg != null &&
           (silentAutoSync || outcome.error == null)) {
-        if (drivesUi) _hints.clearAcademicHint();
+        if (viewingNow) _hints.clearAcademicHint();
         _hints.showAcademicUpdateHint(changeMsg);
-      } else if (drivesUi) {
+      } else if (viewingNow) {
         if (outcome.error != null) {
           if (!silentAutoSync && outcome.needsRelogin) {
             // 手动加载遇到认证失效/熔断：常驻右上角气泡并提供「重新登录」入口，与课表页一致。
@@ -489,7 +536,8 @@ class AcademicController extends ChangeNotifier {
       if (!silentAutoSync && isStillValid()) {
         final needsRelogin = _isReloginRequiredError(e);
         if (needsRelogin) _academicNeedsRelogin = true;
-        final errMsg = _academicError ??= _describeAcademicError(e);
+        final errMsg = _describeAcademicError(e);
+        _academicError = errMsg;
         if (startedUiLoading) {
           _academicLoading = false;
           _loadingAcademicTerm = null;
@@ -511,7 +559,10 @@ class AcademicController extends ChangeNotifier {
       if (silentAutoSync && _activeQuietSyncTerm == target) {
         _activeQuietSyncTerm = null;
       }
-      if (startedUiLoading && !_disposed && seq == _academicLoadSeq) {
+      if (startedUiLoading &&
+          !_disposed &&
+          seq == _academicLoadSeq &&
+          (!silentAutoSync || academicTermId == target)) {
         _academicLoading = false;
         _loadingAcademicTerm = null;
         notifyListeners();
@@ -646,6 +697,8 @@ class AcademicController extends ChangeNotifier {
     _academicLoading = false;
     _loadingAcademicTerm = null;
     _activeQuietSyncTerm = null;
+    _scheduleTermId = '';
+    _knownTerms = null;
     _academicTermId = '';
     _loadedAcademicTerm = '';
     _exams = const <ExamItem>[];
@@ -655,6 +708,7 @@ class AcademicController extends ChangeNotifier {
     _academicError = null;
     _academicNeedsRelogin = false;
     _academicSync = null;
+    _activeUiLoadFuture = null;
     _networkSyncedRevision++;
     _hints.clearAcademicHint();
     _hints.clearAcademicUpdateHint();
@@ -673,6 +727,7 @@ class AcademicController extends ChangeNotifier {
     if (grades != null) _grades = grades;
     _isNotEvaluated = isNotEvaluated;
     if (termId.isNotEmpty) {
+      _scheduleTermId = termId;
       _academicTermId = termId;
       _loadedAcademicTerm = termId;
       if (exams != null) {
@@ -741,6 +796,7 @@ class AcademicController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    fetchedTermsNotifier.dispose();
     currentTermExamsNotifier.dispose();
     super.dispose();
   }

@@ -16,8 +16,8 @@ import 'schedule_overlay_controller.dart';
 
 /// 周次通知源：在 [ValueNotifier] 基础上支持同值强制重发。
 ///
-/// 手势翻页途中只改顶栏 `shownWeek`，停稳才回写 `model.week`。
-/// 若动画还没停稳（`model.week` 仍等于原周）用户就点「今」或选周切回原周，
+/// 手势翻页途中只改顶栏 `shownWeek`，停稳才回写 `model.scheduleState.week`。
+/// 若动画还没停稳（`model.scheduleState.week` 仍等于原周）用户就点「今」或选周切回原周，
 /// 目标值与 `_week` 相同；普通 [ValueNotifier] 会忽略同值赋值，这里显式广播。
 class WeekNotifier extends ValueNotifier<int> {
   WeekNotifier(super._value);
@@ -46,22 +46,35 @@ class ScheduleController extends ChangeNotifier {
   final ScheduleOverlayController _overlay;
   ScheduleOverlayController get overlayController => _overlay;
 
-  List<ExamItem> Function(String termId)? _currentTermExamsReader;
+  String _currentTermExamsTermId = '';
+  List<ExamItem> _currentTermExams = const <ExamItem>[];
 
-  /// 注入当前学期考试读取器（由 AppModel 绑定，与学业页历史学期浏览隔离）。
-  void bindCurrentTermExamsReader(
-    List<ExamItem> Function(String termId) reader,
-  ) {
-    _currentTermExamsReader = reader;
+  List<ExamItem> get _activeTermExams =>
+      (_prefs.showExamsInSchedule &&
+          _termId.isNotEmpty &&
+          _currentTermExamsTermId == _termId)
+      ? _currentTermExams
+      : const <ExamItem>[];
+
+  /// 由协调器单向推送当前学期的考试列表（零反向闭包依赖）。
+  void setCurrentTermExams(String termId, List<ExamItem> exams) {
+    if (_disposed) return;
+    final immutable = List<ExamItem>.unmodifiable(exams);
+    final unchanged =
+        _currentTermExamsTermId == termId &&
+        listEquals(_currentTermExams, immutable);
+    _currentTermExamsTermId = termId;
+    _currentTermExams = immutable;
+    if (!unchanged) {
+      syncExamWeekBound();
+    }
   }
 
   /// 当前学期考试或「显示考试」开关变动时，同步调整最大周次边界并推进投影缓存版本。
   void syncExamWeekBound() {
     if (_disposed || _schedule == null) return;
     final showExams = _prefs.showExamsInSchedule;
-    final exams = showExams && _termId.isNotEmpty
-        ? (_currentTermExamsReader?.call(_termId) ?? const <ExamItem>[])
-        : const <ExamItem>[];
+    final exams = _activeTermExams;
     final examInputChanged =
         _cachedShowExams != showExams || !identical(_cachedViewExams, exams);
     final nextMax = _computeEffectiveMaxWeek(_schedule);
@@ -74,7 +87,11 @@ class ScheduleController extends ChangeNotifier {
     _cachedShowExams = showExams;
     _cachedViewExams = exams;
     _invalidateWeekCaches();
-    if (maxChanged) notifyListeners();
+    if (maxChanged && !_suppressOverlayNotifications) {
+      notifyListeners();
+    } else if (maxChanged) {
+      _pendingBatchNotify = true;
+    }
   }
 
   DirtySyncDecision? _blockedSyncDecision;
@@ -114,6 +131,8 @@ class ScheduleController extends ChangeNotifier {
 
   Future<Schedule>? scheduleLoad;
   bool _disposed = false;
+  bool _suppressOverlayNotifications = false;
+  bool _pendingBatchNotify = false;
 
   int _dataRevision = 0;
 
@@ -141,10 +160,40 @@ class ScheduleController extends ChangeNotifier {
 
   void _onOverlayChanged() {
     if (_disposed) return;
+    if (_suppressOverlayNotifications) {
+      _pendingBatchNotify = true;
+      return;
+    }
     _maxWeek = _computeEffectiveMaxWeek(_schedule);
     if (_week > _maxWeek) _setWeek(_maxWeek);
     _invalidateWeekCaches();
     notifyListeners();
+  }
+
+  /// 批量合并「课表写入 + overlay 分桶激活 + 三方合并」的多次变更，
+  /// 待全部依赖状态就绪后仅发送一次 [notifyListeners]，杜绝半成品中间帧与连环重建。
+  Future<T> runOverlayBatch<T>(
+    Future<T> Function() action, {
+    bool Function()? shouldCommit,
+  }) async {
+    final alreadySuppressed = _suppressOverlayNotifications;
+    _suppressOverlayNotifications = true;
+    try {
+      return await action();
+    } finally {
+      if (!alreadySuppressed) {
+        _suppressOverlayNotifications = false;
+        final shouldNotify =
+            _pendingBatchNotify && !_disposed && (shouldCommit?.call() ?? true);
+        _pendingBatchNotify = false;
+        if (shouldNotify) {
+          _maxWeek = _computeEffectiveMaxWeek(_schedule);
+          if (_week > _maxWeek) _setWeek(_maxWeek);
+          _invalidateWeekCaches();
+          notifyListeners();
+        }
+      }
+    }
   }
 
   int _computeEffectiveMaxWeek(Schedule? schedule) {
@@ -167,9 +216,8 @@ class ScheduleController extends ChangeNotifier {
         termStart,
       );
       if (dayOverrideMax > maxW) maxW = dayOverrideMax;
-      if (_prefs.showExamsInSchedule && _termId.isNotEmpty) {
-        final exams =
-            _currentTermExamsReader?.call(_termId) ?? const <ExamItem>[];
+      final exams = _activeTermExams;
+      if (exams.isNotEmpty) {
         final examMax = maxExamWeekOf(exams, termStart);
         if (examMax > maxW) maxW = examMax;
       }
@@ -183,11 +231,15 @@ class ScheduleController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void clearBlockedSync() {
+  void clearBlockedSync({bool notify = true}) {
     if (_blockedSyncDecision == null && _blockedSyncSchedule == null) return;
     _blockedSyncDecision = null;
     _blockedSyncSchedule = null;
-    notifyListeners();
+    if (notify && !_suppressOverlayNotifications) {
+      notifyListeners();
+    } else if (_suppressOverlayNotifications) {
+      _pendingBatchNotify = true;
+    }
   }
 
   void _invalidateWeekCaches() {
@@ -201,9 +253,7 @@ class ScheduleController extends ChangeNotifier {
     final termStart = _termStart;
     final overlayRev = _overlay.revision;
     final showExams = _prefs.showExamsInSchedule;
-    final exams = showExams && _termId.isNotEmpty
-        ? (_currentTermExamsReader?.call(_termId) ?? const <ExamItem>[])
-        : const <ExamItem>[];
+    final exams = _activeTermExams;
     final examSections = exams.isEmpty
         ? const <SectionTime>[]
         : _prefs.activeSections;
@@ -259,6 +309,7 @@ class ScheduleController extends ChangeNotifier {
     Schedule schedule, {
     required String baseUrl,
     bool resetToTodayIfNeeded = true,
+    bool notify = true,
   }) {
     final previousTermId = _termId;
     _schedule = schedule;
@@ -275,21 +326,31 @@ class ScheduleController extends ChangeNotifier {
     unawaited(saveScheduleCache(schedule, baseUrl: baseUrl));
     _lastFetchedAt = DateTime.now();
     _invalidateWeekCaches();
-    notifyListeners();
+    if (notify && !_suppressOverlayNotifications) {
+      notifyListeners();
+    } else {
+      _pendingBatchNotify = true;
+    }
   }
 
-  void applyCachedSchedule(CachedSchedule cached) {
+  void applyCachedSchedule(CachedSchedule cached, {bool notify = true}) {
     _schedule = cached.schedule;
     _termId = cached.schedule.termId;
     _lastFetchedAt = cached.fetchedAt;
     applyCalendar(cached.schedule);
     _invalidateWeekCaches();
-    notifyListeners();
+    if (notify && !_suppressOverlayNotifications) {
+      notifyListeners();
+    } else {
+      _pendingBatchNotify = true;
+    }
   }
 
   void clearForSchoolReset() {
     scheduleLoad = null;
     refreshingNotifier.value = false;
+    _blockedSyncDecision = null;
+    _blockedSyncSchedule = null;
     _schedule = null;
     _terms = null;
     _termId = '';
@@ -301,6 +362,8 @@ class ScheduleController extends ChangeNotifier {
   void resetOnSignOut() {
     scheduleLoad = null;
     refreshingNotifier.value = false;
+    _blockedSyncDecision = null;
+    _blockedSyncSchedule = null;
     _schedule = null;
     _terms = null;
     _termId = '';
@@ -334,6 +397,8 @@ class ScheduleController extends ChangeNotifier {
 
   String get weekRange =>
       _termStart == null ? '' : weekRangeLabel(_termStart!, _week);
+
+  int get weekEntryCount => resolvedWeekFor(_week).items.length;
 
   List<ScheduleRemark> get scheduleRemarks =>
       _schedule?.remarks ?? const <ScheduleRemark>[];

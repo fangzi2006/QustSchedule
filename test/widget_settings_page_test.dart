@@ -752,7 +752,7 @@ void main() {
       await tester.tap(find.text('紧凑'));
       await tester.pumpAndSettle();
       expect(
-        model.widgetStyleOf(DesktopWidgetKind.today).density,
+        model.prefs.widgetStyleOf(DesktopWidgetKind.today).density,
         WidgetDensity.compact,
       );
 
@@ -762,9 +762,12 @@ void main() {
       await tester.tap(find.text('纯净透明'));
       await tester.pumpAndSettle();
       expect(find.text('卡片圆角'), findsNothing);
-      expect(model.widgetStyleOf(DesktopWidgetKind.today).backgroundOpacity, 0);
       expect(
-        model.widgetStyleOf(DesktopWidgetKind.today).density,
+        model.prefs.widgetStyleOf(DesktopWidgetKind.today).backgroundOpacity,
+        0,
+      );
+      expect(
+        model.prefs.widgetStyleOf(DesktopWidgetKind.today).density,
         WidgetDensity.compact,
       );
 
@@ -789,7 +792,9 @@ void main() {
       expect(service.buildSnapshotCalls, buildsBeforeDrag + 1);
 
       // 恢复默认样式 → 弹 SnackBar 并支持一键撤销。
-      final styleBeforeReset = model.widgetStyleOf(DesktopWidgetKind.today);
+      final styleBeforeReset = model.prefs.widgetStyleOf(
+        DesktopWidgetKind.today,
+      );
       await tester.scrollUntilVisible(
         find.text('恢复「今日课表」默认样式'),
         200,
@@ -798,13 +803,16 @@ void main() {
       await tester.tap(find.text('恢复「今日课表」默认样式'));
       await tester.pumpAndSettle();
       expect(
-        model.widgetStyleOf(DesktopWidgetKind.today),
+        model.prefs.widgetStyleOf(DesktopWidgetKind.today),
         DesktopWidgetStyle.defaultsFor(DesktopWidgetKind.today),
       );
       expect(find.text('撤销'), findsOneWidget);
       await tester.tap(find.text('撤销'));
       await tester.pumpAndSettle();
-      expect(model.widgetStyleOf(DesktopWidgetKind.today), styleBeforeReset);
+      expect(
+        model.prefs.widgetStyleOf(DesktopWidgetKind.today),
+        styleBeforeReset,
+      );
 
       // 切换到「下一节课」：验证不合理的「已结束课程」「信息密度」「显示顶部标题栏」均已移除。
       final buildsBeforeTabSwitch = service.buildSnapshotCalls;
@@ -1713,7 +1721,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(
-          model.widgetStyleOf(DesktopWidgetKind.today).backgroundOpacity,
+          model.prefs.widgetStyleOf(DesktopWidgetKind.today).backgroundOpacity,
           greaterThan(0.2),
         );
 

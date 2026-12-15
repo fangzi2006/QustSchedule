@@ -63,12 +63,12 @@ class SettingsPage extends StatelessWidget {
     // 用户在设置页里翻两页，却因为后台刷新了一次课表而白白重建一遍；
     // 点进子页面时那一帧尤其明显。
     //
-    // [model.prefsNotifier] 只在设置页关心的东西真变了时才发通知。
+    // [model.prefs.prefsNotifier] 只在设置页关心的东西真变了时才发通知。
     return ListenableBuilder(
-      listenable: model.prefsNotifier,
+      listenable: model.prefs.prefsNotifier,
       builder: (context, _) {
         final theme = Theme.of(context);
-        final active = model.activeTimetable;
+        final active = model.prefs.activeTimetable;
         final showAndroidSection =
             defaultTargetPlatform == TargetPlatform.android &&
             (reminders != null || desktopWidgets != null);
@@ -100,9 +100,9 @@ class SettingsPage extends StatelessWidget {
                       leading: const Icon(Icons.date_range_rounded, size: 20),
                       title: const Text('学期周次校准'),
                       subtitle: Text(
-                        model.termStart == null
+                        model.scheduleState.termStart == null
                             ? '未定位'
-                            : '今天第 ${model.currentWeekOfToday} 周 · 第 1 周 ${formatIsoDate(model.termStart!)} 起',
+                            : '今天第 ${model.scheduleState.currentWeekOfToday} 周 · 第 1 周 ${formatIsoDate(model.scheduleState.termStart!)} 起',
                       ),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () => showCalibrateSheet(context, model),
@@ -112,20 +112,22 @@ class SettingsPage extends StatelessWidget {
                       secondary: const Icon(Icons.sync_rounded, size: 20),
                       title: const Text('自动同步课表与学业'),
                       subtitle: const Text('打开 App 时自动同步数据'),
-                      value: model.autoRefresh,
-                      onChanged: model.setAutoRefresh,
+                      value: model.prefs.autoRefresh,
+                      onChanged: model.prefs.setAutoRefresh,
                     ),
-                    if (model.autoRefresh) ...<Widget>[
+                    if (model.prefs.autoRefresh) ...<Widget>[
                       const Divider(height: 0, indent: 56),
                       ListTile(
                         leading: const Icon(Icons.timer_outlined, size: 20),
                         title: const Text('最小同步间隔'),
                         subtitle: Text(
-                          _formatInterval(model.autoRefreshIntervalMinutes),
+                          _formatInterval(
+                            model.prefs.autoRefreshIntervalMinutes,
+                          ),
                         ),
                         trailing: _IntervalStepper(
-                          value: model.autoRefreshIntervalMinutes,
-                          onChanged: model.setAutoRefreshIntervalMinutes,
+                          value: model.prefs.autoRefreshIntervalMinutes,
+                          onChanged: model.prefs.setAutoRefreshIntervalMinutes,
                         ),
                       ),
                     ],
@@ -175,7 +177,7 @@ class SettingsPage extends StatelessWidget {
                       leading: const Icon(Icons.link_rounded, size: 20),
                       title: const Text('教务地址'),
                       subtitle: Text(
-                        model.schoolBaseUrl,
+                        model.session.schoolBaseUrl,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -225,8 +227,8 @@ class SettingsPage extends StatelessWidget {
                       secondary: const Icon(Icons.autorenew_rounded, size: 20),
                       title: const Text('自动检查新版本'),
                       subtitle: const Text('启动应用时检测是否有新版本安装包'),
-                      value: model.autoCheckUpdate,
-                      onChanged: model.setAutoCheckUpdate,
+                      value: model.prefs.autoCheckUpdate,
+                      onChanged: model.prefs.setAutoCheckUpdate,
                     ),
                     const Divider(height: 0, indent: 56),
                     ListTile(
@@ -273,13 +275,15 @@ class SettingsPage extends StatelessWidget {
   ///
   /// 不能只看姓名：Cookie 免登时姓名可能读不到（课表照样能取）。
   String get _accountTitle {
-    if (model.studentName.isNotEmpty) return model.studentName;
+    if (model.session.studentName.isNotEmpty) return model.session.studentName;
     return model.signedIn ? '已登录' : '未登录';
   }
 
   String get _accountSubtitle {
-    if (model.studentId.isNotEmpty) return '学号 ${model.studentId}';
-    if (model.username.isNotEmpty) return model.username;
+    if (model.session.studentId.isNotEmpty) {
+      return '学号 ${model.session.studentId}';
+    }
+    if (model.session.username.isNotEmpty) return model.session.username;
     return model.signedIn ? '已连接教务系统' : '尚未登录';
   }
 
@@ -635,8 +639,8 @@ class _ReminderAndWidgetCardState extends State<_ReminderAndWidgetCard>
               ),
               title: const Text('课程提醒'),
               subtitle: Text(
-                model.reminderEnabled
-                    ? '已开启 · 提前 ${model.reminderLeadMinutes} 分钟'
+                model.prefs.reminderEnabled
+                    ? '已开启 · 提前 ${model.prefs.reminderLeadMinutes} 分钟'
                     : '未开启',
               ),
               trailing: const Icon(Icons.chevron_right_rounded),

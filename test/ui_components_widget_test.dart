@@ -457,8 +457,8 @@ void main() {
 
       // 设置页最小更新间隔加减号（无边框加减号、无阴影、位于可滚动容器内）：按住滑动取消按压态且不触发步进。
       final settingsModel = buildModel();
-      await settingsModel.setAutoRefresh(true);
-      final beforeInterval = settingsModel.autoRefreshIntervalMinutes;
+      await settingsModel.prefs.setAutoRefresh(true);
+      final beforeInterval = settingsModel.prefs.autoRefreshIntervalMinutes;
       await tester.pumpWidget(
         MaterialApp(
           theme: buildLightTheme(),
@@ -491,7 +491,7 @@ void main() {
       expect(buttonMaxScale(addBtn), lessThan(1.03));
       await addGesture.up();
       await tester.pumpAndSettle();
-      expect(settingsModel.autoRefreshIntervalMinutes, beforeInterval);
+      expect(settingsModel.prefs.autoRefreshIntervalMinutes, beforeInterval);
 
       // 固定位置按钮：滑走时仍保持原有按住放大效果。
       await tester.pumpWidget(
@@ -663,12 +663,12 @@ void main() {
         // 1. 作息时间表列表卡片右侧更多按钮：短按与长按均只展开菜单而不跳转编辑页。
         final model = buildModel();
         model.hydrateForTest(schedule: sparseSchedule(), week: 1);
-        await model.upsertTimetable(
+        await model.prefs.upsertTimetable(
           Timetable(
             id: 'extra-winter',
             name: '冬季作息',
             effectiveFrom: DateTime(2026, 10, 1),
-            sections: model.activeTimetable!.sections,
+            sections: model.prefs.activeTimetable!.sections,
           ),
         );
 
@@ -753,7 +753,7 @@ void main() {
 
         // 3. 教务地址页内置默认地址无删除按钮；自定义地址右侧删除按钮只弹「删除教务地址」，不触发「切换教务地址」。
         final schoolModel = buildModel();
-        await schoolModel.addSchool('https://jw2.example.edu.cn/jwglxt');
+        await schoolModel.prefs.addSchool('https://jw2.example.edu.cn/jwglxt');
         await tester.pumpWidget(
           MaterialApp(
             theme: buildLightTheme(),
@@ -772,10 +772,10 @@ void main() {
 
         // 4. 更新代理页自定义节点右侧删除按钮只弹「删除代理」，不切换所选代理。
         final proxyModel = buildModel();
-        await proxyModel.addCustomUpdateProxy(
+        await proxyModel.prefs.addCustomUpdateProxy(
           'https://custom-proxy.example.com/',
         );
-        final beforeProxy = proxyModel.selectedUpdateProxy;
+        final beforeProxy = proxyModel.prefs.selectedUpdateProxy;
         await tester.pumpWidget(
           MaterialApp(
             theme: buildLightTheme(),
@@ -790,7 +790,7 @@ void main() {
         await tester.tap(deleteProxyBtn);
         await tester.pumpAndSettle();
         expect(find.text('删除代理'), findsOneWidget);
-        expect(proxyModel.selectedUpdateProxy, beforeProxy);
+        expect(proxyModel.prefs.selectedUpdateProxy, beforeProxy);
       } finally {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(SystemChannels.platform, null);

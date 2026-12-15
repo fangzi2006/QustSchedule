@@ -85,9 +85,12 @@ class ScheduleService {
 
   ScheduleBackend? _client;
   Future<ScheduleBackend>? _clientFlight;
+  bool _clientFlightLoadCookies = true;
+  bool _disposed = false;
 
-  /// 单 flight：进行中的取课表任务。
-  Future<Schedule>? _inFlight;
+  /// 按学期分桶的单 flight：进行中的取课表任务（不同 termId 互不串用）。
+  final Map<String, Future<Schedule>> _inFlightByTerm =
+      <String, Future<Schedule>>{};
 
   /// 登录遇到验证码时暂存本次凭据，待验证码提交成功后按用户意愿持久化。
   ({Credentials credentials, bool remember})? _pendingSignIn;
@@ -191,7 +194,7 @@ class ScheduleService {
     _client?.close();
     _client = null;
     _clientFlight = null;
-    _inFlight = null;
+    _inFlightByTerm.clear();
     _reloginFlight = null;
     _reloginStageNotified = false;
     _sessionVersion++;
@@ -207,10 +210,11 @@ class ScheduleService {
 
   /// 释放底层传输。之后本实例不再可用。
   void dispose() {
+    _disposed = true;
     _client?.close();
     _client = null;
     _clientFlight = null;
-    _inFlight = null;
+    _inFlightByTerm.clear();
     _reloginFlight = null;
     _reloginStageNotified = false;
     _sessionVersion++;
@@ -226,7 +230,7 @@ class ScheduleService {
     _client?.close();
     _client = null;
     _clientFlight = null;
-    _inFlight = null;
+    _inFlightByTerm.clear();
     _reloginFlight = null;
     _reloginStageNotified = false;
     _sessionVersion++;
@@ -430,7 +434,7 @@ class ScheduleService {
     }
     if (state is WebLoginState) {
       _restore(client, rollback);
-      _autoLoginFailures.add(DateTime.now());
+      _appendAutoLoginFailure(reason: ErrorCode.webLoginRequired.wire);
       throw AcademicError(
         ErrorCode.webLoginRequired,
         '教务系统要求先完成网页统一认证，暂不支持自动登录',
@@ -438,7 +442,7 @@ class ScheduleService {
     }
     if (state is! AuthenticatedState) {
       _restore(client, rollback);
-      _autoLoginFailures.add(DateTime.now());
+      _appendAutoLoginFailure(reason: 'incomplete:${state.runtimeType}');
       throw AcademicError(
         ErrorCode.sessionExpired,
         '自动登录未完成（${state.runtimeType}）',
@@ -471,10 +475,11 @@ class ScheduleService {
     CookieStoreSnapshot? preloadedSnapshot,
     bool hasPreloadedSnapshot = false,
   }) async {
+    if (_disposed) return null;
     final snapshot = hasPreloadedSnapshot
         ? preloadedSnapshot
         : await cookieStorage.load();
-    if (snapshot == null) return null;
+    if (_disposed || snapshot == null) return null;
     if (!sameSchool(snapshot.baseUrl, _baseUrl)) {
       await cookieStorage.clear();
       return null;
@@ -490,12 +495,13 @@ class ScheduleService {
   // 入口二：取课表（Cookie 优先，失效回退登录——需求 2）
   // -------------------------------------------------------------------------
 
-  /// 取课表。并发调用共享同一次任务（单 flight）。
+  /// 取课表。同学期并发调用共享同一次任务（按 termId 分桶单 flight）。
   Future<Schedule> getSchedule({
     String? termId,
     bool reportReloginStage = true,
   }) {
-    final pending = _inFlight;
+    final key = termId ?? '';
+    final pending = _inFlightByTerm[key];
     if (pending != null) {
       if (_reloginFlight != null) {
         _promoteReloginStageIfNeeded(reportReloginStage);
@@ -506,9 +512,11 @@ class ScheduleService {
       termId: termId,
       reportReloginStage: reportReloginStage,
     );
-    _inFlight = task;
+    _inFlightByTerm[key] = task;
     return task.whenComplete(() {
-      if (_inFlight == task) _inFlight = null;
+      if (identical(_inFlightByTerm[key], task)) {
+        _inFlightByTerm.remove(key);
+      }
     });
   }
 
@@ -611,13 +619,32 @@ class ScheduleService {
 
   /// 用 Cookie 恢复会话后补齐身份信息。
   ///
-  /// 课表接口不返回"我是谁"，所以冷启动免登时 `sessionInfo` 里的姓名学号是空的。
+  /// 课表接口不返回"我是谁"，所以冷启动免登时 `sessionInfo` 里的姓名学号是空的；
+  /// 缓存命中路径下 `_client` 尚未创建，此处按需构建并校验版本防过期引用。
   /// 失败不影响课表，静默忽略即可。
   Future<void> ensureIdentity() async {
-    final client = _client;
-    if (client == null) return;
-    if (client.session.authenticated) return;
-    await _waitForRelogin();
+    if (_disposed) return;
+    final existing = _client;
+    if (existing != null && existing.session.authenticated) return;
+    try {
+      await _waitForRelogin();
+    } catch (_) {
+      return;
+    }
+    if (_disposed) return;
+    final versionAtStart = _sessionVersion;
+    final ScheduleBackend client;
+    try {
+      client = await _ensureClient();
+    } catch (_) {
+      return;
+    }
+    if (_disposed ||
+        _sessionVersion != versionAtStart ||
+        !identical(_client, client) ||
+        client.session.authenticated) {
+      return;
+    }
     try {
       await client.checkSession();
     } catch (_) {
@@ -640,7 +667,7 @@ class ScheduleService {
     _client?.close();
     _client = null;
     _clientFlight = null;
-    _inFlight = null;
+    _inFlightByTerm.clear();
     _reloginFlight = null;
     _reloginStageNotified = false;
     _sessionVersion++;
@@ -713,22 +740,39 @@ class ScheduleService {
   }
 
   Future<ScheduleBackend> _ensureClient({bool loadCookies = true}) {
+    if (_disposed) {
+      return Future<ScheduleBackend>.error(
+        const AcademicError(ErrorCode.cancelled, '服务已释放'),
+      );
+    }
     final existing = _client;
     if (existing != null) return Future.value(existing);
     final pending = _clientFlight;
-    if (pending != null) return pending;
+    if (pending != null && (_clientFlightLoadCookies || !loadCookies)) {
+      return pending;
+    }
     final task = _createClient(loadCookies: loadCookies);
     _clientFlight = task;
+    _clientFlightLoadCookies = loadCookies;
     return task.whenComplete(() {
-      if (_clientFlight == task) _clientFlight = null;
+      if (identical(_clientFlight, task)) _clientFlight = null;
     });
   }
 
   Future<ScheduleBackend> _createClient({bool loadCookies = true}) async {
+    final versionAtStart = _sessionVersion;
+    final baseUrlAtStart = _baseUrl;
     final snapshot = loadCookies ? await bootstrap() : null;
+    if (_disposed ||
+        _sessionVersion != versionAtStart ||
+        _baseUrl != baseUrlAtStart) {
+      throw const AcademicError(ErrorCode.cancelled, '会话已重置或服务已释放');
+    }
+    final existing = _client;
+    if (existing != null) return existing;
     final client = backendFactory(
       ZfClientConfig(
-        baseUrl: _baseUrl,
+        baseUrl: baseUrlAtStart,
         endpoints: qustZfEndpoints,
         cookies: snapshot,
         requestTimeoutMs: 10000,
@@ -773,7 +817,7 @@ class ScheduleService {
 
   /// 仅对真实登录/认证失败计次：
   /// - 密码错误（invalidCredentials）立刻熔断防锁号；
-  /// - 验证码校验失败/统一认证拦截计入 10 分钟窗口；
+  /// - 验证码校验失败/统一认证拦截计入 10 分钟窗口，达阈值即刻打开熔断并埋点；
   /// - 一切网络/超时/5xx/403/劫持/页面残缺/验证无法确认/取消永不计次。
   void _recordAutoLoginFailure(Object error) {
     final academic = asAcademicError(error);
@@ -785,11 +829,7 @@ class ScheduleService {
       return;
     }
     if (_isRealAuthFailure(academic)) {
-      _autoLoginFailures.add(DateTime.now());
-      onDebugEvent?.call('relogin:failure-recorded', <String, Object?>{
-        'code': academic.code.wire,
-        'windowFailures': _autoLoginFailures.length,
-      });
+      _appendAutoLoginFailure(reason: academic.code.wire);
     }
   }
 
@@ -799,7 +839,26 @@ class ScheduleService {
       return;
     }
     _lastFailureRecordedReloginEpoch = reloginEpoch;
-    _autoLoginFailures.add(DateTime.now());
+    _appendAutoLoginFailure(reason: 'postRetrySessionExpired');
+  }
+
+  void _appendAutoLoginFailure({required String reason}) {
+    final now = DateTime.now();
+    _autoLoginFailures.removeWhere(
+      (at) => now.difference(at) > autoLoginWindow,
+    );
+    _autoLoginFailures.add(now);
+    onDebugEvent?.call('relogin:failure-recorded', <String, Object?>{
+      'code': reason,
+      'windowFailures': _autoLoginFailures.length,
+    });
+    if (!_breakerOpen && _autoLoginFailures.length >= autoLoginLimit) {
+      _breakerOpen = true;
+      onDebugEvent?.call('relogin:breaker-opened', <String, Object?>{
+        'reason': reason,
+        'windowFailures': _autoLoginFailures.length,
+      });
+    }
   }
 
   /// 自动重登且紧接着的业务请求成功拿到数据，清空窗口内历史失败计数。

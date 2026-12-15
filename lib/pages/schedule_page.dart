@@ -61,7 +61,7 @@ class _SchedulePageState extends State<SchedulePage> {
 
   /// 顶栏"第 N 周"此刻该显示哪一周 —— **只负责显示**。
   ///
-  /// 为什么不直接读 `model.week`：`week` 是"落定"的结果，而滑动时画面翻过
+  /// 为什么不直接读 `model.scheduleState.week`：`week` 是"落定"的结果，而滑动时画面翻过
   /// 半页就已经换了一周。翻到一半就 `goToWeek()`，整个课表页（已建页面的网格
   /// 布局、AppBar、右下角按钮）都要在同一帧里重建一遍 —— 实测这正是快速连滑
   /// 时最大的一次掉帧（同一帧正常 3~5ms，带上整页重建是 100ms 量级）。
@@ -69,12 +69,12 @@ class _SchedulePageState extends State<SchedulePage> {
   /// 所以拆成两件事：
   ///  - 显示：跟着手势走的轻量值，只在**跨过一页**那一刻变一次，
   ///    只重建顶栏与右下角按钮这两个小部件；
-  ///  - 状态：`model.week` 留到停稳后再写（见 `_WeekPagerState._settleToPage`）。
+  ///  - 状态：`model.scheduleState.week` 留到停稳后再写（见 `_WeekPagerState._settleToPage`）。
   final ValueNotifier<int> _shownWeek = ValueNotifier<int>(1);
 
   /// 当前可见课表网格实际使用的单节行高（自动铺满模式下为动态计算值）。
   late final ValueNotifier<double> _effectiveCellHeight = ValueNotifier<double>(
-    widget.model.cellHeight,
+    widget.model.prefs.cellHeight,
   );
 
   bool _effectiveHeightUpdateScheduled = false;
@@ -92,19 +92,19 @@ class _SchedulePageState extends State<SchedulePage> {
     ]);
     _refreshListenable = Listenable.merge(<Listenable>[
       model.routeNotifier,
-      model.refreshingNotifier,
+      model.scheduleState.refreshingNotifier,
     ]);
     _bodyListenable = Listenable.merge(<Listenable>[
       model.routeNotifier,
       model.scheduleState,
-      model.prefsNotifier,
+      model.prefs.prefsNotifier,
       model.prefs.appearanceNotifier,
       model.academic.currentTermExamsNotifier,
     ]);
     _popupListenable = Listenable.merge(<Listenable>[
       model.hints,
       model.routeNotifier,
-      model.refreshingNotifier,
+      model.scheduleState.refreshingNotifier,
     ]);
   }
 
@@ -128,9 +128,9 @@ class _SchedulePageState extends State<SchedulePage> {
   void initState() {
     super.initState();
     _initListenables();
-    _shownWeek.value = model.week;
+    _shownWeek.value = model.scheduleState.week;
     // 只听周次通知：换周不该让整张课表重建（内容没变）。
-    model.weekNotifier.addListener(_syncShownWeek);
+    model.scheduleState.weekNotifier.addListener(_syncShownWeek);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       widget.model.checkAutoUpdate(
         onHasUpdate: (_) {
@@ -145,17 +145,17 @@ class _SchedulePageState extends State<SchedulePage> {
   void didUpdateWidget(covariant SchedulePage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.model != widget.model) {
-      oldWidget.model.weekNotifier.removeListener(_syncShownWeek);
+      oldWidget.model.scheduleState.weekNotifier.removeListener(_syncShownWeek);
       _initListenables();
-      _shownWeek.value = model.week;
-      model.weekNotifier.addListener(_syncShownWeek);
+      _shownWeek.value = model.scheduleState.week;
+      model.scheduleState.weekNotifier.addListener(_syncShownWeek);
     }
   }
 
   @override
   void dispose() {
-    widget.model.cancelAutoUpdate();
-    model.weekNotifier.removeListener(_syncShownWeek);
+    widget.model.updateFlow.cancelAutoUpdate();
+    model.scheduleState.weekNotifier.removeListener(_syncShownWeek);
     _shownWeek.dispose();
     _effectiveCellHeight.dispose();
     super.dispose();
@@ -164,7 +164,9 @@ class _SchedulePageState extends State<SchedulePage> {
   /// 外部改了周次（刷新 / 校准 / 回到前台 / 点箭头 / 选周）→ 顶栏跟上。
   /// 手势期间的跨页由 pager 直接写 `_shownWeek`，不走这里。
   void _syncShownWeek() {
-    if (_shownWeek.value != model.week) _shownWeek.value = model.week;
+    if (_shownWeek.value != model.scheduleState.week) {
+      _shownWeek.value = model.scheduleState.week;
+    }
   }
 
   @override
@@ -176,7 +178,8 @@ class _SchedulePageState extends State<SchedulePage> {
         titleSpacing: 4,
         title: ListenableBuilder(
           listenable: _titleListenable,
-          builder: (BuildContext context, _) => model.schedule == null
+          builder: (BuildContext context, _) =>
+              model.scheduleState.schedule == null
               ? const SizedBox.shrink()
               : _WeekBar(model: model, week: _shownWeek),
         ),
@@ -186,7 +189,8 @@ class _SchedulePageState extends State<SchedulePage> {
             listenable: _refreshListenable,
             builder: (BuildContext context, _) {
               final canRefresh =
-                  model.status == AppStatus.ready && !model.refreshing;
+                  model.status == AppStatus.ready &&
+                  !model.scheduleState.refreshing;
               return Padding(
                 padding: const EdgeInsets.only(right: 6),
                 child: TactileIconButton(
@@ -246,7 +250,9 @@ class _SchedulePageState extends State<SchedulePage> {
         return _WeekPager(
           // 换学期 / 节数变化时整体重建：PageController 的 initialPage
           // 只在创建时有效，重建比手动纠正页码可靠。
-          key: ValueKey<String>('${model.termId}:${model.maxWeek}'),
+          key: ValueKey<String>(
+            '${model.scheduleState.termId}:${model.scheduleState.maxWeek}',
+          ),
           model: model,
           shownWeek: _shownWeek,
           onEffectiveCellHeightChanged: _reportEffectiveCellHeight,
@@ -257,7 +263,7 @@ class _SchedulePageState extends State<SchedulePage> {
 
 /// 右下角"今"按钮：看非本周时出现，点一下回到今天所在周。
 ///
-/// 跟着 [week]（当前显示的那一周）走而不是 `model.week`：滑动跨过一页它就该
+/// 跟着 [week]（当前显示的那一周）走而不是 `model.scheduleState.week`：滑动跨过一页它就该
 /// 跟着浮出/收起，不必等停稳后整页重建。
 class _TodayFab extends StatelessWidget {
   const _TodayFab({required this.model, required this.week});
@@ -279,7 +285,8 @@ class _TodayFab extends StatelessWidget {
 
   Widget _build(BuildContext context, int shown) {
     final show =
-        model.status == AppStatus.ready && shown != model.currentWeekOfToday;
+        model.status == AppStatus.ready &&
+        shown != model.scheduleState.currentWeekOfToday;
     final scheme = Theme.of(context).colorScheme;
     return Positioned(
       right: 16,
@@ -300,7 +307,7 @@ class _TodayFab extends StatelessWidget {
               filled: false,
               tooltip: '回到本周',
               enabled: show,
-              onTap: model.goToThisWeek,
+              onTap: model.scheduleState.goToThisWeek,
               child: Container(
                 width: 46,
                 height: 46,
@@ -660,8 +667,8 @@ class _WeekBar extends StatelessWidget {
 
   Widget _buildBar(BuildContext context, int shownWeek) {
     final theme = Theme.of(context);
-    // 日期范围按"显示的那一周"算，而不是 model.week：滑动跨页时它要跟着变。
-    final start = model.termStart;
+    // 日期范围按"显示的那一周"算，而不是 model.scheduleState.week：滑动跨页时它要跟着变。
+    final start = model.scheduleState.termStart;
     final range = start == null ? '' : weekRangeLabel(start, shownWeek);
     // 三个东西整体当成一块：[←][第 N 周][→]，靠左排。
     // 外面套 FittedBox：小屏 + 大字号（或等宽字体）下这块可能比标题栏还宽，
@@ -678,7 +685,7 @@ class _WeekBar extends StatelessWidget {
               icon: const Icon(Icons.chevron_left_rounded),
               tooltip: '上一周',
               onPressed: shownWeek > 1
-                  ? () => model.goToWeek(shownWeek - 1)
+                  ? () => model.scheduleState.goToWeek(shownWeek - 1)
                   : null,
             ),
             const SizedBox(width: 4),
@@ -705,7 +712,7 @@ class _WeekBar extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        ' / 共 ${model.maxWeek} 周',
+                        ' / 共 ${model.scheduleState.maxWeek} 周',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.hintColor,
                         ),
@@ -732,8 +739,8 @@ class _WeekBar extends StatelessWidget {
             TactileIconButton(
               icon: const Icon(Icons.chevron_right_rounded),
               tooltip: '下一周',
-              onPressed: shownWeek < model.maxWeek
-                  ? () => model.goToWeek(shownWeek + 1)
+              onPressed: shownWeek < model.scheduleState.maxWeek
+                  ? () => model.scheduleState.goToWeek(shownWeek + 1)
                   : null,
             ),
           ],
@@ -753,7 +760,7 @@ class _WeekBar extends StatelessWidget {
 ///  - **慢慢松开就近吸附**：拖过半页才翻，没到半页回原页。
 ///  - **按住不打断**：按下 / 抬起不改位置，只有真的拖起来才接管。
 ///  - **手势期间不写 model**：跨过一页只更新 [shownWeek]（只重建顶栏），
-///    周次停稳后才写回 `model.week` —— 否则每翻一页都要整页重建一次。
+///    周次停稳后才写回 `model.scheduleState.week` —— 否则每翻一页都要整页重建一次。
 class _WeekPager extends StatefulWidget {
   const _WeekPager({
     super.key,
@@ -779,7 +786,10 @@ const Duration _flipDuration = Duration(milliseconds: 180);
 
 class _WeekPagerState extends State<_WeekPager> {
   late final WeekPagerController _controller = WeekPagerController(
-    initialPage: (widget.model.week - 1).clamp(0, widget.model.maxWeek - 1),
+    initialPage: (widget.model.scheduleState.week - 1).clamp(
+      0,
+      widget.model.scheduleState.maxWeek - 1,
+    ),
   );
 
   /// 正在程序化滚向的页；null = 没有程序动画在跑。
@@ -817,7 +827,7 @@ class _WeekPagerState extends State<_WeekPager> {
     // 外部改了周次（点箭头 / 选周 / 回到本周）→ 动画翻过去。
     // 订阅的是**周次通知源**而不是整个 model：内容变化与翻页无关，
     // 而周次变化也不该拖着整张课表重建。
-    model.weekNotifier.addListener(_onWeekChanged);
+    model.scheduleState.weekNotifier.addListener(_onWeekChanged);
     widget.shownWeek.addListener(_onShownWeekChanged);
   }
 
@@ -851,7 +861,7 @@ class _WeekPagerState extends State<_WeekPager> {
     _tickerModeNotifier?.removeListener(_onTickerModeChanged);
     _cancelNeighborPrewarm();
     widget.shownWeek.removeListener(_onShownWeekChanged);
-    model.weekNotifier.removeListener(_onWeekChanged);
+    model.scheduleState.weekNotifier.removeListener(_onWeekChanged);
     _controller.dispose();
     super.dispose();
   }
@@ -884,7 +894,7 @@ class _WeekPagerState extends State<_WeekPager> {
     final snapshotChanged = _layoutSnapshot != snapshot;
     _layoutSnapshot = snapshot;
     if (!snapshotChanged &&
-        _lastPrewarmedRevision == model.scheduleDataRevision) {
+        _lastPrewarmedRevision == model.scheduleState.dataRevision) {
       return;
     }
     if (_postFramePrewarmScheduled) return;
@@ -904,11 +914,11 @@ class _WeekPagerState extends State<_WeekPager> {
       return;
     }
     final snapshot = _layoutSnapshot;
-    if (snapshot == null || model.schedule == null) return;
+    if (snapshot == null || model.scheduleState.schedule == null) return;
 
     final currentWeek = widget.shownWeek.value;
-    final maxWeek = model.maxWeek;
-    final revision = model.scheduleDataRevision;
+    final maxWeek = model.scheduleState.maxWeek;
+    final revision = model.scheduleState.dataRevision;
     final samePrewarmTarget =
         _lastPrewarmedWeek == currentWeek &&
         _lastPrewarmedMaxWeek == maxWeek &&
@@ -954,7 +964,7 @@ class _WeekPagerState extends State<_WeekPager> {
             gen != _prewarmGen ||
             _dragging ||
             _animatingTo != null ||
-            model.schedule == null) {
+            model.scheduleState.schedule == null) {
           if (gen == _prewarmGen) {
             _prewarmInFlight = false;
           }
@@ -1019,7 +1029,7 @@ class _WeekPagerState extends State<_WeekPager> {
           gen != _prewarmGen ||
           _dragging ||
           _animatingTo != null ||
-          model.schedule == null) {
+          model.scheduleState.schedule == null) {
         if (gen == _prewarmGen) {
           _prewarmInFlight = false;
         }
@@ -1109,7 +1119,10 @@ class _WeekPagerState extends State<_WeekPager> {
     if (_syncingFromPage) return;
     if (!mounted || !_controller.hasClients) return;
 
-    final target = (model.week - 1).clamp(0, model.maxWeek - 1);
+    final target = (model.scheduleState.week - 1).clamp(
+      0,
+      model.scheduleState.maxWeek - 1,
+    );
     if (_animatingTo == target) return;
 
     final page = _controller.page;
@@ -1124,7 +1137,7 @@ class _WeekPagerState extends State<_WeekPager> {
     _cancelNeighborPrewarm();
 
     final absDelta = page == null ? 0.0 : (target - page).abs();
-    final animation = (absDelta > 3.0 && model.maxWeek > 1)
+    final animation = (absDelta > 3.0 && model.scheduleState.maxWeek > 1)
         // 跨 4 周及以上：与 1~3 周保持完全一致的 _flipDuration 与 Curves.easeOut 节奏，
         // 视觉上等长滑过 3 页（前 2 页滑出 → 无缝跳过中间页 → 滑入目标页）。
         ? _controller.animateToPageWithSkip(
@@ -1170,7 +1183,7 @@ class _WeekPagerState extends State<_WeekPager> {
   /// 页面翻过一半时触发（`PageView.onPageChanged` 的口径是 round(page)）。
   ///
   /// 这里**只更新顶栏**，不碰 model：跨页是滑动过程中最密集的时刻，
-  /// 此时整页重建最容易掉帧。真正写回 `model.week` 的时机在 [_settleToPage]。
+  /// 此时整页重建最容易掉帧。真正写回 `model.scheduleState.week` 的时机在 [_settleToPage]。
   void _onPageChanged(int index) {
     // 程序动画途中的中间页不代表用户意图：目标周早已写进顶栏了。
     if (_animatingTo != null) return;
@@ -1188,7 +1201,7 @@ class _WeekPagerState extends State<_WeekPager> {
     if (page == null) return;
     final week = page.round() + 1;
     if (widget.shownWeek.value != week) widget.shownWeek.value = week;
-    if (week != model.week) _writeWeek(week);
+    if (week != model.scheduleState.week) _writeWeek(week);
   }
 
   /// 把页码写成周次；期间 model 的通知要认成"自己发的"，
@@ -1196,7 +1209,7 @@ class _WeekPagerState extends State<_WeekPager> {
   void _writeWeek(int week) {
     _syncingFromPage = true;
     try {
-      model.goToWeek(week);
+      model.scheduleState.goToWeek(week);
     } finally {
       _syncingFromPage = false;
     }
@@ -1211,7 +1224,7 @@ class _WeekPagerState extends State<_WeekPager> {
         // 起拖位移从"手指按下那一点"算起。框架默认（start）会丢掉起拖阈值
         // 那 ~18dp：慢慢拖时手已经走了一截页面才动，而且这段永远补不回来。
         dragStartBehavior: DragStartBehavior.down,
-        itemCount: model.maxWeek,
+        itemCount: model.scheduleState.maxWeek,
         onPageChanged: _onPageChanged,
         itemBuilder: (context, index) {
           final week = index + 1;
@@ -1277,7 +1290,7 @@ class _WeekView extends StatelessWidget {
       final scrollBottomInset = dockOccupied + FloatingDock.scrollBottomGap;
       return LayoutBuilder(
         builder: (context, constraints) {
-          final rows = model.gridSectionCount;
+          final rows = model.scheduleState.gridSectionCount;
           final clearHeight = math.max(
             0.0,
             constraints.maxHeight - dockOccupied,
@@ -1285,7 +1298,7 @@ class _WeekView extends StatelessWidget {
           final autoFit = model.prefs.autoFitCellHeight;
           final rowHeight = autoFit
               ? _computeAutoFitRowHeight(clearHeight, rows)
-              : model.cellHeight;
+              : model.prefs.cellHeight;
           onEffectiveCellHeightChanged?.call(rowHeight);
 
           if (!hasAnyItem &&
@@ -1315,9 +1328,9 @@ class _WeekView extends StatelessWidget {
                 dayWidth: dayWidth,
                 rowHeight: rowHeight,
                 rows: rows,
-                showTeacher: model.showTeacher,
-                showLocation: model.showLocation,
-                textScale: model.courseTextScale,
+                showTeacher: model.prefs.showTeacher,
+                showLocation: model.prefs.showLocation,
+                textScale: model.prefs.courseTextScale,
               ),
             );
           }
@@ -1378,8 +1391,8 @@ class _WeekView extends StatelessWidget {
         if (resolved.unplacedExams.isNotEmpty)
           _UnplacedExamsBanner(
             exams: resolved.unplacedExams,
-            showLocation: model.showLocation,
-            termStart: model.termStart,
+            showLocation: model.prefs.showLocation,
+            termStart: model.scheduleState.termStart,
           ),
         Expanded(
           // 课表已就绪、这一周确实没课 → 给解释；还在加载 / 出错 → 只铺空网格
@@ -1418,8 +1431,8 @@ class _WeekView extends StatelessWidget {
     );
     final widgets = <Widget>[];
     for (var period = 1; period <= rows; period++) {
-      final start = model.startLabelOf(period);
-      final end = model.endLabelOf(period);
+      final start = model.scheduleState.startLabelOf(period);
+      final end = model.scheduleState.endLabelOf(period);
       widgets.add(
         Positioned(
           left: 0,
@@ -1588,9 +1601,9 @@ class _WeekView extends StatelessWidget {
                 entry: _asBlockEntry(item),
                 width: cellWidth,
                 height: outerHeight,
-                showTeacher: model.showTeacher,
-                showLocation: model.showLocation,
-                textScale: model.courseTextScale,
+                showTeacher: model.prefs.showTeacher,
+                showLocation: model.prefs.showLocation,
+                textScale: model.prefs.courseTextScale,
                 extraOverlapCount: coveredBelow.length,
                 showBottomStackLip: overlapAtBottom,
                 hasSyncConflict: hasSyncConflict,
@@ -1607,7 +1620,7 @@ class _WeekView extends StatelessWidget {
                       showExamDetails(
                         context,
                         exam: picked.exam!,
-                        termStart: model.termStart,
+                        termStart: model.scheduleState.termStart,
                       );
                     } else {
                       showResolvedCourseDetails(
@@ -1930,9 +1943,9 @@ class _DayHeader extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final colors = AppColors.of(context);
-    final termStart = model.termStart;
+    final termStart = model.scheduleState.termStart;
     final today = DateTime.now();
-    final showToday = week == model.currentWeekOfToday;
+    final showToday = week == model.scheduleState.currentWeekOfToday;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
@@ -2046,7 +2059,7 @@ class _DayHeader extends StatelessWidget {
                                 showExamDetails(
                                   context,
                                   exam: picked.exam!,
-                                  termStart: model.termStart,
+                                  termStart: model.scheduleState.termStart,
                                 );
                               } else {
                                 showResolvedCourseDetails(
@@ -2176,7 +2189,7 @@ class _EmptyWeek extends StatelessWidget {
 
   final AppModel model;
 
-  /// 这一页自己的周次。**不能读 `model.week`**：滑动中 model 的周次会落后
+  /// 这一页自己的周次。**不能读 `model.scheduleState.week`**：滑动中 model 的周次会落后
   /// 半页（状态等停稳才落定），照着它写会显示出"第 1 周没有课"却停在第 2 周。
   final int week;
 
@@ -2233,7 +2246,7 @@ Future<void> showWeekPicker(
   int? current,
   int? dragPointer,
 }) async {
-  final selected = current ?? model.week;
+  final selected = current ?? model.scheduleState.week;
   await showAppMenu<int>(
     context: context,
     maxHeight: 340,
@@ -2242,7 +2255,7 @@ Future<void> showWeekPicker(
     dragPointer: dragPointer,
     centerHorizontally: true,
     items: <AppMenuItem<int>>[
-      for (var week = 1; week <= model.maxWeek; week++)
+      for (var week = 1; week <= model.scheduleState.maxWeek; week++)
         AppMenuItem<int>(
           value: week,
           label: '第 $week 周',
@@ -2256,7 +2269,7 @@ Future<void> showWeekPicker(
               : null,
         ),
     ],
-    onSelected: model.goToWeek,
+    onSelected: model.scheduleState.goToWeek,
   );
 }
 
@@ -2271,7 +2284,7 @@ class _ScheduleRemarks extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!model.showScheduleRemarksSection) return const SizedBox.shrink();
-    final remarks = model.scheduleRemarks;
+    final remarks = model.scheduleState.scheduleRemarks;
     final practical = remarks.where((r) => r.practical).toList();
     final others = remarks.where((r) => !r.practical).toList();
     final theme = Theme.of(context);

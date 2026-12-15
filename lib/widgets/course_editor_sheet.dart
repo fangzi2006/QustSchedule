@@ -118,14 +118,14 @@ class _OfficialCourseEditorSheetState
   }
 
   Future<void> _pickDate() async {
-    final termStart = widget.model.termStart;
+    final termStart = widget.model.scheduleState.termStart;
     if (termStart == null) return;
     final current = dateOf(termStart, _week, _day);
     final picked = await showSemesterDatePicker(
       context,
       initialDate: current,
       termStart: termStart,
-      maxWeek: widget.model.maxWeek,
+      maxWeek: widget.model.scheduleState.maxWeek,
       title: '选择上课日期',
       hasCourseOnDate: (d) =>
           widget.model.scheduleState.previewDay(d).count > 0,
@@ -142,7 +142,7 @@ class _OfficialCourseEditorSheetState
       context,
       startPeriod: _startPeriod,
       endPeriod: _endPeriod,
-      maxSection: widget.model.gridSectionCount,
+      maxSection: widget.model.scheduleState.gridSectionCount,
     );
     if (picked == null || !mounted) return;
     _startPeriod = picked.start;
@@ -258,7 +258,7 @@ class _OfficialCourseEditorSheetState
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final termStart = widget.model.termStart;
+    final termStart = widget.model.scheduleState.termStart;
 
     return ScrollableBottomSheetFrame(
       child: Column(
@@ -430,7 +430,7 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
   void initState() {
     super.initState();
     final init = widget.initial;
-    final maxW = widget.model.maxWeek;
+    final maxW = widget.model.scheduleState.maxWeek;
     if (init != null) {
       _followDayOverride = init.followDayOverride;
       _days = <int>{init.day};
@@ -446,8 +446,11 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
       _days = <int>{widget.prefillDay ?? DateTime.now().weekday};
       final start = widget.prefillStartPeriod ?? 1;
       _startPeriod = start;
-      _endPeriod = (start + 1).clamp(start, widget.model.gridSectionCount);
-      final curWeek = widget.prefillWeek ?? widget.model.week;
+      _endPeriod = (start + 1).clamp(
+        start,
+        widget.model.scheduleState.gridSectionCount,
+      );
+      final curWeek = widget.prefillWeek ?? widget.model.scheduleState.week;
       _weeks = <int>{curWeek.clamp(1, maxW)};
       _nameCtrl = TextEditingController();
       _locationCtrl = TextEditingController();
@@ -488,7 +491,7 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
       context,
       startPeriod: _startPeriod,
       endPeriod: _endPeriod,
-      maxSection: widget.model.gridSectionCount,
+      maxSection: widget.model.scheduleState.gridSectionCount,
     );
     if (picked == null || !mounted) return;
     _startPeriod = picked.start;
@@ -806,7 +809,8 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
                       const Spacer(),
                       _TextQuickAction(
                         label: '本周',
-                        onTap: () => _setWeeks(<int>{widget.model.week}),
+                        onTap: () =>
+                            _setWeeks(<int>{widget.model.scheduleState.week}),
                       ),
                       _TextQuickAction(
                         label: '全选',

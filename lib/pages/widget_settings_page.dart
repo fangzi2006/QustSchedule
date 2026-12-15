@@ -83,14 +83,26 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
       ValueNotifier<Map<DesktopWidgetKind, int>>(
         const <DesktopWidgetKind, int>{},
       );
+  late Listenable _sourceDataListenable;
+
+  Listenable _buildSourceDataListenable(AppModel model) =>
+      Listenable.merge(<Listenable>[
+        model.scheduleState,
+        model.scheduleOverlay,
+        model.prefs.prefsNotifier,
+        model.prefs.showExamsInScheduleNotifier,
+        model.academic,
+        model.academic.currentTermExamsNotifier,
+        model.routeNotifier,
+      ]);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
 
-    widget.model.addListener(_onSourceDataChanged);
-    widget.model.academicNotifier.addListener(_onSourceDataChanged);
+    _sourceDataListenable = _buildSourceDataListenable(widget.model);
+    _sourceDataListenable.addListener(_onSourceDataChanged);
     widget.widgetService.livePinnedCounts.addListener(_onLivePinnedCounts);
 
     _ensureSnapshotsInitializedSync();
@@ -117,6 +129,11 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
   @override
   void didUpdateWidget(covariant WidgetSettingsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.model != widget.model) {
+      _sourceDataListenable.removeListener(_onSourceDataChanged);
+      _sourceDataListenable = _buildSourceDataListenable(widget.model);
+      _sourceDataListenable.addListener(_onSourceDataChanged);
+    }
     if (oldWidget.widgetService != widget.widgetService) {
       oldWidget.widgetService.livePinnedCounts.removeListener(
         _onLivePinnedCounts,
@@ -156,8 +173,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
   void dispose() {
     _settledHandle?.cancel();
     _settledHandle = null;
-    widget.model.removeListener(_onSourceDataChanged);
-    widget.model.academicNotifier.removeListener(_onSourceDataChanged);
+    _sourceDataListenable.removeListener(_onSourceDataChanged);
     widget.widgetService.livePinnedCounts.removeListener(_onLivePinnedCounts);
     WidgetsBinding.instance.removeObserver(this);
     _pinnedCounts.dispose();
@@ -194,16 +210,17 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
   }
 
   Object _computeSourceDataKey() {
-    final counts = widget.model.sectionCounts;
+    final counts = widget.model.prefs.sectionCounts;
     return Object.hash(
-      widget.model.preferencesLoaded,
-      widget.model.schedule,
-      widget.model.termStart,
-      widget.model.maxWeek,
-      widget.model.loadedAcademicTerm,
+      widget.model.prefs.preferencesLoaded,
+      widget.model.prefs.showExamsInSchedule,
+      widget.model.scheduleState.schedule,
+      widget.model.scheduleState.termStart,
+      widget.model.scheduleState.maxWeek,
+      widget.model.academic.loadedAcademicTerm,
       widget.model.scheduleOverlay.revision,
-      Object.hashAll(widget.model.timetables),
-      Object.hashAll(widget.model.exams),
+      Object.hashAll(widget.model.prefs.timetables),
+      Object.hashAll(widget.model.academic.exams),
       counts[PeriodGroup.morning],
       counts[PeriodGroup.afternoon],
       counts[PeriodGroup.evening],
@@ -266,7 +283,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
   }
 
   DesktopWidgetStyle _effectiveStyle() {
-    final saved = widget.model.widgetStyleOf(_selectedKind);
+    final saved = widget.model.prefs.widgetStyleOf(_selectedKind);
     return saved.copyWith(
       preset: (_opacityDraft != null || _radiusDraft != null)
           ? WidgetStylePreset.custom
@@ -285,7 +302,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
       );
 
   Future<void> _commitStyle(DesktopWidgetStyle next) async {
-    await widget.model.setWidgetStyle(_selectedKind, next);
+    await widget.model.prefs.setWidgetStyle(_selectedKind, next);
     if (mounted) {
       setState(() {
         _opacityDraft = null;
@@ -299,7 +316,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
 
   Future<void> _resetCurrentKind() async {
     final kind = _selectedKind;
-    final previous = widget.model.widgetStyleOf(kind);
+    final previous = widget.model.prefs.widgetStyleOf(kind);
     final defaults = DesktopWidgetStyle.defaultsFor(kind);
     if (previous == defaults) {
       if (!mounted) return;
@@ -311,7 +328,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
       return;
     }
 
-    await widget.model.resetWidgetStyle(kind);
+    await widget.model.prefs.resetWidgetStyle(kind);
     if (!mounted) return;
     setState(() {
       _opacityDraft = null;
@@ -345,7 +362,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
         _fontScaleDraft = null;
       });
     }
-    await widget.model.setWidgetStyle(kind, style);
+    await widget.model.prefs.setWidgetStyle(kind, style);
     unawaited(widget.widgetService.syncNow());
   }
 
@@ -385,7 +402,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
   Widget _buildSettledBody(BuildContext context) {
     final viewportHeight = MediaQuery.sizeOf(context).height;
     return ListenableBuilder(
-      listenable: widget.model.prefsNotifier,
+      listenable: widget.model.prefs.prefsNotifier,
       builder: (context, _) {
         final style = _effectiveStyle();
         if (_useSampleData) {
@@ -595,7 +612,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
                   },
                   onChangeEnd: (v) => unawaited(
                     _commitStyle(
-                      widget.model
+                      widget.model.prefs
                           .widgetStyleOf(_selectedKind)
                           .copyWith(backgroundOpacity: v),
                     ),
@@ -620,7 +637,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
                     },
                     onChangeEnd: (v) => unawaited(
                       _commitStyle(
-                        widget.model
+                        widget.model.prefs
                             .widgetStyleOf(_selectedKind)
                             .copyWith(cornerRadius: v),
                       ),
@@ -666,7 +683,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
                   },
                   onChangeEnd: (v) => unawaited(
                     _commitStyle(
-                      widget.model
+                      widget.model.prefs
                           .widgetStyleOf(_selectedKind)
                           .copyWith(fontScale: v),
                     ),

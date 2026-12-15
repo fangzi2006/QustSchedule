@@ -69,7 +69,7 @@ class _DebugPageState extends State<DebugPage> {
     _liveSources = Listenable.merge(<Listenable>[
       widget.model.routeNotifier,
       widget.model.scheduleState,
-      widget.model.academicNotifier,
+      widget.model.academic,
       widget.model.diagnostics,
       _refreshTick,
     ]);
@@ -103,10 +103,10 @@ class _DebugPageState extends State<DebugPage> {
     try {
       final storageFuture = widget.model.diagnostics.inspectStorage(
         prefs: widget.model.prefs.raw,
-        service: widget.model.service,
-        account: widget.model.username.isNotEmpty
-            ? widget.model.username
-            : widget.model.studentId,
+        service: widget.model.session.service,
+        account: widget.model.session.username.isNotEmpty
+            ? widget.model.session.username
+            : widget.model.session.studentId,
       );
       final reminderFuture = widget.reminders?.refreshStatus();
       _storageReport = await storageFuture;
@@ -145,7 +145,7 @@ class _DebugPageState extends State<DebugPage> {
               includePreviousSession: includePrevious,
             ),
           );
-          final reqCount = widget.model.requestLog.length;
+          final reqCount = widget.model.session.requestLog.length;
           final evCount = widget.model.diagnostics.events.length;
           final prevCount =
               widget.model.diagnostics.previousSessionEvents.length;

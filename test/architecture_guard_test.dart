@@ -1301,122 +1301,133 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
     );
   });
 
-  group('7. AppModel facade ratchet, line endings & SDK/AGP upgrade audit', () {
-    // 随步棘轮约定：本上限仅降不升；每步清理透传后同步下调 [kMaxAppModelForwarders]，
-    // Stage 2.3 清完透传后移除本计数断言，改为禁止 AppModel 继承 ChangeNotifier。
-    test('AppModel thin controller forwarders stay frozen (<= 127)', () {
-      const kMaxAppModelForwarders = 127;
-      final appModelCode = _scanDartSource(
-        readRel('lib/src/app_model.dart'),
-        stripStrings: true,
-      );
-      final forwarderPattern = RegExp(
-        r'=>\s*(?:prefs|session|scheduleState|academic|hints|updateFlow)\.[A-Za-z_]',
-      );
-      final count = forwarderPattern.allMatches(appModelCode).length;
-      expect(
-        count,
-        lessThanOrEqualTo(kMaxAppModelForwarders),
-        reason:
-            'AppModel thin controller forwarders grew to $count '
-            '(frozen ceiling: $kMaxAppModelForwarders). '
-            'Consume model.prefs/session/scheduleState/academic/hints/updateFlow '
-            'directly instead of adding new 1:1 pass-throughs on AppModel.',
-      );
-    });
-
-    test(
-      'zf_academic example/secure_storage_flutter.dart stays on v11 API',
-      () {
-        final example = _scanDartSource(
-          readRel('packages/zf_academic/example/secure_storage_flutter.dart'),
-          stripStrings: false,
+  group(
+    '7. AppModel container contract, line endings & SDK/AGP upgrade audit',
+    () {
+      test('AppModel is a pure coordinator (no ChangeNotifier & zero 1:1 forwarders)', () {
+        final appModelCode = _scanDartSource(
+          readRel('lib/src/app_model.dart'),
+          stripStrings: true,
         );
         expect(
-          example,
-          isNot(contains('encryptedSharedPreferences:')),
+          RegExp(
+            r'class\s+AppModel\b[^{]*(?:extends|with|implements)\s+[^{]*(?:ChangeNotifier|Listenable)\b',
+          ).hasMatch(appModelCode),
+          isFalse,
           reason:
-              'example/secure_storage_flutter.dart must not regress to '
-              'removed flutter_secure_storage v9 encryptedSharedPreferences.',
+              'AppModel must remain a pure container/coordinator and must not '
+              'extend/mix in ChangeNotifier or implement Listenable. Subscribe '
+              'to fine-grained controller notifiers instead.',
         );
-        for (final token in const <String>[
-          'FlutterSecureStorage',
-          'IOSOptions',
-          'KeychainAccessibility.first_unlock',
-          'implements CredentialStore',
-          'credentialStoreKey(',
-          'Future<Credentials?> get(',
-          'Future<void> save(',
-          'Future<void> remove(',
-          'Future<bool> has(',
-          'Future<void> clearAll(',
-        ]) {
+        final forwarderPattern = RegExp(
+          r'^\s*(?:[\w<>,?\[\]\s]+?\s+)?(?:get\s+|set\s+)?[a-zA-Z_]\w*(?:\([^)]*\))?\s*=>\s*'
+          r'(?:prefs|session|scheduleState|academic|hints|updateFlow)\.[A-Za-z_]\w*(?:\([^)]*\))?;',
+          multiLine: true,
+        );
+        final count = forwarderPattern.allMatches(appModelCode).length;
+        expect(
+          count,
+          0,
+          reason:
+              'AppModel must not re-introduce 1:1 thin controller forwarders '
+              '(found $count). Consume model.prefs/session/scheduleState/'
+              'academic/hints/updateFlow directly.',
+        );
+      });
+
+      test(
+        'zf_academic example/secure_storage_flutter.dart stays on v11 API',
+        () {
+          final example = _scanDartSource(
+            readRel('packages/zf_academic/example/secure_storage_flutter.dart'),
+            stripStrings: false,
+          );
           expect(
             example,
-            contains(token),
+            isNot(contains('encryptedSharedPreferences:')),
             reason:
-                'example/secure_storage_flutter.dart missing v11 contract '
-                'token: $token',
+                'example/secure_storage_flutter.dart must not regress to '
+                'removed flutter_secure_storage v9 encryptedSharedPreferences.',
           );
-        }
-      },
-    );
-
-    test('CI FLUTTER_VERSION and android/gradle.properties flags match docs/dev/INDEX.md', () {
-      final workflow = readRel('.github/workflows/build-release.yml');
-      final verMatch = RegExp(r"FLUTTER_VERSION:\s*'([^']+)'")
-          .firstMatch(workflow);
-      expect(
-        verMatch,
-        isNotNull,
-        reason: 'FLUTTER_VERSION missing in build-release.yml',
-      );
-      final flutterVersion = verMatch!.group(1)!;
-
-      final indexDoc = readRel('docs/dev/INDEX.md');
-      expect(
-        indexDoc,
-        contains(flutterVersion),
-        reason:
-            'CI FLUTTER_VERSION ($flutterVersion) changed: re-audit '
-            'android/gradle.properties compat flags & '
-            'packages/zf_academic/example/secure_storage_flutter.dart, '
-            'then sync docs/dev/INDEX.md.',
+          for (final token in const <String>[
+            'FlutterSecureStorage',
+            'IOSOptions',
+            'KeychainAccessibility.first_unlock',
+            'implements CredentialStore',
+            'credentialStoreKey(',
+            'Future<Credentials?> get(',
+            'Future<void> save(',
+            'Future<void> remove(',
+            'Future<bool> has(',
+            'Future<void> clearAll(',
+          ]) {
+            expect(
+              example,
+              contains(token),
+              reason:
+                  'example/secure_storage_flutter.dart missing v11 contract '
+                  'token: $token',
+            );
+          }
+        },
       );
 
-      final gradleProps = readRel('android/gradle.properties');
-      for (final flag in const <String>[
-        'android.newDsl=false',
-        'android.builtInKotlin=false',
-      ]) {
-        if (gradleProps.contains(flag)) {
-          expect(
-            indexDoc,
-            contains(flag),
-            reason:
-                'android/gradle.properties keeps $flag; document it in '
-                'docs/dev/INDEX.md.',
-          );
-        }
-      }
-    });
-
-    test('.gitattributes enforces cross-platform LF/CRLF rules', () {
-      final attrs = readRel('.gitattributes');
-      for (final rule in const <String>[
-        '*.dart text eol=lf',
-        '*.kt text eol=lf',
-        '*.yml text eol=lf',
-        '*.cpp text eol=crlf',
-        '*.rc text eol=crlf',
-        '*.iss text eol=crlf',
-      ]) {
+      test('CI FLUTTER_VERSION and android/gradle.properties flags match docs/dev/INDEX.md', () {
+        final workflow = readRel('.github/workflows/build-release.yml');
+        final verMatch = RegExp(r"FLUTTER_VERSION:\s*'([^']+)'")
+            .firstMatch(workflow);
         expect(
-          attrs,
-          contains(rule),
-          reason: '.gitattributes missing required line-ending rule: $rule',
+          verMatch,
+          isNotNull,
+          reason: 'FLUTTER_VERSION missing in build-release.yml',
         );
-      }
-    });
-  });
+        final flutterVersion = verMatch!.group(1)!;
+
+        final indexDoc = readRel('docs/dev/INDEX.md');
+        expect(
+          indexDoc,
+          contains(flutterVersion),
+          reason:
+              'CI FLUTTER_VERSION ($flutterVersion) changed: re-audit '
+              'android/gradle.properties compat flags & '
+              'packages/zf_academic/example/secure_storage_flutter.dart, '
+              'then sync docs/dev/INDEX.md.',
+        );
+
+        final gradleProps = readRel('android/gradle.properties');
+        for (final flag in const <String>[
+          'android.newDsl=false',
+          'android.builtInKotlin=false',
+        ]) {
+          if (gradleProps.contains(flag)) {
+            expect(
+              indexDoc,
+              contains(flag),
+              reason:
+                  'android/gradle.properties keeps $flag; document it in '
+                  'docs/dev/INDEX.md.',
+            );
+          }
+        }
+      });
+
+      test('.gitattributes enforces cross-platform LF/CRLF rules', () {
+        final attrs = readRel('.gitattributes');
+        for (final rule in const <String>[
+          '*.dart text eol=lf',
+          '*.kt text eol=lf',
+          '*.yml text eol=lf',
+          '*.cpp text eol=crlf',
+          '*.rc text eol=crlf',
+          '*.iss text eol=crlf',
+        ]) {
+          expect(
+            attrs,
+            contains(rule),
+            reason: '.gitattributes missing required line-ending rule: $rule',
+          );
+        }
+      });
+    },
+  );
 }

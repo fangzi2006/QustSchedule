@@ -155,7 +155,7 @@ class _OverviewTabState extends State<_OverviewTab> {
         '版本 / 平台',
         'v$appVersionFull · ${snap.platform} (${mq.size.width.round()}×${mq.size.height.round()} @${mq.devicePixelRatio.toStringAsFixed(1)}x)',
       ),
-      ('教务地址', model.schoolBaseUrl),
+      ('教务地址', model.session.schoolBaseUrl),
       (
         '运行状态',
         <String>[
@@ -166,26 +166,26 @@ class _OverviewTabState extends State<_OverviewTab> {
       ),
       (
         '当前账号',
-        model.studentId.isEmpty && model.studentName.isEmpty
+        model.session.studentId.isEmpty && model.session.studentName.isEmpty
             ? '-'
-            : '${model.studentId.isEmpty ? '-' : model.studentId} ${model.studentName}'
+            : '${model.session.studentId.isEmpty ? '-' : model.session.studentId} ${model.session.studentName}'
                   .trim(),
       ),
       (
         '会话 / 熔断',
-        'epoch=${model.authEpochForDebug} · ver=${session.sessionVersion} · relogin=${session.reloginEpoch} · '
+        'epoch=${model.session.authEpoch} · ver=${session.sessionVersion} · relogin=${session.reloginEpoch} · '
             '${session.breakerOpen ? '已熔断' : '正常'}(${session.autoLoginFailures.length})',
       ),
       (
         '学期 / 课程',
-        '${model.termId.isEmpty ? '-' : model.termId} · '
-            '${model.terms == null ? '未加载学期' : '${model.terms!.items.length}学期'} · '
-            '${model.schedule == null ? '未加载课表' : '${model.schedule!.entries.length}门课'}',
+        '${model.scheduleState.termId.isEmpty ? '-' : model.scheduleState.termId} · '
+            '${model.scheduleState.terms == null ? '未加载学期' : '${model.scheduleState.terms!.items.length}学期'} · '
+            '${model.scheduleState.schedule == null ? '未加载课表' : '${model.scheduleState.schedule!.entries.length}门课'}',
       ),
       (
         '周次 / 校历',
-        '第 ${model.week}/${model.maxWeek} 周(今W${model.currentWeekOfToday}·本周${model.weekEntryCount}节) · '
-            '${model.termStart == null ? '未定位' : '${formatIsoDate(model.termStart!)}(${model.prefs.raw.hasSavedTermStart(model.termId) ? '已校准' : '估算'})'}',
+        '第 ${model.scheduleState.week}/${model.scheduleState.maxWeek} 周(今W${model.scheduleState.currentWeekOfToday}·本周${model.scheduleState.weekEntryCount}节) · '
+            '${model.scheduleState.termStart == null ? '未定位' : '${formatIsoDate(model.scheduleState.termStart!)}(${model.prefs.raw.hasSavedTermStart(model.scheduleState.termId) ? '已校准' : '估算'})'}',
       ),
       (
         '上次同步',
@@ -196,7 +196,7 @@ class _OverviewTabState extends State<_OverviewTab> {
       ('Cookie', _cookieSummary(session.cookieMeta)),
       (
         '动态统计',
-        'HTTP ${model.requestLog.length} 条 · 事件 ${model.diagnostics.events.length} 条 (上次 ${model.diagnostics.previousSessionEvents.length})',
+        'HTTP ${model.session.requestLog.length} 条 · 事件 ${model.diagnostics.events.length} 条 (上次 ${model.diagnostics.previousSessionEvents.length})',
       ),
     ];
 
@@ -429,7 +429,7 @@ class _OverviewTabState extends State<_OverviewTab> {
                             model: model,
                             category: DiagnosticCategory.academic,
                             event: 'debug_clear_academic',
-                            action: model.clearAcademicDataForDebug,
+                            action: model.academic.clearDataForDebug,
                             successMessage: '已清除学业缓存与内存数据，更新学业数据可查看通知',
                           ),
                         ),
