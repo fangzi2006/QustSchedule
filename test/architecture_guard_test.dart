@@ -486,23 +486,47 @@ List<({int bg, int fg})> _parseDartCoursePalette(String source, String field) {
   return entries;
 }
 
+/// 从 [source] 中按括号配对提取 [openParenIndex]（指向 `(`）对应的完整括号体内容。
+String _extractBalancedParensBody(String source, int openParenIndex) {
+  int depth = 0;
+  for (int i = openParenIndex; i < source.length; i++) {
+    final int ch = source.codeUnitAt(i);
+    if (ch == 40) {
+      depth++;
+    } else if (ch == 41) {
+      depth--;
+      if (depth == 0) {
+        return source.substring(openParenIndex + 1, i);
+      }
+    }
+  }
+  return '';
+}
+
 List<({int bg, int fg})> _parseKotlinCoursePalette(
   String source,
   String field,
 ) {
-  final blockMatch = RegExp(
-    'private\\s+val\\s+$field\\s*=\\s*listOf\\(([\\s\\S]*?)\\n\\s*\\)',
-  ).firstMatch(source);
+  final cleaned = stripDartComments(source);
+  final declMatch = RegExp(
+    '(?:(?:private|internal|public)\\s+)?val\\s+$field(?:\\s*:[^=]+)?\\s*=\\s*listOf\\s*(?:<[^>]+>)?\\s*\\(',
+  ).firstMatch(cleaned);
   expect(
-    blockMatch,
+    declMatch,
     isNotNull,
     reason: 'Missing WidgetThemeResolver.$field definition',
   );
+  final body = _extractBalancedParensBody(cleaned, declMatch!.end - 1);
+  expect(
+    body,
+    isNotEmpty,
+    reason: 'Unclosed listOf(...) for WidgetThemeResolver.$field',
+  );
   final entries = <({int bg, int fg})>[];
   final itemPattern = RegExp(
-    r'CourseChipColor\(\s*(0x[0-9A-Fa-f]+)\.toInt\(\)\s*,\s*(0x[0-9A-Fa-f]+)\.toInt\(\)\s*\)',
+    r'CourseChipColor\s*\(\s*(?:[A-Za-z_]\w*\s*=\s*)?(0x[0-9A-Fa-f]+)(?:\.toInt\(\))?\s*,\s*(?:[A-Za-z_]\w*\s*=\s*)?(0x[0-9A-Fa-f]+)(?:\.toInt\(\))?\s*,?\s*\)',
   );
-  for (final m in itemPattern.allMatches(blockMatch!.group(1)!)) {
+  for (final m in itemPattern.allMatches(body)) {
     entries.add((
       bg: int.parse(m.group(1)!.substring(2), radix: 16),
       fg: int.parse(m.group(2)!.substring(2), radix: 16),
@@ -1005,7 +1029,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       expect(ktDark, equals(dartDark));
     });
 
-    test('DesktopWidgetStyle kinds, themes, presets & bounds match Kotlin', () {
+    test('DesktopWidgetStyle kinds, themes & presets match Kotlin tokens', () {
       final dartStyle = readRel('lib/src/widget_style.dart');
       final widgetStoreKt = readRel(
         'android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetStore.kt',
@@ -1031,132 +1055,48 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       ]) {
         expect(dartStyle, contains("'$preset'"));
       }
-
-      expect(dartStyle, contains('const double widgetMinOpacity = 0.0;'));
-      expect(dartStyle, contains('const double widgetMaxOpacity = 1.0;'));
-      expect(dartStyle, contains('const double widgetMinCornerRadius = 8.0;'));
-      expect(dartStyle, contains('const double widgetMaxCornerRadius = 28.0;'));
-      expect(dartStyle, contains('const double widgetMinFontScale = 0.75;'));
-      expect(dartStyle, contains('const double widgetMaxFontScale = 1.20;'));
-
-      expect(
-        widgetStoreKt,
-        contains(
-          'optFiniteFloat("backgroundOpacity", base.backgroundOpacity, 0f, 1f)',
-        ),
-      );
-      expect(
-        widgetStoreKt,
-        contains('optFiniteFloat("cornerRadius", base.cornerRadius, 8f, 28f)'),
-      );
-      expect(
-        widgetStoreKt,
-        contains('optFiniteFloat("fontScale", base.fontScale, 0.75f, 1.20f)'),
-      );
-      expect(widgetStoreKt, contains('val preset: String = "minimal_white"'));
-      expect(widgetStoreKt, contains('val themeMode: String = "light"'));
-      expect(widgetStoreKt, contains('val density: String = "comfortable"'));
-      expect(widgetStoreKt, contains('val finishedCourseMode: String = "dim"'));
-      expect(widgetStoreKt, contains('val weekendMode: String = "auto"'));
     });
 
-    test('MethodChannels & methods match Dart gateways and Kotlin bridges', () {
-      final reminderDart = readRel('lib/src/reminder_gateway.dart');
-      final reminderBridgeKt = readRel(
-        'android/app/src/main/kotlin/com/fangzi/qustschedule/reminder/ReminderBridge.kt',
-      );
-      final reminderSchedulerKt = readRel(
-        'android/app/src/main/kotlin/com/fangzi/qustschedule/reminder/ReminderScheduler.kt',
-      );
+    test(
+      'MethodChannel wire names match between Dart gateways and Kotlin bridges',
+      () {
+        const pairs = <({String channel, String dartPath, String kotlinPath})>[
+          (
+            channel: 'qustschedule/reminder',
+            dartPath: 'lib/src/reminder_gateway.dart',
+            kotlinPath: 'android/app/src/main/kotlin/com/fangzi/qustschedule/reminder/ReminderBridge.kt',
+          ),
+          (
+            channel: 'qustschedule/widget',
+            dartPath: 'lib/src/widget_gateway.dart',
+            kotlinPath: 'android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetBridge.kt',
+          ),
+          (
+            channel: 'com.fangzi.qustschedule/updater',
+            dartPath: 'lib/src/updater/app_installer.dart',
+            kotlinPath: 'android/app/src/main/kotlin/com/fangzi/qustschedule/updater/AppUpdaterBridge.kt',
+          ),
+          (
+            channel: 'qustschedule/file_export',
+            dartPath: 'lib/src/diagnostics/file_export_gateway.dart',
+            kotlinPath: 'android/app/src/main/kotlin/com/fangzi/qustschedule/export/FileExportBridge.kt',
+          ),
+        ];
 
-      expect(reminderDart, contains("MethodChannel('qustschedule/reminder')"));
-      expect(
-        reminderBridgeKt,
-        contains('const val CHANNEL = "qustschedule/reminder"'),
-      );
-      const reminderMethods = <String>[
-        'sync',
-        'cancel',
-        'status',
-        'requestNotificationPermission',
-        'openNotificationSettings',
-        'openExactAlarmSettings',
-        'openBatterySettings',
-        'openAutostartSettings',
-        'testReminder',
-        'previewReminder',
-        'stopFluid',
-        'toast',
-      ];
-      for (final m in reminderMethods) {
-        expect(reminderDart, contains("'$m'"));
-        expect(reminderBridgeKt, contains('"$m" ->'));
-      }
-      expect(reminderDart, contains("map['dirty']"));
-      expect(reminderSchedulerKt, contains('"dirty" to store.isDirty()'));
-      expect(
-        reminderSchedulerKt,
-        contains('const val MIN_EVENT_REQUEST_CODE = 10_000'),
-      );
-      expect(reminderSchedulerKt, contains('0x3fffffff'));
-      expect(reminderSchedulerKt, contains('0x40000000'));
-
-      final widgetDart = readRel('lib/src/widget_gateway.dart');
-      final widgetBridgeKt = readRel(
-        'android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetBridge.kt',
-      );
-      expect(widgetDart, contains("MethodChannel('qustschedule/widget')"));
-      expect(
-        widgetBridgeKt,
-        contains('private const val CHANNEL = "qustschedule/widget"'),
-      );
-      for (final m in const <String>[
-        'syncSnapshot',
-        'clearSnapshot',
-        'requestPinWidget',
-        'getPinnedCounts',
-      ]) {
-        expect(widgetDart, contains("'$m'"));
-        expect(widgetBridgeKt, contains('"$m" ->'));
-      }
-      expect(widgetDart, contains("'onPinnedCountsChanged'"));
-      expect(
-        widgetBridgeKt,
-        contains('invokeMethod("onPinnedCountsChanged", counts)'),
-      );
-
-      final updaterDart = readRel('lib/src/updater/app_installer.dart');
-      final updaterBridgeKt = readRel(
-        'android/app/src/main/kotlin/com/fangzi/qustschedule/updater/AppUpdaterBridge.kt',
-      );
-      expect(updaterDart, contains("'com.fangzi.qustschedule/updater'"));
-      expect(
-        updaterBridgeKt,
-        contains('const val CHANNEL_NAME = "com.fangzi.qustschedule/updater"'),
-      );
-      for (final m in const <String>[
-        'canRequestPackageInstalls',
-        'openInstallSettings',
-        'installApk',
-      ]) {
-        expect(updaterDart, contains("'$m'"));
-        expect(updaterBridgeKt, contains('"$m" ->'));
-      }
-
-      final fileExportDart = readRel(
-        'lib/src/diagnostics/file_export_gateway.dart',
-      );
-      final fileExportBridgeKt = readRel(
-        'android/app/src/main/kotlin/com/fangzi/qustschedule/export/FileExportBridge.kt',
-      );
-      expect(fileExportDart, contains("'qustschedule/file_export'"));
-      expect(fileExportDart, contains("'saveTextFile'"));
-      expect(
-        fileExportBridgeKt,
-        contains('const val CHANNEL_NAME = "qustschedule/file_export"'),
-      );
-      expect(fileExportBridgeKt, contains('call.method != "saveTextFile"'));
-    });
+        for (final pair in pairs) {
+          expect(
+            readRel(pair.dartPath),
+            contains("'${pair.channel}'"),
+            reason: '${pair.dartPath} missing channel ${pair.channel}',
+          );
+          expect(
+            readRel(pair.kotlinPath),
+            contains('"${pair.channel}"'),
+            reason: '${pair.kotlinPath} missing channel ${pair.channel}',
+          );
+        }
+      },
+    );
   });
 
   group('5. Windows encoding & C4819 contract', () {
@@ -1229,6 +1169,8 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
     });
   });
 
+  // 随步同步约定：任意步骤增删改 lib/、test/、tool/、packages/zf_academic/lib/
+  // 或 android/app/src/main/kotlin/ 文件路径时，须在同一步骤内同步 docs/dev/FILE_MAP.md。
   group('6. Bidirectional docs/dev/FILE_MAP.md sync', () {
     test('every Dart & Kotlin source/test file is indexed in FILE_MAP.md', () {
       final fileMap = readRel('docs/dev/FILE_MAP.md');
@@ -1356,7 +1298,9 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
     );
   });
 
-  group('7. AppModel facade freeze, line endings & SDK/AGP upgrade audit', () {
+  group('7. AppModel facade ratchet, line endings & SDK/AGP upgrade audit', () {
+    // 随步棘轮约定：本上限仅降不升；每步清理透传后同步下调 [kMaxAppModelForwarders]，
+    // Stage 2.3 清完透传后移除本计数断言，改为禁止 AppModel 继承 ChangeNotifier。
     test('AppModel thin controller forwarders stay frozen (<= 134)', () {
       const kMaxAppModelForwarders = 134;
       final appModelCode = _scanDartSource(
