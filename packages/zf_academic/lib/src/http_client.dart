@@ -41,6 +41,23 @@ final RegExp _charsetPattern = RegExp(
   r"charset\s*=\s*['\x22]?([A-Za-z0-9_-]+)",
   caseSensitive: false,
 );
+final RegExp _titleRe = RegExp(
+  r'<title[^>]*>([\s\S]*?)</title>',
+  caseSensitive: false,
+);
+final RegExp _htmlTagStripRe = RegExp(r'<[^>]+>');
+final RegExp _whitespaceCollapseRe = RegExp(r'\s+');
+final RegExp _scrubSensitiveRe = RegExp(
+  r'(csrftoken|jsessionid|route|ticket|password|mm)\s*[:=]\s*["\x27]?[^"\x27\s;&,}]+',
+  caseSensitive: false,
+);
+final RegExp _blockRedirectUrlRe = RegExp(
+  r'(?:^|[/_\-?=&])(?:403|forbid(?:den)?|access[_-]?denied)(?:$|[/_\-.&])',
+);
+final RegExp _charsetKeyCleanRe = RegExp(r'[^a-z0-9]');
+final RegExp _privateIpv4Re = RegExp(
+  r'^(?:10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)',
+);
 
 class HttpRequestOptions {
   /// 表单字段（同名键只保留一个）。需要重复键（登录页两个 `name=mm`）时用 [formPairs]。
@@ -266,17 +283,26 @@ class AcademicHttpClient {
 
   /// 取图片并校验魔数。非图片内容按 PAGE_CHANGED 处理，避免把登录页当验证码展示。
   Future<ImageResponse> getImage(String url, {String? referer}) async {
-    final response = await get(
+    final response = await _request(
+      'GET',
       url,
+      null,
       HttpRequestOptions(referer: referer, purpose: RequestPurpose.auth),
+      decodeBody: false,
     );
     final mimeType = sniffMimeType(response.bytes);
     if (response.status < 200 ||
         response.status >= 300 ||
         mimeType == 'application/octet-stream') {
+      final body = response.body.isNotEmpty
+          ? response.body
+          : _decodeWith(
+              _charsetLabelOfHeadersAndBytes(response.headers, response.bytes),
+              response.bytes,
+            );
       final diagnosis = inspectResponse(
         statusCode: response.status,
-        body: response.body,
+        body: body,
         isAuth: true,
       );
       throwIfResponseAbnormal(
@@ -305,8 +331,9 @@ class AcademicHttpClient {
     String method,
     String initialUrl,
     List<(String, String)>? form,
-    HttpRequestOptions options,
-  ) async {
+    HttpRequestOptions options, {
+    bool decodeBody = true,
+  }) async {
     final write = options.write;
     final startGeneration = options.useCookies ? _cookies.generation : null;
     var url = initialUrl;
@@ -416,10 +443,38 @@ class AcademicHttpClient {
         }
       }
 
+      // 单跳复用一次字符集推导与解码缓存，避免日志/异常诊断/最终返回重复解码三次。
+      String? cachedCharset;
+      String? cachedSnippet;
+      String? cachedFullText;
+      final shortCt = _shortContentType(raw);
+      final isBinaryImage = !decodeBody ||
+          (shortCt != null &&
+              (shortCt.startsWith('image/') ||
+                  shortCt == 'application/octet-stream'));
+
+      String charsetOfHop() => cachedCharset ??= _charsetLabelOf(raw);
+      String snippetOfHop() {
+        if (cachedSnippet != null) return cachedSnippet!;
+        if (raw.bytes.isEmpty) return cachedSnippet = '';
+        if (cachedFullText != null) {
+          return cachedSnippet = cachedFullText!.length <= 4096
+              ? cachedFullText!
+              : cachedFullText!.substring(0, 4096);
+        }
+        final head = _head(raw.bytes, 4096);
+        final decoded = _decodeWith(charsetOfHop(), head);
+        if (raw.bytes.length <= 4096) {
+          cachedFullText = decoded;
+        }
+        return cachedSnippet = decoded;
+      }
+
       if (_onRequest != null) {
         final issue = _issueFor(
           raw,
           isAuth: options.purpose == RequestPurpose.auth,
+          snippetProvider: isBinaryImage ? null : snippetOfHop,
         );
         final location = (raw.status >= 300 && raw.status <= 399)
             ? _firstHeader(raw.headers, 'location')
@@ -447,13 +502,16 @@ class AcademicHttpClient {
           purpose: options.purpose,
           durationMs: stopwatch.elapsedMilliseconds,
           redirectTo: resolvedLocation,
-          contentType: _shortContentType(raw),
+          contentType: shortCt,
           responseBytes: raw.bytes.length,
-          bodyPreview: _previewForLog(
-            raw,
-            method: currentMethod,
-            purpose: options.purpose,
-          ),
+          bodyPreview: isBinaryImage
+              ? null
+              : _previewForLog(
+                  raw,
+                  method: currentMethod,
+                  purpose: options.purpose,
+                  snippet: snippetOfHop(),
+                ),
           issue: issue,
           errorCode: hopErrorCode,
         );
@@ -464,7 +522,14 @@ class AcademicHttpClient {
       }
 
       if (raw.status >= 300 && raw.status <= 399) {
-        if (!options.followRedirects) return _finish(raw);
+        if (!options.followRedirects) {
+          return _finish(
+            raw,
+            decodeBody: decodeBody,
+            cachedCharset: cachedCharset,
+            cachedFullText: cachedFullText,
+          );
+        }
         final location = _firstHeader(raw.headers, 'location');
         if (location == null || location.isEmpty) {
           throw AcademicError(
@@ -524,7 +589,7 @@ class AcademicHttpClient {
       }
 
       if (raw.status == 403) {
-        final snippet = _snippetOf(raw);
+        final snippet = snippetOfHop();
         final diag = inspectResponse(
           statusCode: raw.status,
           body: snippet,
@@ -560,7 +625,12 @@ class AcademicHttpClient {
         );
       }
 
-      return _finish(raw);
+      return _finish(
+        raw,
+        decodeBody: decodeBody,
+        cachedCharset: cachedCharset,
+        cachedFullText: cachedFullText,
+      );
     }
   }
 
@@ -609,49 +679,50 @@ class AcademicHttpClient {
     RawHttpResponse raw, {
     required String method,
     required RequestPurpose purpose,
+    String? snippet,
   }) {
     if (raw.bytes.isEmpty) return null;
     final ct = _shortContentType(raw) ?? '';
     if (ct.startsWith('image/') || ct == 'application/octet-stream') {
       return null;
     }
-    final text = _decodeWith(_charsetLabelOf(raw), _head(raw.bytes, 2048));
+    final source =
+        snippet ?? _decodeWith(_charsetLabelOf(raw), _head(raw.bytes, 2048));
+    final text = source.length > 2048 ? source.substring(0, 2048) : source;
     if (purpose == RequestPurpose.auth && method == 'POST') {
-      final titleMatch =
-          RegExp(r'<title[^>]*>([\s\S]*?)</title>', caseSensitive: false)
-              .firstMatch(text);
+      final titleMatch = _titleRe.firstMatch(text);
       final title = titleMatch?.group(1)?.trim() ?? '';
       final stripped = text
-          .replaceAll(RegExp(r'<[^>]+>'), ' ')
-          .replaceAll(RegExp(r'\s+'), ' ')
+          .replaceAll(_htmlTagStripRe, ' ')
+          .replaceAll(_whitespaceCollapseRe, ' ')
           .trim();
       final compact = title.isNotEmpty ? '[$title] $stripped' : stripped;
       final scrubbed = _scrubPreview(compact);
       return scrubbed.length > 240 ? scrubbed.substring(0, 240) : scrubbed;
     }
-    final scrubbed = _scrubPreview(text.replaceAll(RegExp(r'\s+'), ' ').trim());
+    final scrubbed =
+        _scrubPreview(text.replaceAll(_whitespaceCollapseRe, ' ').trim());
     if (scrubbed.isEmpty) return null;
     return scrubbed.length > 500 ? '${scrubbed.substring(0, 500)}…' : scrubbed;
   }
 
   static String _scrubPreview(String input) {
-    return input
-        .replaceAll(
-          RegExp(
-            r'(csrftoken|jsessionid|route|ticket|password|mm)\s*[:=]\s*["\x27]?[^"\x27\s;&,}]+',
-            caseSensitive: false,
-          ),
-          r'$1=[REDACTED]',
-        )
-        .trim();
+    return input.replaceAll(_scrubSensitiveRe, r'$1=[REDACTED]').trim();
   }
 
   /// 这条响应看起来哪里不对（null = 正常）。用于调试页的"请求记录"。
-  String? _issueFor(RawHttpResponse raw, {bool isAuth = false}) {
+  String? _issueFor(
+    RawHttpResponse raw, {
+    bool isAuth = false,
+    String Function()? snippetProvider,
+  }) {
     if (raw.status >= 500) return 'HTTP ${raw.status} 服务端异常';
     if (raw.status == 429) return 'HTTP 429 请求过多';
+    if (snippetProvider == null) {
+      return raw.status >= 400 ? 'HTTP ${raw.status}' : null;
+    }
 
-    final snippet = _snippetOf(raw);
+    final snippet = snippetProvider();
     final diag = inspectResponse(
       statusCode: raw.status,
       body: snippet,
@@ -678,12 +749,18 @@ class AcademicHttpClient {
       bytes.length <= max ? bytes : bytes.sublist(0, max);
 
   /// 响应正文的字符集：Content-Type 声明 > 正文前 4KB 里的 meta > 页面默认。
-  String _charsetLabelOf(RawHttpResponse raw) {
-    final contentType = _firstHeader(raw.headers, 'content-type');
+  String _charsetLabelOf(RawHttpResponse raw) =>
+      _charsetLabelOfHeadersAndBytes(raw.headers, raw.bytes);
+
+  String _charsetLabelOfHeadersAndBytes(
+    Map<String, List<String>> headers,
+    Uint8List bytes,
+  ) {
+    final contentType = _firstHeader(headers, 'content-type');
     final declared = _charsetPattern.firstMatch(contentType ?? '')?.group(1);
     final sniffed = declared ??
         _charsetPattern
-            .firstMatch(String.fromCharCodes(_head(raw.bytes, 4096)))
+            .firstMatch(String.fromCharCodes(_head(bytes, 4096)))
             ?.group(1);
     return _normalizeCharset(declared) ??
         _normalizeCharset(sniffed) ??
@@ -691,13 +768,27 @@ class AcademicHttpClient {
         'utf-8';
   }
 
-  HttpResponse _finish(RawHttpResponse raw) {
+  HttpResponse _finish(
+    RawHttpResponse raw, {
+    bool decodeBody = true,
+    String? cachedCharset,
+    String? cachedFullText,
+  }) {
+    if (!decodeBody) {
+      return HttpResponse(
+        status: raw.status,
+        url: raw.url,
+        body: '',
+        headers: raw.headers,
+        bytes: raw.bytes,
+      );
+    }
     final contentType = _firstHeader(raw.headers, 'content-type');
-    final label = _charsetLabelOf(raw);
+    final label = cachedCharset ?? _charsetLabelOf(raw);
     if ((contentType ?? '').toLowerCase().contains('html')) {
       _pageCharset = label;
     }
-    var text = _decodeWith(label, raw.bytes);
+    var text = cachedFullText ?? _decodeWith(label, raw.bytes);
     if (text.isNotEmpty && text.codeUnitAt(0) == 0xfeff) {
       text = text.substring(1);
     }
@@ -791,6 +882,18 @@ class AcademicHttpClient {
     final host = uri.host.toLowerCase();
     final path = uri.path.toLowerCase();
     final query = uri.query.toLowerCase();
+    // 排除校园网 / Wi-Fi 强制认证门户（私网 IP 或常见 Portal 路径），
+    // 避免断网/未认证 Wi-Fi 劫持 302 到 `/auth` 误判为会话失效并扣减重登熔断额度。
+    if (_privateIpv4Re.hasMatch(host)) return false;
+    for (final portalMarker in const <String>[
+      '/eportal',
+      '/portal/',
+      '/wlan',
+      '/drcom',
+      '/srun_portal',
+    ]) {
+      if (path.contains(portalMarker)) return false;
+    }
     for (final prefix in const <String>[
       'cas.',
       'sso.',
@@ -804,10 +907,12 @@ class AcademicHttpClient {
     for (final marker in const <String>['.cas.', '.sso.', '.auth.', '.idp.']) {
       if (host.contains(marker)) return true;
     }
-    if (path.contains('login') ||
-        path.contains('sso') ||
-        path.contains('/cas') ||
-        path.contains('auth')) {
+    if (path.contains('/authserver') ||
+        path.contains('/cas/login') ||
+        path.contains('/sso/') ||
+        path.contains('/oauth/') ||
+        path.contains('/idp/') ||
+        path.contains('login_slogin')) {
       return true;
     }
     return query.contains('service=') ||
@@ -938,9 +1043,7 @@ class AcademicHttpClient {
     final uri = Uri.tryParse(url);
     if (uri == null) return false;
     final lower = '${uri.path}?${uri.query}'.toLowerCase();
-    return RegExp(
-      r'(?:^|[/_\-?=&])(?:403|forbid(?:den)?|access[_-]?denied)(?:$|[/_\-.&])',
-    ).hasMatch(lower);
+    return _blockRedirectUrlRe.hasMatch(lower);
   }
 
   void _ensureAllowed(String value) {
@@ -992,7 +1095,7 @@ String? firstHeader(Map<String, List<String>> headers, String name) =>
 
 String? _normalizeCharset(String? label) {
   if (label == null) return null;
-  final key = label.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+  final key = label.toLowerCase().replaceAll(_charsetKeyCleanRe, '');
   const aliases = <String, String>{
     'utf8': 'utf-8',
     'gb2312': 'gbk',

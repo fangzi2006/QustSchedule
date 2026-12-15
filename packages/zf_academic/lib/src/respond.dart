@@ -10,12 +10,69 @@ import 'errors.dart';
 import 'html.dart' show isLoginPage, stripTags;
 import 'util.dart' show str;
 
-Object? _tryParseJson(String text) {
-  try {
-    return jsonDecode(text);
-  } catch (_) {
-    return null;
+final RegExp _titleRe = RegExp(
+  r'<title[^>]*>([\s\S]*?)</title>',
+  caseSensitive: false,
+);
+final RegExp _tomcatStatusRe = RegExp(r'\bhttp status\s+([45]\d{2})\b');
+final RegExp _stdHttpErrorRe = RegExp(
+  r'\b([45]\d{2})\s+(?:bad request|not found|method not allowed|request time-?out|gone|too many requests|internal server error|bad gateway|service (?:temporarily )?unavailable|gateway time-?out)\b',
+);
+final RegExp _embeddedCodeRe = RegExp(r'\b([45]\d{2})\b');
+final RegExp _errorBlockRe = RegExp(
+  r'<[^>]*class="[^"]*error_text0?[^"]*"[^>]*>([\s\S]*?)</[a-zA-Z]+>',
+  caseSensitive: false,
+);
+final RegExp _alertRe = RegExp(r"""alert\s*\(\s*['"]([^'"\r\n]+)['"]\s*\)""");
+final RegExp _verifyCodeRe = RegExp('verifyCode', caseSensitive: false);
+final RegExp _quoteEdgeRe = RegExp(r'^"|"$');
+final RegExp _trailingPunctRe = RegExp(r'[!！。]+$');
+final RegExp _queryErrorClassRe = RegExp(
+  r'class="(?:error_v5|error_con|error_text)"',
+);
+
+String _cleanJsonInput(String text) {
+  final trimmed = text.trim();
+  if (trimmed.isNotEmpty && trimmed.codeUnitAt(0) == 0xFEFF) {
+    return trimmed.substring(1).trimLeft();
   }
+  return trimmed;
+}
+
+/// 尝试将响应体一次解码为 JSON（仅当首字符像 JSON 结构时调用 `jsonDecode`）。
+///
+/// 返回 `(ok: true, value: ...)` 表示有效 JSON（含 `null`）；`ok: false` 表示非 JSON 文本。
+({bool ok, Object? value}) tryDecodeJsonBody(String text) {
+  final cleaned = _cleanJsonInput(text);
+  if (cleaned.isEmpty) return (ok: false, value: null);
+  final first = cleaned.codeUnitAt(0);
+  // `{` (123), `[` (91), `n` (110 -> null)
+  if (first != 123 && first != 91 && cleaned != 'null') {
+    return (ok: false, value: null);
+  }
+  try {
+    return (ok: true, value: jsonDecode(cleaned));
+  } catch (_) {
+    return (ok: false, value: null);
+  }
+}
+
+/// 从已解码的 JSON 对象中提取常见人话错误字段，避免重复 `jsonDecode`。
+String jsonMessageFromDecoded(Object? decoded) {
+  final object = _asObject(decoded);
+  if (object == null) return '';
+  for (final key in const ['message', 'msg', 'msgContent', 'error']) {
+    final value = str(object[key]);
+    if (value.isNotEmpty && value != 'null') {
+      return value.length > 180 ? value.substring(0, 180) : value;
+    }
+  }
+  return '';
+}
+
+Object? _tryParseJson(String text) {
+  final res = tryDecodeJsonBody(text);
+  return res.ok ? res.value : null;
 }
 
 Map<String, dynamic>? _asObject(Object? value) =>
@@ -24,8 +81,7 @@ Map<String, dynamic>? _asObject(Object? value) =>
 /// 从 HTML 源码中提取 <title> 标签内的文本。
 String? extractHtmlTitle(String html) {
   if (html.isEmpty) return null;
-  final match = RegExp(r'<title[^>]*>([\s\S]*?)</title>', caseSensitive: false)
-      .firstMatch(html);
+  final match = _titleRe.firstMatch(html);
   if (match == null) return null;
   final raw = stripTags(match.group(1) ?? '').trim();
   return raw.isEmpty ? null : raw;
@@ -159,24 +215,21 @@ int? _extractEmbeddedHttpErrorStatus(String lowerBody, String? lowerTitle) {
   }
 
   // Tomcat / ZFSOFT-SERVER 通用错误模板：HTTP Status 400/404/405/500/503 ...
-  final tomcatPattern = RegExp(r'\bhttp status\s+([45]\d{2})\b');
   if (lowerTitle != null) {
-    final code = parseCode(tomcatPattern.firstMatch(lowerTitle)?.group(1));
+    final code = parseCode(_tomcatStatusRe.firstMatch(lowerTitle)?.group(1));
     if (code != null) return code;
   }
   final bodyTomcatCode =
-      parseCode(tomcatPattern.firstMatch(lowerBody)?.group(1));
+      parseCode(_tomcatStatusRe.firstMatch(lowerBody)?.group(1));
   if (bodyTomcatCode != null) return bodyTomcatCode;
 
   // Nginx / Apache / 标准 HTTP 错误标题：404 Not Found / 502 Bad Gateway / 400 Bad Request ...
-  final stdPattern = RegExp(
-    r'\b([45]\d{2})\s+(?:bad request|not found|method not allowed|request time-?out|gone|too many requests|internal server error|bad gateway|service (?:temporarily )?unavailable|gateway time-?out)\b',
-  );
   if (lowerTitle != null) {
-    final code = parseCode(stdPattern.firstMatch(lowerTitle)?.group(1));
+    final code = parseCode(_stdHttpErrorRe.firstMatch(lowerTitle)?.group(1));
     if (code != null) return code;
   }
-  final bodyStdCode = parseCode(stdPattern.firstMatch(lowerBody)?.group(1));
+  final bodyStdCode =
+      parseCode(_stdHttpErrorRe.firstMatch(lowerBody)?.group(1));
   if (bodyStdCode != null) return bodyStdCode;
 
   // Tomcat 9/10 中文/英文 404 状态报告正文兜底
@@ -190,8 +243,7 @@ int? _extractEmbeddedHttpErrorStatus(String lowerBody, String? lowerTitle) {
   if ((lowerBody.contains('zfsoft-server') ||
           lowerBody.contains('apache tomcat')) &&
       lowerBody.contains('status report')) {
-    final code =
-        parseCode(RegExp(r'\b([45]\d{2})\b').firstMatch(lowerBody)?.group(1));
+    final code = parseCode(_embeddedCodeRe.firstMatch(lowerBody)?.group(1));
     if (code != null) return code;
   }
 
@@ -328,36 +380,27 @@ bool looksLikeAccessForbidden(String body) {
 }
 
 /// 从 JSON 字段、`alert()` 或可见文本里取一句人话错误信息（截断 180 字，与原实现一致）。
-String messageOf(String body) {
+String messageOf(String body, {Object? decodedJson}) {
   // 新正方的错误页会把原因写在 .error_text / .error_text0 里，优先取它。
-  final errorBlocks = RegExp(
-    r'<[^>]*class="[^"]*error_text0?[^"]*"[^>]*>([\s\S]*?)</[a-zA-Z]+>',
-    caseSensitive: false,
-  )
-      .allMatches(body)
-      .map((match) => stripTags(match.group(1) ?? ''))
-      .where((text) => text.isNotEmpty)
-      .toList();
-  if (errorBlocks.isNotEmpty) {
-    return errorBlocks.join('；').length > 180
-        ? errorBlocks.join('；').substring(0, 180)
-        : errorBlocks.join('；');
-  }
-
-  final object = _asObject(
-      _tryParseJson(body.trim().replaceFirst(RegExp(r'^\uFEFF'), '')));
-  if (object != null) {
-    for (final key in const ['message', 'msg', 'msgContent', 'error']) {
-      final value = str(object[key]);
-      if (value.isNotEmpty && value != 'null') {
-        return value.length > 180 ? value.substring(0, 180) : value;
-      }
+  if (body.contains('error_text')) {
+    final errorBlocks = _errorBlockRe
+        .allMatches(body)
+        .map((match) => stripTags(match.group(1) ?? ''))
+        .where((text) => text.isNotEmpty)
+        .toList();
+    if (errorBlocks.isNotEmpty) {
+      final joined = errorBlocks.join('；');
+      return joined.length > 180 ? joined.substring(0, 180) : joined;
     }
   }
-  final alerts = RegExp(r"""alert\s*\(\s*['"]([^'"\r\n]+)['"]\s*\)""")
-      .allMatches(body)
-      .map((match) => match.group(1) ?? '')
-      .join(' ');
+
+  final object = _asObject(decodedJson ?? _tryParseJson(body));
+  if (object != null) {
+    final msg = jsonMessageFromDecoded(object);
+    if (msg.isNotEmpty) return msg;
+  }
+  final alerts =
+      _alertRe.allMatches(body).map((match) => match.group(1) ?? '').join(' ');
   if (alerts.isNotEmpty) {
     return alerts.length > 180 ? alerts.substring(0, 180) : alerts;
   }
@@ -365,9 +408,8 @@ String messageOf(String body) {
   return text.length > 180 ? text.substring(0, 180) : text;
 }
 
-bool hasSuccess(String body) {
-  final object = _asObject(
-      _tryParseJson(body.trim().replaceFirst(RegExp(r'^\uFEFF'), '')));
+bool hasSuccess(String body, {Object? decodedJson}) {
+  final object = _asObject(decodedJson ?? _tryParseJson(body));
   if (object == null) return false;
   if (object.containsKey('success')) return object['success'] == true;
   final flag = str(object['flag']);
@@ -378,22 +420,22 @@ bool hasSuccess(String body) {
 
 /// 把响应归到一个状态码。顺序与原实现一致，因为学校的不同失败形态会同时命中多个关键词，
 /// 先判定的才是"更具体的原因"。
-ErrorCode statusOf(String body, {int httpStatus = 200}) {
+ErrorCode statusOf(String body, {int httpStatus = 200, Object? decodedJson}) {
   if (httpStatus == 401) return ErrorCode.sessionExpired;
   if (httpStatus == 403) return ErrorCode.accessForbidden;
   if (httpStatus == 429) return ErrorCode.networkRetryable;
   if (httpStatus >= 500) return ErrorCode.resultUnknown;
-  if (isLoginPage(body)) return ErrorCode.sessionExpired;
+  final parsedJson = decodedJson ?? _tryParseJson(body);
+  if (parsedJson == null && isLoginPage(body)) return ErrorCode.sessionExpired;
   final lower = body.toLowerCase();
   if (const ['请先登录', '登录超时', '会话失效', 'notlogin'].any(lower.contains)) {
     return ErrorCode.sessionExpired;
   }
-  final detail = messageOf(body);
+  final detail = messageOf(body, decodedJson: parsedJson);
   if (const ['密码错误', '用户名或密码', '账号或密码'].any(detail.contains)) {
     return ErrorCode.invalidCredentials;
   }
-  if (detail.contains('验证码') ||
-      RegExp('verifyCode', caseSensitive: false).hasMatch(detail)) {
+  if (detail.contains('验证码') || _verifyCodeRe.hasMatch(detail)) {
     return ErrorCode.webLoginRequired;
   }
   if (detail.contains('评价') ||
@@ -402,8 +444,7 @@ ErrorCode statusOf(String body, {int httpStatus = 200}) {
       lower.contains('请先评教')) {
     return ErrorCode.notEvaluated;
   }
-  final conflictId = _asObject(_tryParseJson(
-      body.trim().replaceFirst(RegExp(r'^\uFEFF'), '')))?['yxjx0404id'];
+  final conflictId = _asObject(parsedJson)?['yxjx0404id'];
   if (detail.contains('冲突') ||
       (conflictId != null && str(conflictId) != 'null')) {
     return ErrorCode.conflict;
@@ -429,33 +470,33 @@ ErrorCode statusOf(String body, {int httpStatus = 200}) {
     return ErrorCode.noCapacity;
   }
   if (httpStatus < 200 || httpStatus >= 300) return ErrorCode.validationFailed;
-  return hasSuccess(body) ? ErrorCode.success : ErrorCode.validationFailed;
+  return hasSuccess(body, decodedJson: parsedJson)
+      ? ErrorCode.success
+      : ErrorCode.validationFailed;
 }
 
 /// 新正方课表/查询页用一句裸文案表示"这个账号没有该功能权限"。
 bool isPermissionDenied(String body) {
-  final text = body
-      .trim()
-      .replaceAll(RegExp(r'^"|"$'), '')
-      .replaceAll(RegExp(r'[!！。]+$'), '');
+  final text =
+      body.trim().replaceAll(_quoteEdgeRe, '').replaceAll(_trailingPunctRe, '');
   return text == '没有访问权限' || text == '无访问权限';
 }
 
 /// 从 JSON 响应里取出列表，顺序与 plugin-sdk-v3 的 `list()` 一致：
-/// 先看根对象是否显式失败，再从 root / root.data / root.result 里按 keys 找数组。
+/// 先尝试 JSON 解码（成功时跳过对整份 JSON 的 HTML 登录页扫描），
+/// 解码失败再回退 HTML 登录页与错误页诊断。
 List<Map<String, dynamic>> listRows(
   String body,
   List<String> keys, {
   int statusCode = 200,
+  ({bool ok, Object? value})? predecoded,
 }) {
-  final text = body.trim().replaceFirst(RegExp(r'^\uFEFF'), '');
-  if (isLoginPage(text)) {
-    throw AcademicError(ErrorCode.sessionExpired, '登录已失效，请重新登录');
-  }
-  final Object? root;
-  try {
-    root = jsonDecode(text);
-  } catch (_) {
+  final text = _cleanJsonInput(body);
+  final decoded = predecoded ?? tryDecodeJsonBody(text);
+  if (!decoded.ok) {
+    if (isLoginPage(text)) {
+      throw AcademicError(ErrorCode.sessionExpired, '登录已失效，请重新登录');
+    }
     // 不是有效 JSON，结构化诊断是否是服务端错误页、403 防火墙拦截或 404 未找到页
     final diagnosis = inspectResponse(statusCode: statusCode, body: text);
     throwIfResponseAbnormal(
@@ -468,10 +509,23 @@ List<Map<String, dynamic>> listRows(
       statusCode >= 400 ? statusCode : null,
     );
   }
+  return _extractListRowsFromDecoded(
+    decoded.value,
+    keys,
+    statusCode: statusCode,
+    rawBody: text,
+  );
+}
 
+List<Map<String, dynamic>> _extractListRowsFromDecoded(
+  Object? root,
+  List<String> keys, {
+  required int statusCode,
+  required String rawBody,
+}) {
   if (root == null) {
     if (statusCode >= 400) {
-      final diagnosis = inspectResponse(statusCode: statusCode, body: text);
+      final diagnosis = inspectResponse(statusCode: statusCode, body: rawBody);
       throwIfResponseAbnormal(
         diagnosis,
         statusCode: statusCode,
@@ -502,12 +556,16 @@ List<Map<String, dynamic>> listRows(
         (code != null && !const ['0', '200'].contains(code)) ||
         const ['false', '0'].contains(flag);
     if (rejected) {
-      final status = statusOf(text, httpStatus: statusCode);
+      final status = statusOf(
+        rawBody,
+        httpStatus: statusCode,
+        decodedJson: root,
+      );
       throw AcademicError(
         status == ErrorCode.success || status == ErrorCode.validationFailed
             ? ErrorCode.pageChanged
             : status,
-        messageOf(text),
+        messageOf(rawBody, decodedJson: root),
         httpStatus: statusCode >= 400 ? statusCode : null,
       );
     }
@@ -518,7 +576,7 @@ List<Map<String, dynamic>> listRows(
       : <Map<String, dynamic>?>[
           object,
           _asObject(object?['data']),
-          _asObject(object?['result'])
+          _asObject(object?['result']),
         ];
   final searchKeys = <String>[...keys, 'data', 'aaData', 'rows', 'list'];
   List<dynamic>? found;
@@ -553,13 +611,11 @@ List<Map<String, dynamic>> listRows(
   return found.cast<Map<String, dynamic>>();
 }
 
-/// 安全地取一个**可选**列表字段：找不到 / 不是列表就返回空，不像 [listRows] 那样抛错。
-///
-/// 用于课表响应里可能不存在的附加列表（如备注 `sjkList`）——主列表（`kbList`）
-/// 已经由 [listRows] 校验过登录态与响应结构，这里只需"有就取、没有就空"。
-List<Map<String, dynamic>> listRowsOrEmpty(String body, List<String> keys) {
-  final text = body.trim().replaceFirst(RegExp(r'^\uFEFF'), '');
-  final root = _tryParseJson(text);
+/// 从已解码 JSON 根对象安全提取可选列表字段（零重复 `jsonDecode`）。
+List<Map<String, dynamic>> listRowsOrEmptyFromDecoded(
+  Object? root,
+  List<String> keys,
+) {
   if (root == null) return const <Map<String, dynamic>>[];
   final object = _asObject(root);
   final containers = root is List
@@ -580,6 +636,15 @@ List<Map<String, dynamic>> listRowsOrEmpty(String body, List<String> keys) {
     }
   }
   return const <Map<String, dynamic>>[];
+}
+
+/// 安全地取一个**可选**列表字段：找不到 / 不是列表就返回空，不像 [listRows] 那样抛错。
+///
+/// 用于课表响应里可能不存在的附加列表（如备注 `sjkList`）——主列表（`kbList`）
+/// 已经由 [listRows] 校验过登录态与响应结构，这里只需"有就取、没有就空"。
+List<Map<String, dynamic>> listRowsOrEmpty(String body, List<String> keys) {
+  final root = _tryParseJson(body);
+  return listRowsOrEmptyFromDecoded(root, keys);
 }
 
 /// 读查询页前的统一校验，等价 `ZfResponses.requirePage`。
@@ -607,7 +672,7 @@ void requireQueryPage(String body, int httpStatus) {
     throw AcademicError(status, '教务请求失败（HTTP $httpStatus），请稍后重试',
         httpStatus: httpStatus);
   }
-  if (RegExp(r'class="(?:error_v5|error_con|error_text)"').hasMatch(body)) {
+  if (_queryErrorClassRe.hasMatch(body)) {
     final status = statusOf(body, httpStatus: httpStatus);
     throw AcademicError(
       status == ErrorCode.notOpen ? ErrorCode.notOpen : ErrorCode.pageChanged,

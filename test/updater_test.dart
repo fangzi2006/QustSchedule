@@ -45,6 +45,24 @@ void main() {
       expect(isVersionNewer('1.2.0', '1.2'), isFalse);
     });
 
+    test('compareSemanticVersions 遵循 SemVer 2.0 预发布优先于构建号及预发布段排序', () {
+      // 正式版 > 预发布版，即使预发布构建号更大
+      expect(isVersionNewer('1.2.3+1', '1.2.3-beta.1+99'), isTrue);
+      expect(isVersionNewer('1.2.3-beta.1+99', '1.2.3+1'), isFalse);
+      expect(isVersionNewer('1.2.3', '1.2.3-rc.1'), isTrue);
+
+      // 预发布段逐段比较：alpha < beta < rc；数值段按数值而非字典序
+      expect(isVersionNewer('1.2.3-beta.1', '1.2.3-alpha.9'), isTrue);
+      expect(isVersionNewer('1.2.3-beta.10', '1.2.3-beta.2'), isTrue);
+      expect(isVersionNewer('1.2.3-rc.1', '1.2.3-beta.10'), isTrue);
+      expect(isVersionNewer('1.0.0-alpha', '1.0.0-1'), isTrue);
+      expect(isVersionNewer('1.0.0-alpha.1', '1.0.0-alpha'), isTrue);
+
+      // 同主版本且同预发布段时，按构建号比较
+      expect(isVersionNewer('1.2.3-beta.1+2', '1.2.3-beta.1+1'), isTrue);
+      expect(compareSemanticVersions('1.2.3-beta.1+2', '1.2.3-beta.1+2'), 0);
+    });
+
     test('UpdateService.buildProxiedUrl 处理空直连、斜杠与缺省协议头', () {
       const api =
           'https://api.github.com/repos/fangzi2006/QustSchedule/releases/latest';
@@ -820,7 +838,7 @@ void main() {
       await future;
     });
 
-    test('Windows 便携版/安装版更新脚本、隐藏 VBS 启动器生成与遗留文件清理', () {
+    test('Windows 便携版/安装版更新脚本、隐藏 VBS 启动器生成与遗留文件清理', () async {
       final portable = AppInstaller.buildWindowsPortableScript(
         exeName: 'qustschedule.exe',
         processId: 4321,
@@ -869,12 +887,61 @@ void main() {
       final staging = Directory('${appDir.path}/.update_staging')..createSync();
       File('${staging.path}/qustschedule.exe').writeAsStringSync('bin');
 
-      AppInstaller.cleanLegacyUpdaterScript(appDir: appDir, tempDir: tempDir);
+      await AppInstaller.cleanLegacyUpdaterScriptAsync(
+        appDir: appDir,
+        tempDir: tempDir,
+      );
 
       for (final f in files) {
         expect(f.existsSync(), isFalse);
       }
       expect(staging.existsSync(), isFalse);
+    });
+
+    test('cleanOldUpdateFiles 保护活跃下载中的 .part 分片，并清洗路径穿越与 .cmd 特殊字符', () async {
+      final sandbox = Directory.systemTemp.createTempSync('qust_active_part_');
+      addTearDown(() {
+        if (sandbox.existsSync()) sandbox.deleteSync(recursive: true);
+      });
+      final activeTarget = '${sandbox.path}/QustSchedule_v2.0.0-arm64-v8a.apk';
+      final activePart = File('$activeTarget.part0')..writeAsStringSync('busy');
+      final stalePart = File(
+        '${sandbox.path}/QustSchedule_v1.5.0-arm64-v8a.apk.part0',
+      )..writeAsStringSync('stale');
+
+      UpdateService.debugRegisterActiveDownloadForTest(activeTarget);
+      try {
+        final deleted = await UpdateService.cleanOldUpdateFiles(
+          currentVersion: '1.6.1',
+          targetDirectory: sandbox,
+        );
+        expect(deleted, 1);
+        expect(activePart.existsSync(), isTrue);
+        expect(stalePart.existsSync(), isFalse);
+      } finally {
+        UpdateService.debugUnregisterActiveDownloadForTest(activeTarget);
+      }
+
+      // asset.name 路径穿越清洗
+      expect(
+        UpdateService.sanitizeAssetFileName('../../QustSchedule_v2.0.0.apk'),
+        'QustSchedule_v2.0.0.apk',
+      );
+      expect(
+        () => UpdateService.sanitizeAssetFileName('..'),
+        throwsArgumentError,
+      );
+
+      // Windows .cmd 参数转义与命令注入拦截
+      expect(AppInstaller.escapeWindowsCmdArg('setup%1.exe'), 'setup%%1.exe');
+      expect(
+        () => AppInstaller.escapeWindowsCmdArg('a.exe & calc.exe'),
+        throwsArgumentError,
+      );
+      expect(
+        () => AppInstaller.escapeWindowsCmdArg(r'..\evil.exe'),
+        throwsArgumentError,
+      );
     });
   });
 
@@ -1919,9 +1986,13 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       mockErr.completeSuccess(fakeApk);
       await downloadErr;
+      var notifyCount = 0;
+      flowErr.addListener(() => notifyCount++);
       expect(await flowErr.executeInstall(), isFalse);
       expect(flowErr.isTriggeringInstall, isFalse);
       expect(flowErr.errorMessage, contains('apk parse error'));
+      // 仅启动一次 + finally 出口合并通知一次（禁出口双次 notifyListeners）
+      expect(notifyCount, 2);
 
       expect(await flowErr.openExternalUrl(''), isFalse);
       expect(await flowErr.openExternalUrl('ftp://example.com/a'), isFalse);

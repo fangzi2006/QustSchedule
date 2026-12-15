@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:pointycastle/export.dart';
 import 'package:test/test.dart';
 import 'package:zf_academic/src/crypto.dart';
 import 'package:zf_academic/zf_academic.dart';
@@ -17,29 +16,45 @@ const _casCipherTest1234 =
     '67c1c3ced32581ae2625105404296e398ce4c021eec4483f55ba63b7f4752c09'
     '70b92d0c17c50481346d8d2fc5d89ff906d35091a0792f74e0b0ff5ce977a370';
 
-({RSAPublicKey publicKey, RSAPrivateKey privateKey}) _generateKeyPair(
-  int bitLength,
-) {
-  final random = FortunaRandom();
-  random.seed(
-    KeyParameter(
-      Uint8List.fromList(
-        List<int>.generate(32, (_) => Random.secure().nextInt(256)),
-      ),
-    ),
-  );
-  final generator = RSAKeyGenerator()
-    ..init(
-      ParametersWithRandom(
-        RSAKeyGeneratorParameters(BigInt.from(65537), bitLength, 64),
-        random,
-      ),
-    );
-  final pair = generator.generateKeyPair();
-  return (
-    publicKey: pair.publicKey as RSAPublicKey,
-    privateKey: pair.privateKey as RSAPrivateKey,
-  );
+// 1024 位 RSA 测试密钥对（与 pointycastle PKCS1Encoding(RSAEngine()) 黄金向量交叉验证）。
+const _testRsaModulusHex =
+    '95fdbea239f02786dedbdd78cd432bc0b5fdb1d276f3f9c41e085be88e408233'
+    'b61fb4ab7bcde090e951412cda1e9886898f8a9609789fb0f505c1d916e04a3b'
+    '3e16e24fd884fba668f150d789bf0932f922c18d0c130225526e3ccc4afdebce'
+    'a3220051b9f1fb8b070cd7bbb5176362392ad99df240fce5bd1e3993170c9c37';
+const _testRsaExponentHex = '10001';
+const _testRsaPrivateExponentHex =
+    '4f2d020b9aaff5fd90f8d8e122e1596041f16883e3fd08148991fa0a39c53db5'
+    'd466ca355786270bf7cdc7acc87b2c22a0ccdfe83199b61a704d18b5e30884c6'
+    '0bc4315fc63756259611976af6cbcfda582f4c6b6b5de8ec72afb48ce6d769bc'
+    '24db343f630dd3d9d6856bf9443d4de3d8e86fd80b646abcf7f25a1e2c51ca71';
+
+// 与 pointycastle PKCS1Encoding(RSAEngine()) 对拍的确定性 PKCS#1 v1.5 黄金密文
+// （PS 字节为 0x01, 0x02, ..., 0x75，明文 'Test1234'）。
+const _goldenPkcs1CipherTest1234 =
+    'HM5zJyPq2V4fExzbxIVRcpBXsnBqDyA4sl0sD1CL2lK89lOguh7w2eU2UdBRpKUz'
+    'RUvIzX4NYF2vanGL+Z+OuZDkX3khOGllsd2r27BjJLMAts8AZwvo1lroznqCLJIc'
+    'XFk+zz2k/LrVV7OxxwYZcLqwPNK+hy8PFaoWq22ahoE=';
+
+final _testModulus = BigInt.parse(_testRsaModulusHex, radix: 16);
+final _testExponent = BigInt.parse(_testRsaExponentHex, radix: 16);
+final _testPrivateExponent =
+    BigInt.parse(_testRsaPrivateExponentHex, radix: 16);
+final _testPublicKey = RsaPublicKey(_testModulus, _testExponent);
+final _testPrivateKey = RsaPrivateKey(_testModulus, _testPrivateExponent);
+
+/// 确定性步进随机数源：依次返回 0, 1, 2, ...，配合 `1 + nextInt(255)` 生成 0x01..0xFF 填充。
+final class _SequentialRandom implements Random {
+  int _counter = 0;
+
+  @override
+  bool nextBool() => (_counter++ & 1) == 1;
+
+  @override
+  double nextDouble() => 0;
+
+  @override
+  int nextInt(int max) => (_counter++) % max;
 }
 
 void main() {
@@ -95,18 +110,26 @@ void main() {
     });
   });
 
-  group('表单登录 PKCS#1 v1.5 加密', () {
-    test('加密结果能被私钥解回明文；两次加密不同（随机填充）', () {
-      final keys = _generateKeyPair(1024);
-      final cipher = rsaEncryptPkcs1(keys.publicKey, 'Test1234');
-      expect(rsaDecryptPkcs1(keys.privateKey, cipher), 'Test1234');
-      expect(rsaEncryptPkcs1(keys.publicKey, 'Test1234'), isNot(cipher));
+  group('表单登录 PKCS#1 v1.5 加密（纯 Dart BigInt.modPow）', () {
+    test('确定性黄金向量与 PointyCastle PKCS1Encoding 100% 字节一致', () {
+      final cipher = rsaEncryptPkcs1(
+        _testPublicKey,
+        'Test1234',
+        random: _SequentialRandom(),
+      );
+      expect(cipher, _goldenPkcs1CipherTest1234);
+      expect(rsaDecryptPkcs1(_testPrivateKey, cipher), 'Test1234');
+    });
+
+    test('加密结果能被私钥解回明文；两次加密不同（Random.secure 随机填充）', () {
+      final cipher = rsaEncryptPkcs1(_testPublicKey, 'Test1234');
+      expect(rsaDecryptPkcs1(_testPrivateKey, cipher), 'Test1234');
+      expect(rsaEncryptPkcs1(_testPublicKey, 'Test1234'), isNot(cipher));
     });
 
     test('学校给 base64 modulus/exponent：产出可解密密文，长度与 1024 位密钥匹配', () {
-      final keys = _generateKeyPair(1024);
-      final modulus = base64.encode(bigIntToBytes(keys.publicKey.modulus!));
-      final exponent = base64.encode(bigIntToBytes(keys.publicKey.exponent!));
+      final modulus = base64.encode(bigIntToBytes(_testPublicKey.modulus));
+      final exponent = base64.encode(bigIntToBytes(_testPublicKey.exponent));
       const password = 'p@ssw0rd-Synthetic123';
       final cipher = zfFormEncryptPassword(modulus, exponent, password);
       expect(
@@ -115,7 +138,23 @@ void main() {
         reason: '1024 位密钥 → 128 字节密文 → 172 个 base64 字符'
             '（青岛科技大学实测同值）',
       );
-      expect(rsaDecryptPkcs1(keys.privateKey, cipher), password);
+      expect(rsaDecryptPkcs1(_testPrivateKey, cipher), password);
+    });
+
+    test('支持 UTF-8 非 ASCII 密码往返，超长明文拒绝而非静默截断', () {
+      const password = '青科密码#2026!';
+      final cipher = rsaEncryptPkcs1(_testPublicKey, password);
+      expect(rsaDecryptPkcs1(_testPrivateKey, cipher), password);
+      expect(
+        () => rsaEncryptPkcs1(_testPublicKey, 'a' * 118),
+        throwsA(
+          isA<AcademicError>().having(
+            (error) => error.code,
+            'code',
+            ErrorCode.validationFailed,
+          ),
+        ),
+      );
     });
 
     test('畸形 modulus 直接报错，不带着垃圾数据继续', () {

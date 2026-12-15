@@ -32,7 +32,10 @@ class FileCookieStorage {
   static final Map<String, _PendingCookieSave> _pendingSaves =
       <String, _PendingCookieSave>{};
 
-  String get _lockKey => File(path).absolute.path;
+  String get _lockKey {
+    final abs = File(path).absolute.path;
+    return Platform.isWindows ? abs.replaceAll('/', '\\').toLowerCase() : abs;
+  }
 
   Future<T> _synchronized<T>(Future<T> Function() action) {
     final key = _lockKey;
@@ -56,6 +59,9 @@ class FileCookieStorage {
 
   /// 文件不存在或内容损坏时返回 null。
   Future<CookieStoreSnapshot?> load() {
+    // 封口读之前的写合并槽：已入队的 save 仍会按 FIFO 先落盘，后续新的 save
+    // 不会借道并入读之前的槽位破坏读写时序。
+    _pendingSaves.remove(_lockKey);
     return _synchronized(() async {
       final file = File(path);
       if (!await file.exists()) return null;

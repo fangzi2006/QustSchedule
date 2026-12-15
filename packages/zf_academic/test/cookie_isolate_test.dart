@@ -53,6 +53,44 @@ void main() {
     expect(loaded.cookies.last.value, bigSnapshot.cookies.last.value);
   });
 
+  test('FileCookieStorage.load() 封口写合并屏障，后续 save 不会污染本次读取', () async {
+    final file = File('${tempDir.path}/cookies_barrier.json');
+    final storage = FileCookieStorage(file.path);
+
+    CookieStoreSnapshot snap(String value) => CookieStoreSnapshot(
+          version: 1,
+          baseUrl: 'https://jw.example.edu.cn/jwglxt',
+          savedAt: 1700000000000,
+          cookies: <CookieRecord>[
+            CookieRecord(
+              name: 'JSESSIONID',
+              value: value,
+              domain: 'jw.example.edu.cn',
+              path: '/',
+              hostOnly: true,
+              secure: true,
+              httpOnly: true,
+              expiresAt: null,
+              createdAt: 1700000000000,
+              setByHost: 'jw.example.edu.cn',
+              setByPort: 443,
+            ),
+          ],
+        );
+
+    final saveA = storage.save(snap('A'));
+    final saveA2 = storage.save(snap('A2'));
+    final loadAfterA = storage.load();
+    final saveB = storage.save(snap('B'));
+
+    await Future.wait<Object?>(<Future<Object?>>[saveA, saveA2, saveB]);
+    final loadedMid = await loadAfterA;
+    final loadedFinal = await storage.load();
+
+    expect(loadedMid?.cookies.single.value, anyOf('A', 'A2'));
+    expect(loadedFinal?.cookies.single.value, 'B');
+  });
+
   test('ExamItem effectiveEndTime 兼容纯日期与起止时间段解析', () {
     final rangeExam = ExamItem(
       courseName: '高等数学',

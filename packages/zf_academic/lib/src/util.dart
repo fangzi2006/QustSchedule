@@ -3,6 +3,8 @@ library;
 
 import 'dart:async';
 
+final RegExp _digitsOnlyRe = RegExp(r'^\d+$');
+
 /// 休眠（限速与重试退避用）。
 Future<void> delay(int milliseconds) =>
     Future<void>.delayed(Duration(milliseconds: milliseconds));
@@ -30,7 +32,7 @@ String field(Map<String, dynamic> row, List<String> names) {
 int? number(Map<String, dynamic> row, List<String> names) {
   for (final name in names) {
     final value = str(row[name]);
-    if (RegExp(r'^\d+$').hasMatch(value)) return int.parse(value);
+    if (_digitsOnlyRe.hasMatch(value)) return int.parse(value);
   }
   return null;
 }
@@ -46,5 +48,3 @@ String rowKey(List<String> values) {
   final bounded = joined.length > 96 ? joined.substring(0, 96) : joined;
   return '${hash.toRadixString(16)}:$bounded';
 }
-
-bool isBlank(Object? value) => str(value).isEmpty;

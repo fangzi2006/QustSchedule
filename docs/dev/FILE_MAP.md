@@ -10,6 +10,7 @@
 | [`lib/main.dart`](../../lib/main.dart) | `main()`, `CourseApp`, `_AppShell`, `pageForStatus()` | 根入口；并行 `loadAppVersion()`；经 `routeWrapper` 注入 `AppMenuScope`；`boot()` 前挂 `ReminderService`/`DesktopWidgetService`（仅 Android）；仅听 `routeNotifier`/`hints`；`onShow` 60s 冷却 + 600ms 延迟兜底同步 |
 | [`lib/theme/app_theme.dart`](../../lib/theme/app_theme.dart) | `AppRadius`, `AppColors`, `RouteTransitionWrapper`, `buildLightTheme()`, `AppScrollBehavior` | M3 浅色主题；5 级圆角；25 语义色；`_SlideTransitionsBuilder` (260ms/240ms + 可注入 `routeWrapper`) |
 | [`lib/theme/course_palette.dart`](../../lib/theme/course_palette.dart) | `CourseColor`, `CoursePalette` | 9 组浅/深课程色板；委托 `courseColorIndex()` 与 `WidgetThemeResolver.kt` 同构 |
+| [`lib/theme/zh_localizations.dart`](../../lib/theme/zh_localizations.dart) | `kZhLocalizationsDelegates`, `ZhMaterialLocalizations`, `ZhCupertinoLocalizations` | 轻量简体中文 Material/Cupertino 本地化代理（替代 `flutter_localizations` 119 语种表，首帧同步） |
 
 ### 1.2 状态控制器 (`lib/src/app_model.dart`, `lib/src/state/`)
 | 文件 | 核心导出 | 职责 / 通知源 |

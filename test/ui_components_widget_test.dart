@@ -4,6 +4,7 @@ library;
 import 'dart:typed_data' show Float64List;
 import 'dart:ui' as ui;
 
+import 'package:flutter/cupertino.dart' show CupertinoLocalizations;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
@@ -23,6 +24,7 @@ import 'package:qustschedule/pages/update_proxy_page.dart';
 import 'package:qustschedule/src/schedule_engine/schedule_overlay.dart';
 import 'package:qustschedule/src/timetable.dart';
 import 'package:qustschedule/theme/app_theme.dart';
+import 'package:qustschedule/theme/zh_localizations.dart';
 import 'package:qustschedule/widgets/app_bottom_sheet.dart';
 import 'package:qustschedule/widgets/app_menu.dart';
 import 'package:qustschedule/widgets/app_snack_bar.dart';
@@ -1437,6 +1439,40 @@ void main() {
       expect(find.text('选择时间'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+  });
+
+  testWidgets('kZhLocalizationsDelegates 提供首帧同步简体中文 Material/Cupertino 文案', (
+    tester,
+  ) async {
+    late MaterialLocalizations materialLoc;
+    late CupertinoLocalizations cupertinoLoc;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh', 'CN'),
+        supportedLocales: const <Locale>[Locale('zh', 'CN')],
+        localizationsDelegates: kZhLocalizationsDelegates,
+        home: Builder(
+          builder: (context) {
+            materialLoc = MaterialLocalizations.of(context);
+            cupertinoLoc = CupertinoLocalizations.of(context);
+            return const SizedBox.shrink();
+          },
+        ),
+      ),
+    );
+
+    expect(materialLoc, isA<ZhMaterialLocalizations>());
+    expect(cupertinoLoc, isA<ZhCupertinoLocalizations>());
+    expect(materialLoc.copyButtonLabel, '复制');
+    expect(materialLoc.pasteButtonLabel, '粘贴');
+    expect(materialLoc.cutButtonLabel, '剪切');
+    expect(materialLoc.selectAllButtonLabel, '全选');
+    expect(materialLoc.backButtonTooltip, '返回');
+    expect(materialLoc.licensesPageTitle, '许可');
+    expect(materialLoc.licensesPackageDetailText(3), '3 项许可');
+    expect(cupertinoLoc.copyButtonLabel, '复制');
+    expect(cupertinoLoc.cancelButtonLabel, '取消');
   });
 }
 

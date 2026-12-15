@@ -62,5 +62,17 @@ void main() {
       expect(info.studentName, '张三');
       expect(info.studentId, '2024010101');
     });
+
+    test('middletopdwxxtit 内含子标签时仍能准确找到紧邻兄弟 middletopdwxxcont', () {
+      const html = '<div class="row">'
+          '<div class="middletopdwxxtit"><span>学生姓名：</span></div>'
+          '<div class="middletopdwxxcont"><b>李四</b></div>'
+          '<div class="middletopdwxxtit"><span>学号：</span></div>'
+          '<div class="middletopdwxxcont">2024020202</div>'
+          '</div>';
+      final info = identity(html);
+      expect(info.studentName, '李四');
+      expect(info.studentId, '2024020202');
+    });
   });
 }

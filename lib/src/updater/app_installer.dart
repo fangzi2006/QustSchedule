@@ -75,7 +75,7 @@ class AppInstaller {
     MethodChannel channel = defaultChannel,
     @visibleForTesting bool? isAndroid,
   }) async {
-    if (!file.existsSync()) {
+    if (!await file.exists()) {
       throw FileSystemException('安装文件不存在', file.path);
     }
 
@@ -135,42 +135,6 @@ class AppInstaller {
     }
   }
 
-  /// 清理遗留在应用目录或临时目录下的更新辅助脚本与暂存目录（若此前自删未完成）。
-  static void cleanLegacyUpdaterScript({
-    Directory? appDir,
-    Directory? tempDir,
-  }) {
-    if (!Platform.isWindows && appDir == null && tempDir == null) return;
-    final effectiveAppDir =
-        appDir ??
-        (Platform.isWindows ? File(Platform.resolvedExecutable).parent : null);
-    if (effectiveAppDir != null) {
-      _deleteIfExists(
-        File(
-          '${effectiveAppDir.path}${Platform.pathSeparator}$portableCmdFileName',
-        ),
-      );
-      _deleteIfExists(
-        File(
-          '${effectiveAppDir.path}${Platform.pathSeparator}$portableVbsFileName',
-        ),
-      );
-      _deleteDirIfExists(
-        Directory(
-          '${effectiveAppDir.path}${Platform.pathSeparator}.update_staging',
-        ),
-      );
-    }
-    if (tempDir != null) {
-      _deleteIfExists(
-        File('${tempDir.path}${Platform.pathSeparator}$setupCmdFileName'),
-      );
-      _deleteIfExists(
-        File('${tempDir.path}${Platform.pathSeparator}$setupVbsFileName'),
-      );
-    }
-  }
-
   static Future<void> _deleteIfExistsAsync(File file) async {
     try {
       if (await file.exists()) await file.delete();
@@ -183,16 +147,25 @@ class AppInstaller {
     } catch (_) {}
   }
 
-  static void _deleteIfExists(File file) {
-    try {
-      if (file.existsSync()) file.deleteSync();
-    } catch (_) {}
+  static final RegExp _unsafeCmdCharsRe = RegExp(r'[\r\n"<>|&^!\\/]+');
+
+  /// 清洗并转义嵌入 Windows `.cmd` 双引号参数中的文件名，防御命令注入与路径穿越。
+  @visibleForTesting
+  static String escapeWindowsCmdArg(String rawFileName) {
+    final trimmed = rawFileName.trim();
+    if (trimmed.isEmpty ||
+        trimmed == '.' ||
+        trimmed == '..' ||
+        trimmed.contains('..') ||
+        _unsafeCmdCharsRe.hasMatch(trimmed)) {
+      throw ArgumentError.value(rawFileName, 'rawFileName', '包含非法路径或批处理控制字符');
+    }
+    return trimmed.replaceAll('%', '%%');
   }
 
-  static void _deleteDirIfExists(Directory dir) {
-    try {
-      if (dir.existsSync()) dir.deleteSync(recursive: true);
-    } catch (_) {}
+  static String _escapeVbsString(String rawFileName) {
+    final safe = escapeWindowsCmdArg(rawFileName).replaceAll('%%', '%');
+    return safe.replaceAll('"', '""');
   }
 
   /// 构造等待指定 PID 彻底退出的纯 ASCII 批处理片段（最多轮询 20 秒，避免盲等 1 秒撞锁）。
@@ -214,9 +187,10 @@ goto _wait_exit''';
   /// 生成通过 `wscript.exe` 隐藏窗口调度 `.cmd` 的纯 ASCII VBS 启动器内容。
   @visibleForTesting
   static String buildHiddenVbsLauncher(String cmdFileName) {
+    final safeCmd = _escapeVbsString(cmdFileName);
     return 'CreateObject("WScript.Shell").Run "cmd.exe /c """ & '
         'CreateObject("Scripting.FileSystemObject").GetParentFolderName(WScript.ScriptFullName) & '
-        '"\\$cmdFileName""", 0, False';
+        '"\\$safeCmd""", 0, False';
   }
 
   /// 生成 Windows 安装版静默升级并自动重启的纯 ASCII 调度脚本。
@@ -225,6 +199,7 @@ goto _wait_exit''';
     required String setupFileName,
     required int processId,
   }) {
+    final safeSetupName = escapeWindowsCmdArg(setupFileName);
     final silentArgs = windowsSetupSilentArgs.join(' ');
     final waitBlock = buildWindowsPidWaitBlock(
       processId,
@@ -236,7 +211,7 @@ cd /d "%~dp0"
 $waitBlock
 
 :_run_setup
-start "" "$setupFileName" $silentArgs
+start "" "$safeSetupName" $silentArgs
 
 if exist "$setupVbsFileName" (
     del /f /q "$setupVbsFileName" >nul 2>nul
@@ -252,6 +227,7 @@ del /f /q "%~f0" >nul 2>nul
     required String exeName,
     required int processId,
   }) {
+    final safeExeName = escapeWindowsCmdArg(exeName);
     final waitBlock = buildWindowsPidWaitBlock(
       processId,
       doneLabel: '_do_replace',
@@ -272,7 +248,7 @@ if not errorlevel 8 (
     )
 )
 
-start "" "$exeName"
+start "" "$safeExeName"
 
 if exist "$portableVbsFileName" (
     del /f /q "$portableVbsFileName" >nul 2>nul
@@ -340,8 +316,8 @@ del /f /q "%~f0" >nul 2>nul
       '${appDir.path}${Platform.pathSeparator}.write_test_${DateTime.now().millisecondsSinceEpoch}.tmp',
     );
     try {
-      testFile.writeAsStringSync('test');
-      testFile.deleteSync();
+      await testFile.writeAsString('test');
+      await testFile.delete();
     } catch (_) {
       throw FileSystemException(
         '当前便携版目录受系统保护，无写入权限（例如位于 Program Files 目录）。无法自动热更新，请手动解压更新包',
@@ -353,8 +329,8 @@ del /f /q "%~f0" >nul 2>nul
     final stagingDir = Directory(
       '${appDir.path}${Platform.pathSeparator}.update_staging',
     );
-    _deleteDirIfExists(stagingDir);
-    stagingDir.createSync(recursive: true);
+    await _deleteDirIfExistsAsync(stagingDir);
+    await stagingDir.create(recursive: true);
 
     // 3. 在 Dart 主进程仍在运行时，将 zip 解压至隔离的 .update_staging 目录
     final extractResult = await Process.run('tar.exe', <String>[
@@ -365,7 +341,7 @@ del /f /q "%~f0" >nul 2>nul
     ]);
 
     if (extractResult.exitCode != 0) {
-      _deleteDirIfExists(stagingDir);
+      await _deleteDirIfExistsAsync(stagingDir);
       final errorMsg = (extractResult.stderr as String?)?.trim();
       throw ProcessException(
         'tar.exe',
@@ -380,8 +356,8 @@ del /f /q "%~f0" >nul 2>nul
     final stagedExe = File(
       '${stagingDir.path}${Platform.pathSeparator}$exeName',
     );
-    if (!stagedExe.existsSync() || stagedExe.lengthSync() == 0) {
-      _deleteDirIfExists(stagingDir);
+    if (!await stagedExe.exists() || await stagedExe.length() == 0) {
+      await _deleteDirIfExistsAsync(stagingDir);
       throw FileSystemException('更新包解压完整性校验未通过，缺少主执行文件', stagedExe.path);
     }
 

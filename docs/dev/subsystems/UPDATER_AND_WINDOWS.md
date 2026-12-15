@@ -9,15 +9,15 @@
 - `UpdateFlowStage`：`idle` -> `available` -> `downloading` -> `readyToInstall` / `error`。
 - 事件计数器：`backgroundReadyEvent` / `backgroundErrorEvent`（`!isDialogOpen` 后台终态时 `++`）；`requestCloseEvent`（`executeInstall()` 成功且 `isDialogOpen` 时 `++`）。
 - 同版本保持：`setAvailableUpdate` 若 `release.version` + `targetAsset.name` 相同且处于 `downloading`/`readyToInstall`，保留进度/文件不重置。
-- **竞态与权限防线**：`startDownload()` 在 `_isTriggeringInstall == true` 时直接拦截；`cancelDownload()` 重置 `_isTriggeringInstall = false` 并递增 `_downloadEpoch`；已有 `_downloadedFile` 直接 `readyToInstall`；下载前经 `_service.fetchExpectedSha256` 拉取 `SHA256SUMS`（需 `release != null && _allowAvailableFallback`）。**Android**：下载完查 `_gateway.canRequestPackageInstalls()`（异常按 `false` 处理）置 `_needsPermission`，弹窗打开且已授权立即 `executeInstall()`，未授权则切回前台经 `refreshInstallPermissionAndAutoInstall()` 续装；`executeInstall()` 的 `catch`/`finally` 严格校验 `epoch == _downloadEpoch && !_disposed` 后才写状态。**Windows**：进 `readyToInstall` 绝不自动退出，须用户点击触发 `executeInstall()`。
+- **竞态与权限防线**：`startDownload()` 在 `_isTriggeringInstall == true` 时直接拦截；`cancelDownload()` 重置 `_isTriggeringInstall = false` 并递增 `_downloadEpoch`；已有 `_downloadedFile` 直接 `readyToInstall`；下载前经 `_service.fetchExpectedSha256` 拉取 `SHA256SUMS`（需 `release != null && _allowAvailableFallback`）。**Android**：下载完查 `_gateway.canRequestPackageInstalls()`（异常按 `false` 处理）置 `_needsPermission`，弹窗打开且已授权立即 `executeInstall()`，未授权则切回前台经 `refreshInstallPermissionAndAutoInstall()` 续装；`executeInstall()` 的 `catch`/`finally` 严格校验 `epoch == _downloadEpoch && !_disposed`，全部出口状态变更在 `finally` 合并为单次 `notifyListeners()`。**Windows**：进 `readyToInstall` 绝不自动退出，须用户点击触发 `executeInstall()`。
 
 ### 1.2 `UpdateService` (`lib/src/updater/update_service.dart`) & `update_models.dart`
 
 - 常量：`repoOwner = 'fangzi2006'`，`repoName = 'QustSchedule'`；`probeTimeout = 5s`，`apiTimeout = 6s`，`downloadConnectTimeout = 15s`，`downloadIdleTimeout = 30s`；`maxConcurrentChunks = 3`，`minChunkingBytes = 4 * 1024 * 1024`；`browserUserAgent`（Chrome 130 + `QustSchedule/App` 防限流）。
 - 预设代理真源（`update_models.dart` `kPresetUpdateProxyEntries` / `presetUpdateProxies`）：① `'https://gh-proxy.org'` (`主加速节点(默认推荐)`)；② `'https://axisnow.gh-proxy.org'` (`副加速节点`)；③ `'https://gh-proxy.com'` (`加速主站（最稳定但是部分网络环境下速度较慢）`)。`displayProxyName()` 按规范 HTTPS 根地址（无端口/无路径/无用户info）精确匹配 `matchHost`。`_buildCandidates` 构造 `[selectedProxy, ...其余 backupProxies, '']`（末项直连）。
-- 产物匹配 (`findTargetAsset` & `isWindowsPortable`)：`isWindowsPortable()` 检查 `File(Platform.resolvedExecutable).parent` 下无 `unins000.exe` 为 `true`。Windows 便携：`windows-x64` `.zip` -> 任意 `.zip` -> `.exe`/`.zip`；Windows 安装：`setup` `.exe` -> 任意 `.exe` -> `.exe`/`.zip`；Android：`Abi.current()` (`arm64-v8a`/`armeabi-v7a`) 匹配 `archKey` `.apk` -> `arm64` `.apk` -> 任意 `.apk`。
-- `downloadAssetWithFallback`：① 本地同名文件 `length == asset.size > 0` 且 SHA-256 通过直接复用；② Range `bytes=0-0` 探测：`206` 且 `totalBytes >= 4MB` 走 `_downloadMultiChunk`（3 切片 `.part0`~`.part2`，独立 30s 空闲看门狗与边界校验，350ms 测速 EMA `0.7*instant + 0.3*prev`，非取消失败同节点回退 `_downloadSingleUrl`，完后流式合并删片）；`200` 零额外握手直接将 `probeRes` 传 `_downloadSingleStream`；③ 落盘后若 `expectedSha256` 非空校验不通过删文件抛 `StateError`。
-- `cleanOldUpdateFiles`：查更启动时异步清理 `QustSchedule_*.part*`、版本 `<= currentVersion` 旧包及 `AppInstaller.cleanLegacyUpdaterScriptAsync`（残余 `.cmd`/`.vbs`/`.update_staging`）。
+- 产物匹配 (`findTargetAsset` & `isWindowsPortableAsync`)：`isWindowsPortableAsync()` 异步检查 `File(Platform.resolvedExecutable).parent` 下无 `unins000.exe` 并缓存；`sanitizeAssetFileName` 清洗远端 `asset.name` 防路径穿越；`version_comparator.dart` 按 SemVer 2.0 排序（主版本 → 预发布段 → `+build`）。Windows 便携：`windows-x64` `.zip` -> 任意 `.zip` -> `.exe`/`.zip`；Windows 安装：`setup` `.exe` -> 任意 `.exe` -> `.exe`/`.zip`；Android：`Abi.current()` (`arm64-v8a`/`armeabi-v7a`) 匹配 `archKey` `.apk` -> `arm64` `.apk` -> 任意 `.apk`。
+- `downloadAssetWithFallback`：① 本地同名文件 `length == asset.size > 0` 且 SHA-256 通过直接复用；② Range `bytes=0-0` 探测：`206` 且 `totalBytes >= 4MB` 走 `_downloadMultiChunk`（3 切片 `.part0`~`.part2`，`RandomAccessFile` + `pause()`/`resume()` 背压落盘，独立 30s 空闲看门狗与边界校验，350ms 测速 EMA `0.7*instant + 0.3*prev`，非取消失败同节点回退 `_downloadSingleUrl`，完后流式合并删片）；`200` 零额外握手直接将 `probeRes` 传 `_downloadSingleStream`（同背压机制）；③ 落盘后若 `expectedSha256` 非空校验不通过删文件抛 `StateError`。
+- `cleanOldUpdateFiles`：查更启动时异步清理非活跃下载的 `QustSchedule_*.part*`（`_activeDownloadKeys` 保护活跃下载目标及分片）、版本 `<= currentVersion` 旧包及 `AppInstaller.cleanLegacyUpdaterScriptAsync`；`testProxy` `apiResp.drain()` 具 4s 超时。
 
 ### 1.3 `AppInstaller` & `AppUpdaterBridge.kt`
 
@@ -30,7 +30,7 @@
 | `openInstallSettings` | 无 | `true` / `OPEN_SETTINGS_FAILED` | `Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES` (`package:${context.packageName}`, `FLAG_ACTIVITY_NEW_TASK`) |
 | `installApk` | `{"filePath": String}` | `true` / `INVALID_PATH`, `FILE_NOT_FOUND`, `INSTALL_FAILED` | Android 7.0 (`N`) 及以上 `FileProvider` (`${packageName}.fileprovider`) `content://` URI + `FLAG_GRANT_READ_URI_PERMISSION \| FLAG_ACTIVITY_NEW_TASK` |
 
-- **Windows 自替换重启 (`app_installer.dart`)**：
+- **Windows 自替换重启 (`app_installer.dart`，全异步 I/O，`escapeWindowsCmdArg` 转义 `%` 并拦截注入/路径穿越字符)**：
 
 | 维度 | 便携版 (`.zip` 热更新) | 安装版 (`setup.exe` 静默升级) |
 | :--- | :--- | :--- |

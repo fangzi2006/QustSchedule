@@ -322,6 +322,29 @@ void main() {
       );
     });
 
+    test('校园网 Wi-Fi 强制门户跳转到私网 IP 或 /portal/auth 不误判为 SESSION_EXPIRED',
+        () async {
+      final fakePrivate = FakeTransport(<RawHttpResponse>[
+        _response(302, location: 'http://10.0.0.1/auth?wlanuserip=10.1.2.3'),
+        _response(200, body: '<html><title>校园网认证</title></html>'),
+      ]);
+      await expectLater(
+        _client(fakePrivate).get('$_root/kbcx/xskbcx_cxXsKb.html'),
+        throwsA(isA<AcademicError>()
+            .having((error) => error.code, 'code', ErrorCode.untrustedUrl)),
+      );
+
+      final fakePortal = FakeTransport(<RawHttpResponse>[
+        _response(302, location: 'https://wifi.example.edu/portal/auth'),
+        _response(200, body: '<html><title>Wi-Fi Portal</title></html>'),
+      ]);
+      await expectLater(
+        _client(fakePortal).get('$_root/kbcx/xskbcx_cxXsKb.html'),
+        throwsA(isA<AcademicError>()
+            .having((error) => error.code, 'code', ErrorCode.untrustedUrl)),
+      );
+    });
+
     test('同主机 http 降级跳转升级回 https（实测青岛科技大学）', () async {
       final fake = FakeTransport(<RawHttpResponse>[
         _response(302,

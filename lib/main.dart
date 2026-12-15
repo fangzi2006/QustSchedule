@@ -16,7 +16,6 @@ import 'package:flutter/foundation.dart'
         TargetPlatform,
         defaultTargetPlatform;
 import 'package:flutter/material.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'pages/captcha_page.dart';
 import 'pages/debug_page.dart';
@@ -28,6 +27,7 @@ import 'src/diagnostics/diagnostic_models.dart';
 import 'src/reminder_service.dart';
 import 'src/widget_service.dart';
 import 'theme/app_theme.dart';
+import 'theme/zh_localizations.dart';
 import 'widgets/app_menu.dart' show AppMenuScope;
 import 'widgets/app_snack_bar.dart';
 
@@ -59,12 +59,8 @@ class CourseApp extends StatelessWidget {
       // 桌面端允许鼠标/触控板拖拽（翻周、时间轮都依赖它）。
       scrollBehavior: AppScrollBehavior(),
       locale: const Locale('zh', 'CN'),
-      supportedLocales: const <Locale>[Locale('zh', 'CN'), Locale('en')],
-      localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-      ],
+      supportedLocales: const <Locale>[Locale('zh', 'CN')],
+      localizationsDelegates: kZhLocalizationsDelegates,
       // 根级 RepaintBoundary 隔绝路由转场动画向上触发整棵应用树重绘。
       builder: (BuildContext context, Widget? child) =>
           RepaintBoundary(child: child ?? const SizedBox.shrink()),

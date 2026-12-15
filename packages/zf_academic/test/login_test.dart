@@ -890,6 +890,17 @@ void main() {
       await client.fetchGrades('2025-2026-2');
       expect(client.lastGradesRawBody, isNot(equals(gradeBody1)));
       expect(client.lastGradesRawBody, contains('成绩4'));
+
+      // invalidate() 必须同步清空上次调试载荷与原始行，防切号串数据。
+      client.invalidate();
+      expect(client.lastExamsRawBody, isNull);
+      expect(client.lastExamsRows, isEmpty);
+      expect(client.lastGradesRawBody, isNull);
+      expect(client.lastGradesRows, isEmpty);
+      expect(client.lastTermsRawBody, isNull);
+      expect(client.lastScheduleRawBody, isNull);
+      expect(client.lastScheduleRows, isEmpty);
+      expect(client.lastScheduleRemarkRows, isEmpty);
     });
 
     test('_loginViaForm() 与 fetchTerms() 透传真实 HTTP statusCode 给响应诊断', () async {

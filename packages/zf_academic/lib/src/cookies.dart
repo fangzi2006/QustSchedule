@@ -114,6 +114,8 @@ class CookieStoreSnapshot {
 }
 
 final RegExp _cookieName = RegExp(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$");
+final RegExp _leadingDotRe = RegExp(r'^\.');
+final RegExp _ipv4Re = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$');
 
 const List<String> _monthNames = [
   'Jan',
@@ -214,7 +216,7 @@ CookieRecord? parseSetCookie(String header, Uri url, int now) {
     final raw = eq < 0 ? '' : segment.substring(eq + 1).trim();
     switch (key) {
       case 'domain':
-        final candidate = raw.replaceFirst(RegExp(r'^\.'), '').toLowerCase();
+        final candidate = raw.replaceFirst(_leadingDotRe, '').toLowerCase();
         if (candidate.isNotEmpty) domain = candidate;
       case 'path':
         if (raw.startsWith('/')) path = raw;
@@ -261,8 +263,7 @@ bool _sameIdentity(CookieRecord a, CookieRecord b) =>
 bool _domainMatches(String host, CookieRecord record) {
   if (record.hostOnly) return host == record.domain;
   if (host == record.domain) return true;
-  final isIp =
-      RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(host) || host.contains(':');
+  final isIp = _ipv4Re.hasMatch(host) || host.contains(':');
   return !isIp && host.endsWith('.${record.domain}');
 }
 

@@ -11,12 +11,9 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
-import 'dart:typed_data';
 
-import 'package:pointycastle/export.dart';
 import 'package:zf_academic/src/crypto.dart'
-    show bigIntToBytes, rsaDecryptPkcs1;
+    show RsaPrivateKey, RsaPublicKey, bigIntToBytes, rsaDecryptPkcs1;
 
 class RecordedRequest {
   final String method;
@@ -195,27 +192,29 @@ String defaultScheduleIndexBody() {
       '<select name="xqm"><option value="3" selected>1</option><option value="12">2</option></select>';
 }
 
-({RSAPublicKey publicKey, RSAPrivateKey privateKey}) _generateKeyPair(
-    int bitLength) {
-  final random = FortunaRandom();
-  random.seed(KeyParameter(
-    Uint8List.fromList(
-        List<int>.generate(32, (_) => Random.secure().nextInt(256))),
-  ));
-  final generator = RSAKeyGenerator()
-    ..init(ParametersWithRandom(
-      RSAKeyGeneratorParameters(BigInt.from(65537), bitLength, 64),
-      random,
-    ));
-  final pair = generator.generateKeyPair();
-  return (
-    publicKey: pair.publicKey as RSAPublicKey,
-    privateKey: pair.privateKey as RSAPrivateKey,
-  );
-}
+// 固定 1024 位合成 RSA 测试密钥对（免去测试启动生成密钥与第三方加密库依赖）。
+const _syntheticModulusHex =
+    '95fdbea239f02786dedbdd78cd432bc0b5fdb1d276f3f9c41e085be88e408233'
+    'b61fb4ab7bcde090e951412cda1e9886898f8a9609789fb0f505c1d916e04a3b'
+    '3e16e24fd884fba668f150d789bf0932f922c18d0c130225526e3ccc4afdebce'
+    'a3220051b9f1fb8b070cd7bbb5176362392ad99df240fce5bd1e3993170c9c37';
+const _syntheticExponentHex = '10001';
+const _syntheticPrivateExponentHex =
+    '4f2d020b9aaff5fd90f8d8e122e1596041f16883e3fd08148991fa0a39c53db5'
+    'd466ca355786270bf7cdc7acc87b2c22a0ccdfe83199b61a704d18b5e30884c6'
+    '0bc4315fc63756259611976af6cbcfda582f4c6b6b5de8ec72afb48ce6d769bc'
+    '24db343f630dd3d9d6856bf9443d4de3d8e86fd80b646abcf7f25a1e2c51ca71';
 
-final ({RSAPublicKey publicKey, RSAPrivateKey privateKey}) _defaultTestKeyPair =
-    _generateKeyPair(1024);
+final ({RsaPublicKey publicKey, RsaPrivateKey privateKey}) _defaultTestKeyPair =
+    () {
+  final n = BigInt.parse(_syntheticModulusHex, radix: 16);
+  final e = BigInt.parse(_syntheticExponentHex, radix: 16);
+  final d = BigInt.parse(_syntheticPrivateExponentHex, radix: 16);
+  return (
+    publicKey: RsaPublicKey(n, e),
+    privateKey: RsaPrivateKey(n, d),
+  );
+}();
 
 class SyntheticZfServer {
   final List<RecordedRequest> requests = <RecordedRequest>[];
@@ -225,7 +224,7 @@ class SyntheticZfServer {
   final String studentName;
   late final String modulusBase64;
   late final String exponentBase64;
-  late final RSAPrivateKey privateKey;
+  late final RsaPrivateKey privateKey;
 
   late final HttpServer _server;
   final SyntheticZfOptions _options;
@@ -242,8 +241,8 @@ class SyntheticZfServer {
         studentName = options.studentName {
     final keys = _defaultTestKeyPair;
     privateKey = keys.privateKey;
-    modulusBase64 = base64.encode(bigIntToBytes(keys.publicKey.modulus!));
-    exponentBase64 = base64.encode(bigIntToBytes(keys.publicKey.exponent!));
+    modulusBase64 = base64.encode(bigIntToBytes(keys.publicKey.modulus));
+    exponentBase64 = base64.encode(bigIntToBytes(keys.publicKey.exponent));
   }
 
   String get origin => 'http://127.0.0.1:$_port';

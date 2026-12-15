@@ -452,7 +452,6 @@ class UpdateFlowController extends ChangeNotifier {
         }
         if (!canInstall) {
           _needsPermission = true;
-          notifyListeners();
           return false;
         }
         _needsPermission = false;
@@ -468,14 +467,13 @@ class UpdateFlowController extends ChangeNotifier {
       if (isDialogOpen) {
         _requestCloseEvent++;
       }
-      notifyListeners();
       return true;
     } catch (e) {
       if (_disposed || epoch != _downloadEpoch) return false;
       _errorMessage = '唤起系统安装器失败: $e';
-      notifyListeners();
       return false;
     } finally {
+      // 合并出口通知：所有终态（权限不足 / 成功关闭 / 失败报错）与复位锁统一在 finally 通知一次。
       if (!_disposed && epoch == _downloadEpoch) {
         _isTriggeringInstall = false;
         notifyListeners();
