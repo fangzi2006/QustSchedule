@@ -4,9 +4,12 @@
 /// 不会波及顶层路由外壳、[HomeShell]、[SchedulePage] 或课表格子。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qustschedule/main.dart' show pageForStatus;
+import 'package:qustschedule/pages/about_page.dart';
 import 'package:qustschedule/pages/academic_page.dart';
 import 'package:qustschedule/pages/appearance_sheet.dart';
 import 'package:qustschedule/pages/home_shell.dart';
@@ -468,4 +471,91 @@ void main() {
       expect(showExamsNotifies, 1);
     },
   );
+
+  testWidgets('在 AboutPage 与 ReschedulePage 上方弹出/关闭抽屉，下层列表页 0 重建', (
+    tester,
+  ) async {
+    final model = _buildReadyModel();
+    addTearDown(model.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Column(
+              children: <Widget>[
+                ElevatedButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => AboutPage(model: model),
+                    ),
+                  ),
+                  child: const Text('open-about'),
+                ),
+                ElevatedButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => ReschedulePage(model: model),
+                    ),
+                  ),
+                  child: const Text('open-reschedule'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // 1. AboutPage 上方弹出抽屉：AboutPage 0 重建。
+    await tester.tap(find.text('open-about'));
+    await tester.pumpAndSettle();
+    final aboutCtx = tester.element(find.byType(AboutPage));
+
+    final aboutRebuiltOnOpen = await _captureRebuiltWidgetTypes(tester, () {
+      unawaited(
+        showModalBottomSheet<void>(
+          context: aboutCtx,
+          builder: (_) =>
+              const SizedBox(height: 120, child: Text('about-sheet')),
+        ),
+      );
+    });
+    await tester.pumpAndSettle();
+    expect(aboutRebuiltOnOpen.contains(AboutPage), isFalse);
+
+    final aboutRebuiltOnClose = await _captureRebuiltWidgetTypes(
+      tester,
+      () => Navigator.of(aboutCtx).pop(),
+    );
+    await tester.pumpAndSettle();
+    expect(aboutRebuiltOnClose.contains(AboutPage), isFalse);
+
+    Navigator.of(aboutCtx).pop();
+    await tester.pumpAndSettle();
+
+    // 2. ReschedulePage 上方弹出放假/调课抽屉：ReschedulePage 0 重建。
+    await tester.tap(find.text('open-reschedule'));
+    await tester.pumpAndSettle();
+    final reschedCtx = tester.element(find.byType(ReschedulePage));
+
+    final reschedRebuiltOnOpen = await _captureRebuiltWidgetTypes(tester, () {
+      unawaited(
+        showModalBottomSheet<void>(
+          context: reschedCtx,
+          builder: (_) =>
+              const SizedBox(height: 120, child: Text('resched-sheet')),
+        ),
+      );
+    });
+    await tester.pumpAndSettle();
+    expect(reschedRebuiltOnOpen.contains(ReschedulePage), isFalse);
+
+    final reschedRebuiltOnClose = await _captureRebuiltWidgetTypes(
+      tester,
+      () => Navigator.of(reschedCtx).pop(),
+    );
+    await tester.pumpAndSettle();
+    expect(reschedRebuiltOnClose.contains(ReschedulePage), isFalse);
+  });
 }

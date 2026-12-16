@@ -458,6 +458,27 @@ class ScheduleController extends ChangeNotifier {
     return summarizeDayFromWeekView(resolvedWeekFor(w), date: dateUtc);
   }
 
+  /// 快速判断某日期是否有非考试课程（复用 [_resolvedWeekCache]，零临时列表分配与排序）。
+  bool hasCourseOnDate(DateTime date) {
+    final schedule = _schedule;
+    final termStart = _termStart;
+    if (schedule == null || termStart == null) return false;
+    final dateUtc = DateTime.utc(date.year, date.month, date.day);
+    final startMonday = mondayOf(termStart);
+    final startUtc = DateTime.utc(
+      startMonday.year,
+      startMonday.month,
+      startMonday.day,
+    );
+    final diff = dateUtc.difference(startUtc).inDays;
+    if (diff < 0) return false;
+    final w = diff ~/ 7 + 1;
+    if (w < 1 || w > _maxWeek) return false;
+    final weekday = dateUtc.weekday;
+    return resolvedWeekFor(w).items
+        .any((it) => it.day == weekday && !it.isExam);
+  }
+
   int get currentWeekOfToday =>
       _termStart == null ? 1 : weekOf(_termStart!, DateTime.now());
 

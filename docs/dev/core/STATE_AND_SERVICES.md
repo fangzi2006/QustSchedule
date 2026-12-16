@@ -8,7 +8,7 @@
 | :--- | :--- | :--- | :--- |
 | 状态协调器 | `lib/src/app_model.dart` | `AppModel`, `AppStatus` | 纯容器与跨控制器协调器（非 `ChangeNotifier`、零 1:1 透传）；直持 `updateFlow`；单向协调各子控制器；管 `routeNotifier`/`boot()`/`onAppShown()`/`syncSilently()` |
 | 认证会话 | `lib/src/state/auth_session_controller.dart` | `AuthSessionController`, `PendingSchoolSwitch` | `ChangeNotifier`：`ScheduleService`/`authEpoch`/切校回滚事务/`schoolBaseUrl`/`username`/`loginPrefillUsername`/`studentId`/`studentName`/验证码 `Completer`/请求日志 |
-| 课表周历 | `lib/src/state/schedule_controller.dart` | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`weekNotifier`/`refreshingNotifier`/校历/统一投影缓存 (`resolvedWeekFor`、`previewDay` 复用、`_dataMaxPeriod` 缓存、`timetableVersion` 失效、`setCurrentTermExams`、`runOverlayBatch`) |
+| 课表周历 | `lib/src/state/schedule_controller.dart` | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`weekNotifier`/`refreshingNotifier`/校历/统一投影缓存 (`resolvedWeekFor`、`previewDay`/`hasCourseOnDate` 复用、`_dataMaxPeriod` 缓存、`timetableVersion` 失效、`setCurrentTermExams`、`runOverlayBatch`) |
 | 课表变更层 | `lib/src/state/schedule_overlay_controller.dart`, `lib/src/schedule_engine/*.dart` | `ScheduleOverlayController`, `ScheduleOverlay`, `LegacyRescheduleRule`, `evaluateDirtySync()`, `reconcileScheduleSync()`, `projectScheduleWeek()`, `summarizeDayFromWeekView()` | 按 `(accountKey, termId)` 分桶持久化；`_commit` 空 `termId` 拦截与失败回滚告警；缓存 `unresolvedConflicts`；`CoursePatch` 多时段精确匹配与删课冲突；`resolveConflictKeepUser` 锁定用户期望态；过期已解决冲突清理；统一叠卡投影 |
 | 学业数据 | `lib/src/state/academic_controller.dart` | `AcademicController` | `exams`/`grades`/`gradeStats`（引用记忆化）/`isNotEvaluated`/`_academicLoadSeq`/单向 `syncScheduleContext` & `setSessionBlocked` & `fetchedTermsNotifier`/静默同步与变更比对 |
 | 偏好防抖 | `lib/src/state/preferences_controller.dart` | `PreferencesController` | `Preferences` 读写、`activeSections` 缓存 + `timetableVersion`、旧 `legacyReschedules` 一次性只读迁移、`setShow*` 单次 `appearanceNotifier` + `showExamsInScheduleNotifier`、滑块 300ms 草稿防抖（零 `UpdateFlowController` 依赖） |
@@ -25,7 +25,7 @@
 | 地点短名 | `lib/src/course_text.dart` | `roomOnly` | 取空白分隔末段并剥离 `^.*?校区` 前缀 |
 | 轻量分词 | `lib/src/formatted_text.dart` | `FormattedSegmentKind`, `FormattedSegment`, `parseFormattedSegments` | 纯 Dart 解析 `**加粗**` 与 `` `行内代码` ``（供 Isolate 与 `widgets/formatted_text_span.dart` 消费） |
 | 稳定哈希 | `lib/src/stable_hash.dart` | `coursePaletteColorCount`, `fnv1a32`, `fnv1a32Hex`, `courseColorIndex` | 纯 Dart FNV-1a 32 位哈希与 9 色板索引（供主题/提醒/小组件共享） |
-| 路由落稳 | `lib/src/route_settled.dart` | `runInBackground`, `RouteSettledHandle`, `scheduleAfterRouteSettled`, `RouteSettledStateMixin`, `TransitionCacheExtentBuilder`, `isRouteInteractive`, `isWidgetInBuildPhase`, `RouteActivitySubscription` | 入场与后台 Isolate 并行；重子树在非 `offstage` 且 `completed` 时粘性挂载；统一三路路由活跃度订阅源 |
+| 路由落稳 | `lib/src/route_settled.dart` | `runInBackground`, `peekModalRoute`, `RouteSettledHandle`, `scheduleAfterRouteSettled`, `RouteSettledStateMixin`, `isRouteInteractive`, `isWidgetInBuildPhase`, `RouteActivitySubscription` | 无订阅读取 `ModalRoute` 杜绝 `_ModalScopeStatus` 泄漏；入场与后台 Isolate 并行；重子树在非 `offstage` 且 `completed` 时粘性挂载；异步异常上报 `FlutterError`；统一三路路由活跃度订阅源 |
 | 动态版本 | `lib/src/app_version.dart` | `appVersion`, `appVersionFull`, `loadAppVersion` | 从 `pubspec.yaml` 资产解析版本 |
 | 偏好存储 | `lib/src/preferences_repository.dart` | `Preferences`, `preferencesSchema` (17), `defaultAutoFitCellHeight`, `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance` | `app_prefs.json` Schema 17 读写、迁移、合并外观落盘、复用单 `SafeJsonFile`、`didResetFromCorruption` |
 | 安全凭据 | `lib/src/credentials_repository.dart` | `SecureCredentialStore` | `flutter_secure_storage` v11 (Keystore/DPAPI)，SHA-256 键名存账密 |
@@ -123,7 +123,7 @@ class AppModel {
 - **`ScheduleController` (`schedule_controller.dart`)**：
   - 与 `AcademicController` 零反向闭包：经 `setCurrentTermExams(termId, exams)` 单向接收当前学期考试；经 `runOverlayBatch(...)` 在 `_loadSchedule`/`applyBlockedSync`/`_restoreCachedSchedule` 期间合并「课表写入 + overlay 激活 + 三方合并」并在全部就绪后一次性通知。
   - `maxWeek = max(defaultMaxWeeks(18), maxWeeksOf(entries))`，手动校准/自建课/单课调周/整天调课/考试周超出时自动撑大；`gridSectionCount = max(_dataMaxPeriod, _prefs.sectionCount)`（`_dataMaxPeriod` 按 `(identical(schedule), overlay.revision)` 记忆化，超出时 `hasSectionsBeyondTimetable == true`）。
-  - 统一投影缓存 `_resolvedWeekCache` 由 `_ensureWeekViewCacheValid()` 校验 `identical(schedule)` / `_termStart` / `_maxWeek` / `overlay.revision` / `showExams` / `identical(exams)` / `identical(examSections)` / `gridSectionCount` / `prefs.timetableVersion`（与宽泛 `prefsNotifier` 解耦），失效或 `_invalidateWeekCaches()` 清空并 `_dataRevision++`；`previewDay(date)` 直接复用 `resolvedWeekFor(week)` + `summarizeDayFromWeekView()`；`syncExamWeekBound()` 在最大周次或考试输入变化时立即推进 `_dataRevision`（外观滑块拖拽零误触发）。
+  - 统一投影缓存 `_resolvedWeekCache` 由 `_ensureWeekViewCacheValid()` 校验 `identical(schedule)` / `_termStart` / `_maxWeek` / `overlay.revision` / `showExams` / `identical(exams)` / `identical(examSections)` / `gridSectionCount` / `prefs.timetableVersion`（与宽泛 `prefsNotifier` 解耦），失效或 `_invalidateWeekCaches()` 清空并 `_dataRevision++`；`previewDay(date)` 复用 `resolvedWeekFor(week)` + `summarizeDayFromWeekView()`，`hasCourseOnDate(date)` 直接查询 `resolvedWeekFor(week)`（零列表分配与排序）；`syncExamWeekBound()` 在最大周次或考试输入变化时立即推进 `_dataRevision`（外观滑块拖拽零误触发）。
   - `syncCalendarDay()`：跨天且停在昨日自然周时自动推进 `_week`；`shouldRefreshOnShow`：`autoRefresh && !refreshing && hasSchedule && (lastFetchedAt == null || elapsed >= intervalMinutes)`。
 - **`ScheduleOverlayController` (`schedule_overlay_controller.dart`)**：
   - `_commit()` / `undoLastChange()` 拦截 `termId.isEmpty` 防止静默丢数据；落盘失败自动回滚内存态与撤销栈并通过 `onStorageError` 触发 `hints.emitStorageNotice`。
@@ -240,7 +240,8 @@ class AppModel {
 ### 4.3 路由落稳与后台计算 (`lib/src/route_settled.dart`)
 
 - `runInBackground<T>`：生产 (`WidgetsFlutterBinding`) 与纯 Dart 单测用 `Isolate.run`；Web (`kIsWeb`) 或 `flutter_test` (`is! WidgetsFlutterBinding`) 降级 `Future.microtask`。
-- `RouteSettledStateMixin` / `TransitionCacheExtentBuilder` / `scheduleAfterRouteSettled`：条件 `!(route?.offstage ?? false) && (animation == null || animation.status == AnimationStatus.completed)`；粘性落稳（pop 不卸载，手势取消返回不提前作废）；`SchedulerPhase.persistentCallbacks` 下延至 `addPostFrameCallback`；`RouteActivitySubscription` + `isRouteInteractive()` + `isWidgetInBuildPhase()` 供 `FloatingDock`/`TactileSurfaceButton`/`AppMenuScope` 共用。
+- `peekModalRoute(context)`：以无订阅 `BuildContext` 包装调用 `ModalRoute.of()`，走 `getInheritedWidgetOfExactType` O(1) 读取且不注册 `_ModalScopeStatus` 依赖（杜绝弹抽屉/弹窗引发下层整页重建）。
+- `RouteSettledStateMixin` / `scheduleAfterRouteSettled`：基于 `peekModalRoute(context)`，条件 `!(route?.offstage ?? false) && (animation == null || animation.status == AnimationStatus.completed)`；粘性落稳（pop 不卸载，手势取消返回不提前作废）；`scheduleAfterRouteSettled` 异步任务异常经 `FlutterError.reportError` 上报不再静默吞掉；`isWidgetInBuildPhase()` debug/release 统一判定 `SchedulerPhase.persistentCallbacks`；`RouteActivitySubscription` + `isRouteInteractive()` + `isWidgetInBuildPhase()` 供 `FloatingDock`/`TactileSurfaceButton`/`AppMenuScope` 共用。
 
 ---
 

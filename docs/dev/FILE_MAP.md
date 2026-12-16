@@ -17,7 +17,7 @@
 |---|---|---|
 | [`lib/src/app_model.dart`](../../lib/src/app_model.dart) | `AppModel`, `AppStatus` | 纯容器与跨控制器协调器（非 `ChangeNotifier`、零 1:1 透传）；直持 `updateFlow`；管 `routeNotifier`、`boot()`、登录/切校/登出、`onAppShown()`、`syncSilently()` |
 | [`lib/src/state/auth_session_controller.dart`](../../lib/src/state/auth_session_controller.dart) | `AuthSessionController`, `PendingSchoolSwitch` | `ChangeNotifier`：`ScheduleService`、`authEpoch`、切校回滚事务、`schoolBaseUrl`、`loginPrefillUsername`、`buildAccountKey`、身份快照、验证码 `Completer`、脱敏日志 |
-| [`lib/src/state/schedule_controller.dart`](../../lib/src/state/schedule_controller.dart) | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`maxWeek`/`termStart`、统一投影缓存（`resolvedWeekFor`、`previewDay` 复用、`_dataMaxPeriod` 缓存、`timetableVersion` 失效、`setCurrentTermExams`、`runOverlayBatch`）；`weekNotifier`、`refreshingNotifier` |
+| [`lib/src/state/schedule_controller.dart`](../../lib/src/state/schedule_controller.dart) | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`maxWeek`/`termStart`、统一投影缓存（`resolvedWeekFor`、`previewDay`/`hasCourseOnDate` 复用、`_dataMaxPeriod` 缓存、`timetableVersion` 失效、`setCurrentTermExams`、`runOverlayBatch`）；`weekNotifier`、`refreshingNotifier` |
 | [`lib/src/state/schedule_overlay_controller.dart`](../../lib/src/state/schedule_overlay_controller.dart) | `ScheduleOverlayController` | 按 `(accountKey, termId)` 分桶的用户变更层控制器（空 `termId` 拦截、失败回滚与 `onStorageError` 告警） |
 | [`lib/src/state/academic_controller.dart`](../../lib/src/state/academic_controller.dart) | `AcademicController` | `academic`：考试/成绩/记忆化 `gradeStats`/未评教/`_academicLoadSeq`/单向 `syncScheduleContext` & `setSessionBlocked` & `fetchedTermsNotifier`/静默差量 |
 | [`lib/src/state/preferences_controller.dart`](../../lib/src/state/preferences_controller.dart) | `PreferencesController` | `prefsNotifier` + `appearanceNotifier` + `showExamsInScheduleNotifier`：`Preferences`、`activeSections` 缓存 + `timetableVersion`、旧调课一次性只读迁移、`setShow*` 单次外观通知、滑块 300ms 草稿（`dispose()` 清理不落盘）、`preferencesLoaded` 门控 |
@@ -38,7 +38,7 @@
 | [`lib/src/course_text.dart`](../../lib/src/course_text.dart) | `roomOnly()` | 地点短名清洗（剥离校区前缀） |
 | [`lib/src/formatted_text.dart`](../../lib/src/formatted_text.dart) | `FormattedSegmentKind`, `FormattedSegment`, `parseFormattedSegments()` | 纯 Dart 行内富文本分词（支持 Isolate） |
 | [`lib/src/stable_hash.dart`](../../lib/src/stable_hash.dart) | `coursePaletteColorCount`, `fnv1a32()`, `fnv1a32Hex()`, `courseColorIndex()` | 纯 Dart FNV-1a 32 位哈希与 9 色板索引 |
-| [`lib/src/route_settled.dart`](../../lib/src/route_settled.dart) | `runInBackground()`, `scheduleAfterRouteSettled()`, `RouteSettledHandle`, `RouteSettledStateMixin`, `TransitionCacheExtentBuilder`, `isRouteInteractive()`, `isWidgetInBuildPhase()`, `RouteActivitySubscription` | 路由落稳协调、路由活跃度唯一订阅源、入场视口 `cacheExtent` 门控与后台 Isolate 卸载 |
+| [`lib/src/route_settled.dart`](../../lib/src/route_settled.dart) | `runInBackground()`, `peekModalRoute()`, `scheduleAfterRouteSettled()`, `RouteSettledHandle`, `RouteSettledStateMixin`, `isRouteInteractive()`, `isWidgetInBuildPhase()`, `RouteActivitySubscription` | 无订阅路由查询（零 `_ModalScopeStatus` 泄漏）、路由落稳协调与异常上报、路由活跃度唯一订阅源及后台 Isolate 卸载 |
 | [`lib/src/background_isolate_io.dart`](../../lib/src/background_isolate_io.dart) | `runIsolateComputation()` | VM `Isolate.run` 实现 |
 | [`lib/src/background_isolate_stub.dart`](../../lib/src/background_isolate_stub.dart) | `runIsolateComputation()` | 非 VM 环境 `Future.microtask` 降级 |
 | [`lib/src/safe_json_file.dart`](../../lib/src/safe_json_file.dart) | `SafeJsonFile` (`normalizeLockKey`), `SafeJsonReadResult`, `isolateJsonDecodeThreshold` (128KB) | Windows 归一化路径串行锁 + 待写合并 + 单次 `flush` `.tmp`/`.bak` 原子自愈 + `>=128KB` Isolate 解码 |
@@ -114,9 +114,9 @@
 | [`lib/widgets/calibrate_sheet.dart`](../../lib/widgets/calibrate_sheet.dart) | `showCalibrateSheet()` | 学期周次校准底部抽屉（供课表页与设置页共享） |
 | [`lib/widgets/course_tile.dart`](../../lib/widgets/course_tile.dart) | `CourseBlock`, `CourseBlockLayoutSnapshot` | 课表卡片（`TextPainter` 求解器 + 512 LRU + 空闲预热 + 叠卡与同步冲突徽标） |
 | [`lib/widgets/course_detail_sheet.dart`](../../lib/widgets/course_detail_sheet.dart) | `showEntryDetails()`, `showResolvedCourseDetails()`, `showExamDetails()`, `resolveOfficialBase()`, `compressWeeks()` | 课程/考试详情、教务原课基线解析与原地编辑/隐藏/还原底部抽屉 |
-| [`lib/widgets/course_editor_sheet.dart`](../../lib/widgets/course_editor_sheet.dart) | `showOfficialCourseEditorSheet()`, `showCustomCourseEditorSheet()` | 统一课程编辑抽屉（单次/整门课切换、节次快捷胶囊、多周全量冲突摘要与周次圆点、自建课/日程） |
-| [`lib/widgets/overlap_and_conflict_sheets.dart`](../../lib/widgets/overlap_and_conflict_sheets.dart) | `showOverlapClusterSheet()`, `showDayOverrideEditorSheet()`, `showSyncConflictCenterSheet()` | 重叠叠卡选择器（支持置顶）、放假/整天调课编辑抽屉、数据同步冲突三方对照决策抽屉 |
-| [`lib/widgets/semester_calendar_picker.dart`](../../lib/widgets/semester_calendar_picker.dart) | `showSemesterDatePicker()` | 带学期周次与有课圆点的月历选择抽屉 |
+| [`lib/widgets/course_editor_sheet.dart`](../../lib/widgets/course_editor_sheet.dart) | `showOfficialCourseEditorSheet()`, `showCustomCourseEditorSheet()` | 统一课程编辑抽屉（单次/整门课切换、节次快捷胶囊、分帧周次冲突预热、无障碍 `Semantics` 与动态行高、自建课/日程） |
+| [`lib/widgets/overlap_and_conflict_sheets.dart`](../../lib/widgets/overlap_and_conflict_sheets.dart) | `showOverlapClusterSheet()`, `showDayOverrideEditorSheet()`, `showSyncConflictCenterSheet()` | 重叠叠卡选择器（支持置顶）、放假/整天调课编辑抽屉（复用缓存且无 14 天截断）、数据同步冲突三方对照决策抽屉（窄订阅 + `ListView.builder`） |
+| [`lib/widgets/semester_calendar_picker.dart`](../../lib/widgets/semester_calendar_picker.dart) | `showSemesterDatePicker()` | 带学期周次与按月缓存有课圆点的月历选择抽屉（无障碍 `Semantics` 与动态行高） |
 | [`lib/widgets/week_pager.dart`](../../lib/widgets/week_pager.dart) | `WeekPager`, `WeekPagerController` | 周视图翻页器（跨 4+ 周 180ms 跳页 + 邻周预热） |
 | [`lib/widgets/desktop_widget_preview.dart`](../../lib/widgets/desktop_widget_preview.dart) | `DesktopWidgetPreview`, `PreviewWallpaper`, `buildSampleWidgetSnapshot()` | 与原生同构的纯 Flutter 小组件预览 |
 | [`lib/widgets/formatted_text_span.dart`](../../lib/widgets/formatted_text_span.dart) | `buildTextSpanFromSegments()`, `buildFormattedTextSpan()` | 更新日志行内富文本 `TextSpan` 拼装（消费 `formatted_text.dart`） |

@@ -14,7 +14,6 @@ import '../src/app_model.dart';
 import '../src/reminder_gateway.dart';
 import '../src/reminder_planner.dart';
 import '../src/reminder_service.dart';
-import '../src/route_settled.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/reminder_permission_tile.dart';
 import '../widgets/section_title.dart';
@@ -234,15 +233,12 @@ class _ReminderPageState extends State<ReminderPage>
         leading: const TactileBackButton(),
         title: const Text('课程提醒'),
       ),
-      body: TransitionCacheExtentBuilder(
-        builder: (context, scrollCacheExtent) => ListView.builder(
-          scrollCacheExtent: scrollCacheExtent,
-          addAutomaticKeepAlives: false,
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-          itemCount: sections.length,
-          itemBuilder: (BuildContext context, int index) =>
-              sections[index](context),
-        ),
+      body: ListView.builder(
+        addAutomaticKeepAlives: false,
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        itemCount: sections.length,
+        itemBuilder: (BuildContext context, int index) =>
+            sections[index](context),
       ),
     );
   }

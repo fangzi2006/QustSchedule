@@ -4,7 +4,6 @@ library;
 import 'package:flutter/material.dart';
 
 import '../src/app_model.dart';
-import '../src/route_settled.dart';
 import '../src/schedule_engine/schedule_overlay.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_snack_bar.dart';
@@ -146,224 +145,17 @@ class _ReschedulePageState extends State<ReschedulePage> {
           ),
           body: isEmpty
               ? const _EmptyState()
-              : TransitionCacheExtentBuilder(
-                  builder: (context, scrollCacheExtent) => ListView(
-                    scrollCacheExtent: scrollCacheExtent,
-                    addAutomaticKeepAlives: false,
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
-                    children: <Widget>[
-                      if (blockedSync != null) ...<Widget>[
-                        Card(
-                          color: colors.warningBannerBg,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(AppRadius.card),
-                            side: BorderSide(color: colors.warningBannerBorder),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.all(14),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                Text(
-                                  '上次同步已被熔断保护',
-                                  style: theme.textTheme.titleSmall?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                    color: colors.onWarningBanner,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  blockedSync.reason,
-                                  style: theme.textTheme.bodySmall,
-                                ),
-                                const SizedBox(height: 10),
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.end,
-                                  children: <Widget>[
-                                    TactileActionButton(
-                                      variant: TactileActionVariant.text,
-                                      onPressed: () => model.scheduleState
-                                          .clearBlockedSync(),
-                                      label: const Text('保留本地'),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    TactileActionButton(
-                                      variant: TactileActionVariant.filled,
-                                      onPressed: () => model.applyBlockedSync(),
-                                      label: const Text('强制应用'),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      if (conflicts.isNotEmpty) ...<Widget>[
-                        Card(
-                          color: colors.warningBannerBg,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(AppRadius.card),
-                            side: BorderSide(color: colors.warningBannerBorder),
-                          ),
-                          child: ListTile(
-                            leading: Icon(
-                              Icons.sync_problem_rounded,
-                              color: colors.onWarningBanner,
-                            ),
-                            title: Text(
-                              '${conflicts.length} 项教务同步变动待处理',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w600,
-                                color: colors.onWarningBanner,
-                              ),
-                            ),
-                            subtitle: const Text('点击对比教务最新安排与你的修改'),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                            onTap: () => showSyncConflictCenterSheet(
-                              context,
-                              model: model,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      if (dayRules.isNotEmpty) ...<Widget>[
-                        const Padding(
-                          padding: EdgeInsets.fromLTRB(8, 4, 8, 6),
-                          child: SectionTitle('放假与整天调课'),
-                        ),
-                        for (final rule in dayRules)
-                          Card(
-                            child: ListTile(
-                              leading: _ModeBadge(
-                                label: rule.mode == DayOverrideMode.holiday
-                                    ? '假'
-                                    : '调',
-                                color: rule.mode == DayOverrideMode.holiday
-                                    ? colors.success
-                                    : scheme.primary,
-                              ),
-                              title: Text(
-                                rule.mode == DayOverrideMode.holiday
-                                    ? (rule.startDateIso ==
-                                              rule.effectiveEndDateIso
-                                          ? _shortIso(rule.startDateIso)
-                                          : '${_shortIso(rule.startDateIso)} – ${_shortIso(rule.effectiveEndDateIso)}')
-                                    : '${_shortIso(rule.startDateIso)}  →  ${_shortIso(rule.targetDateIso ?? '')}',
-                              ),
-                              subtitle: Text(
-                                rule.mode == DayOverrideMode.holiday
-                                    ? '放假停课'
-                                    : '整天调课',
-                              ),
-                              trailing: TactileIconButton(
-                                icon: const Icon(Icons.delete_outline_rounded),
-                                size: 32,
-                                iconSize: 18,
-                                surfaceStyle: TactileSurfaceStyle.tinted,
-                                tooltip: '删除',
-                                onPressed: () => _removeWithUndo(
-                                  () => model.scheduleOverlay.removeDayOverride(
-                                    rule.id,
-                                  ),
-                                  '已删除放假/调课规则',
-                                ),
-                              ),
-                              onTap: () => showDayOverrideEditorSheet(
-                                context,
-                                model: model,
-                                initial: rule,
-                              ),
-                            ),
-                          ),
-                        const SizedBox(height: 12),
-                      ],
-                      if (lessonPatches.isNotEmpty ||
-                          coursePatches.isNotEmpty) ...<Widget>[
-                        const Padding(
-                          padding: EdgeInsets.fromLTRB(8, 4, 8, 6),
-                          child: SectionTitle('单课与整课修改'),
-                        ),
-                        for (final lp in lessonPatches)
-                          Card(
-                            child: ListTile(
-                              title: Text(
-                                '${lp.name ?? lp.baseSnapshot.name} · 第${lp.origin.week}周',
-                              ),
-                              subtitle: Text(_describeLessonPatch(lp)),
-                              trailing: _buildRestoreButton(
-                                label: lp.hidden ? '恢复' : '还原',
-                                onPressed: () => _removeWithUndo(
-                                  () => model.scheduleOverlay.removeLessonPatch(
-                                    lp.id,
-                                  ),
-                                  lp.hidden ? '已恢复该次课程' : '已还原该次课程修改',
-                                ),
-                              ),
-                            ),
-                          ),
-                        for (final cp in coursePatches)
-                          Card(
-                            child: ListTile(
-                              title: Text(
-                                '${cp.name ?? cp.baseName ?? cp.courseUid} · 整门课',
-                              ),
-                              subtitle: Text(_describeCoursePatch(cp)),
-                              trailing: _buildRestoreButton(
-                                label: cp.hidden ? '恢复' : '还原',
-                                onPressed: () => _removeWithUndo(
-                                  () => model.scheduleOverlay.removeCoursePatch(
-                                    cp.courseUid,
-                                  ),
-                                  cp.hidden ? '已恢复整门课程' : '已还原整门课程修改',
-                                ),
-                              ),
-                            ),
-                          ),
-                        const SizedBox(height: 12),
-                      ],
-                      if (customCourses.isNotEmpty) ...<Widget>[
-                        const Padding(
-                          padding: EdgeInsets.fromLTRB(8, 4, 8, 6),
-                          child: SectionTitle('自定义课程与日程'),
-                        ),
-                        for (final c in customCourses)
-                          Card(
-                            child: ListTile(
-                              leading: _ModeBadge(
-                                label: c.followDayOverride ? '课' : '日',
-                                color: c.followDayOverride
-                                    ? scheme.tertiary
-                                    : scheme.secondary,
-                              ),
-                              title: Text(c.name),
-                              subtitle: Text(
-                                '周${kDayLabels[c.day - 1]} 第${c.startPeriod}-${c.endPeriod}节 · ${compressWeeks(c.weeks)}',
-                              ),
-                              trailing: TactileIconButton(
-                                icon: const Icon(Icons.delete_outline_rounded),
-                                size: 32,
-                                iconSize: 18,
-                                surfaceStyle: TactileSurfaceStyle.tinted,
-                                tooltip: '删除',
-                                onPressed: () => _removeWithUndo(
-                                  () => model.scheduleOverlay
-                                      .removeCustomCourse(c.id),
-                                  '已删除「${c.name}」',
-                                ),
-                              ),
-                              onTap: () => showCustomCourseEditorSheet(
-                                context,
-                                model: model,
-                                initial: c,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ],
-                  ),
+              : _buildListBody(
+                  context,
+                  theme: theme,
+                  scheme: scheme,
+                  colors: colors,
+                  blockedSyncReason: blockedSync?.reason,
+                  conflicts: conflicts,
+                  dayRules: dayRules,
+                  lessonPatches: lessonPatches,
+                  coursePatches: coursePatches,
+                  customCourses: customCourses,
                 ),
           floatingActionButton: Row(
             mainAxisSize: MainAxisSize.min,
@@ -387,6 +179,256 @@ class _ReschedulePageState extends State<ReschedulePage> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildListBody(
+    BuildContext context, {
+    required ThemeData theme,
+    required ColorScheme scheme,
+    required AppColors colors,
+    required String? blockedSyncReason,
+    required List<SyncConflictRecord> conflicts,
+    required List<DayOverrideRule> dayRules,
+    required List<LessonPatch> lessonPatches,
+    required List<CoursePatch> coursePatches,
+    required List<CustomCourse> customCourses,
+  }) {
+    final model = widget.model;
+    final items = <WidgetBuilder>[];
+
+    if (blockedSyncReason != null) {
+      items.add(
+        (_) => Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Card(
+            color: colors.warningBannerBg,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppRadius.card),
+              side: BorderSide(color: colors.warningBannerBorder),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    '上次同步已被熔断保护',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: colors.onWarningBanner,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(blockedSyncReason, style: theme.textTheme.bodySmall),
+                  const SizedBox(height: 10),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: <Widget>[
+                      TactileActionButton(
+                        variant: TactileActionVariant.text,
+                        onPressed: () => model.scheduleState.clearBlockedSync(),
+                        label: const Text('保留本地'),
+                      ),
+                      const SizedBox(width: 8),
+                      TactileActionButton(
+                        variant: TactileActionVariant.filled,
+                        onPressed: () => model.applyBlockedSync(),
+                        label: const Text('强制应用'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (conflicts.isNotEmpty) {
+      items.add(
+        (ctx) => Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Card(
+            color: colors.warningBannerBg,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppRadius.card),
+              side: BorderSide(color: colors.warningBannerBorder),
+            ),
+            child: ListTile(
+              leading: Icon(
+                Icons.sync_problem_rounded,
+                color: colors.onWarningBanner,
+              ),
+              title: Text(
+                '${conflicts.length} 项教务同步变动待处理',
+                style: TextStyle(
+                  fontWeight: FontWeight.w600,
+                  color: colors.onWarningBanner,
+                ),
+              ),
+              subtitle: const Text('点击对比教务最新安排与你的修改'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => showSyncConflictCenterSheet(ctx, model: model),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (dayRules.isNotEmpty) {
+      items.add(
+        (_) => const Padding(
+          padding: EdgeInsets.fromLTRB(8, 4, 8, 6),
+          child: SectionTitle('放假与整天调课'),
+        ),
+      );
+      for (var i = 0; i < dayRules.length; i++) {
+        final rule = dayRules[i];
+        final isLast = i == dayRules.length - 1;
+        items.add(
+          (ctx) => Padding(
+            padding: EdgeInsets.only(bottom: isLast ? 12 : 0),
+            child: Card(
+              child: ListTile(
+                leading: _ModeBadge(
+                  label: rule.mode == DayOverrideMode.holiday ? '假' : '调',
+                  color: rule.mode == DayOverrideMode.holiday
+                      ? colors.success
+                      : scheme.primary,
+                ),
+                title: Text(
+                  rule.mode == DayOverrideMode.holiday
+                      ? (rule.startDateIso == rule.effectiveEndDateIso
+                            ? _shortIso(rule.startDateIso)
+                            : '${_shortIso(rule.startDateIso)} – ${_shortIso(rule.effectiveEndDateIso)}')
+                      : '${_shortIso(rule.startDateIso)}  →  ${_shortIso(rule.targetDateIso ?? '')}',
+                ),
+                subtitle: Text(
+                  rule.mode == DayOverrideMode.holiday ? '放假停课' : '整天调课',
+                ),
+                trailing: TactileIconButton(
+                  icon: const Icon(Icons.delete_outline_rounded),
+                  size: 32,
+                  iconSize: 18,
+                  surfaceStyle: TactileSurfaceStyle.tinted,
+                  tooltip: '删除',
+                  onPressed: () => _removeWithUndo(
+                    () => model.scheduleOverlay.removeDayOverride(rule.id),
+                    '已删除放假/调课规则',
+                  ),
+                ),
+                onTap: () => showDayOverrideEditorSheet(
+                  ctx,
+                  model: model,
+                  initial: rule,
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    if (lessonPatches.isNotEmpty || coursePatches.isNotEmpty) {
+      items.add(
+        (_) => const Padding(
+          padding: EdgeInsets.fromLTRB(8, 4, 8, 6),
+          child: SectionTitle('单课与整课修改'),
+        ),
+      );
+      for (var i = 0; i < lessonPatches.length; i++) {
+        final lp = lessonPatches[i];
+        final isLast = coursePatches.isEmpty && i == lessonPatches.length - 1;
+        items.add(
+          (_) => Padding(
+            padding: EdgeInsets.only(bottom: isLast ? 12 : 0),
+            child: Card(
+              child: ListTile(
+                title: Text(
+                  '${lp.name ?? lp.baseSnapshot.name} · 第${lp.origin.week}周',
+                ),
+                subtitle: Text(_describeLessonPatch(lp)),
+                trailing: _buildRestoreButton(
+                  label: lp.hidden ? '恢复' : '还原',
+                  onPressed: () => _removeWithUndo(
+                    () => model.scheduleOverlay.removeLessonPatch(lp.id),
+                    lp.hidden ? '已恢复该次课程' : '已还原该次课程修改',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+      for (var i = 0; i < coursePatches.length; i++) {
+        final cp = coursePatches[i];
+        final isLast = i == coursePatches.length - 1;
+        items.add(
+          (_) => Padding(
+            padding: EdgeInsets.only(bottom: isLast ? 12 : 0),
+            child: Card(
+              child: ListTile(
+                title: Text('${cp.name ?? cp.baseName ?? cp.courseUid} · 整门课'),
+                subtitle: Text(_describeCoursePatch(cp)),
+                trailing: _buildRestoreButton(
+                  label: cp.hidden ? '恢复' : '还原',
+                  onPressed: () => _removeWithUndo(
+                    () => model.scheduleOverlay.removeCoursePatch(cp.courseUid),
+                    cp.hidden ? '已恢复整门课程' : '已还原整门课程修改',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    if (customCourses.isNotEmpty) {
+      items.add(
+        (_) => const Padding(
+          padding: EdgeInsets.fromLTRB(8, 4, 8, 6),
+          child: SectionTitle('自定义课程与日程'),
+        ),
+      );
+      for (final c in customCourses) {
+        items.add(
+          (ctx) => Card(
+            child: ListTile(
+              leading: _ModeBadge(
+                label: c.followDayOverride ? '课' : '日',
+                color: c.followDayOverride ? scheme.tertiary : scheme.secondary,
+              ),
+              title: Text(c.name),
+              subtitle: Text(
+                '周${kDayLabels[c.day - 1]} 第${c.startPeriod}-${c.endPeriod}节 · ${compressWeeks(c.weeks)}',
+              ),
+              trailing: TactileIconButton(
+                icon: const Icon(Icons.delete_outline_rounded),
+                size: 32,
+                iconSize: 18,
+                surfaceStyle: TactileSurfaceStyle.tinted,
+                tooltip: '删除',
+                onPressed: () => _removeWithUndo(
+                  () => model.scheduleOverlay.removeCustomCourse(c.id),
+                  '已删除「${c.name}」',
+                ),
+              ),
+              onTap: () =>
+                  showCustomCourseEditorSheet(ctx, model: model, initial: c),
+            ),
+          ),
+        );
+      }
+    }
+
+    return ListView.builder(
+      addAutomaticKeepAlives: false,
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
+      itemCount: items.length,
+      itemBuilder: (ctx, index) => items[index](ctx),
     );
   }
 

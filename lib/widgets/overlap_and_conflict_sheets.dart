@@ -314,9 +314,54 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
       termStart: termStart,
       maxWeek: widget.model.scheduleState.maxWeek,
       title: title,
-      hasCourseOnDate: (d) =>
-          widget.model.scheduleState.previewDay(d).count > 0,
+      hasCourseOnDate: widget.model.scheduleState.hasCourseOnDate,
     );
+  }
+
+  int _weekNumberOf(DateTime date) {
+    final termStart = widget.model.scheduleState.termStart;
+    if (termStart == null) return 0;
+    final startMonday = mondayOf(termStart);
+    final diff = DateTime.utc(date.year, date.month, date.day)
+        .difference(
+          DateTime.utc(startMonday.year, startMonday.month, startMonday.day),
+        )
+        .inDays;
+    return diff < 0 ? 0 : diff ~/ 7 + 1;
+  }
+
+  int _countCoursesInRange(DateTime start, DateTime end) {
+    final scheduleState = widget.model.scheduleState;
+    final termStart = scheduleState.termStart;
+    if (termStart == null) return 0;
+    final startMonday = mondayOf(termStart);
+    final termStartUtc = DateTime.utc(
+      startMonday.year,
+      startMonday.month,
+      startMonday.day,
+    );
+    final startUtc = DateTime.utc(start.year, start.month, start.day);
+    final endUtc = DateTime.utc(end.year, end.month, end.day);
+    final maxOffset = scheduleState.maxWeek * 7 - 1;
+    final rawMin = startUtc.difference(termStartUtc).inDays;
+    final rawMax = endUtc.difference(termStartUtc).inDays;
+    final minOff = rawMin < 0 ? 0 : rawMin;
+    final maxOff = rawMax > maxOffset ? maxOffset : rawMax;
+    if (minOff > maxOff) return 0;
+    final firstWeek = minOff ~/ 7 + 1;
+    final lastWeek = maxOff ~/ 7 + 1;
+    var count = 0;
+    for (var w = firstWeek; w <= lastWeek; w++) {
+      final weekBase = (w - 1) * 7;
+      final fromDay = (minOff > weekBase ? minOff - weekBase : 0) + 1;
+      final toDay = (maxOff < weekBase + 6 ? maxOff - weekBase : 6) + 1;
+      for (final item in scheduleState.resolvedWeekFor(w).items) {
+        if (!item.isExam && item.day >= fromDay && item.day <= toDay) {
+          count++;
+        }
+      }
+    }
+    return count;
   }
 
   Future<void> _save() async {
@@ -365,7 +410,7 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
     }
 
     if (!mounted) return;
-    Navigator.of(context).pop();
+    final nav = Navigator.of(context);
     showAppSnackBar(
       context,
       message: _mode == DayOverrideMode.holiday ? '已设置放假停课' : '已保存整天调课',
@@ -375,28 +420,39 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
         onPressed: () => overlay.undoLastChange(),
       ),
     );
+    nav.pop();
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final srcPreview = widget.model.scheduleState.previewDay(_startDate);
-    final dstPreview = widget.model.scheduleState.previewDay(_targetDate);
-    final sameMoveDay =
-        _mode == DayOverrideMode.moveDate && _startDate == _targetDate;
+    final isHoliday = _mode == DayOverrideMode.holiday;
+    final sameMoveDay = !isHoliday && _startDate == _targetDate;
 
+    DayPreviewSummary? srcPreview;
+    DayPreviewSummary? dstPreview;
     var holidayDays = 1;
     var holidayCourses = 0;
-    if (_mode == DayOverrideMode.holiday) {
-      final end = _endDate.isBefore(_startDate) ? _startDate : _endDate;
-      holidayDays = end.difference(_startDate).inDays + 1;
-      final sampleCap = holidayDays > 14 ? 14 : holidayDays;
-      for (var i = 0; i < sampleCap; i++) {
-        holidayCourses += widget.model.scheduleState
-            .previewDay(_startDate.add(Duration(days: i)))
-            .count;
-      }
+    var holidayStartWeek = 0;
+    var holidayEndWeek = 0;
+    if (isHoliday) {
+      final actualEnd = _endDate.isBefore(_startDate) ? _startDate : _endDate;
+      holidayDays =
+          DateTime.utc(actualEnd.year, actualEnd.month, actualEnd.day)
+              .difference(
+                DateTime.utc(_startDate.year, _startDate.month, _startDate.day),
+              )
+              .inDays +
+          1;
+      holidayStartWeek = _weekNumberOf(_startDate);
+      holidayEndWeek = _weekNumberOf(actualEnd);
+      holidayCourses = _countCoursesInRange(_startDate, actualEnd);
+    } else {
+      srcPreview = widget.model.scheduleState.previewDay(_startDate);
+      dstPreview = sameMoveDay
+          ? srcPreview
+          : widget.model.scheduleState.previewDay(_targetDate);
     }
 
     return ScrollableBottomSheetFrame(
@@ -410,23 +466,23 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
               leftIcon: Icons.swap_horiz_rounded,
               rightLabel: '放假停课',
               rightIcon: Icons.beach_access_rounded,
-              isRightSelected: _mode == DayOverrideMode.holiday,
-              onChanged: (isHoliday) => setState(
-                () => _mode = isHoliday
+              isRightSelected: isHoliday,
+              onChanged: (holiday) => setState(
+                () => _mode = holiday
                     ? DayOverrideMode.holiday
                     : DayOverrideMode.moveDate,
               ),
             ),
           ),
           const SizedBox(height: 16),
-          if (_mode == DayOverrideMode.moveDate) ...<Widget>[
+          if (!isHoliday) ...<Widget>[
             Row(
               children: <Widget>[
                 Expanded(
                   child: _DatePreviewCard(
                     label: '原上课日',
                     date: _startDate,
-                    week: srcPreview.week,
+                    week: srcPreview!.week,
                     subtext: srcPreview.count == 0
                         ? '当天无课'
                         : '${srcPreview.count} 节课',
@@ -455,7 +511,7 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
                   child: _DatePreviewCard(
                     label: '改到这天',
                     date: _targetDate,
-                    week: dstPreview.week,
+                    week: dstPreview!.week,
                     subtext: dstPreview.count == 0
                         ? '当天空闲'
                         : '已有 ${dstPreview.count} 节课',
@@ -504,9 +560,9 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
                   child: _DatePreviewCard(
                     label: '开始日期',
                     date: _startDate,
-                    week: srcPreview.week,
+                    week: holidayStartWeek,
                     subtext:
-                        '第 ${srcPreview.week > 0 ? srcPreview.week : "-"} 周',
+                        '第 ${holidayStartWeek > 0 ? holidayStartWeek : "-"} 周',
                     onTap: () async {
                       final p = await _openCalendar(_startDate, '放假开始日期');
                       if (p != null && mounted) {
@@ -526,7 +582,7 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
                   child: _DatePreviewCard(
                     label: '结束日期',
                     date: _endDate,
-                    week: widget.model.scheduleState.previewDay(_endDate).week,
+                    week: holidayEndWeek,
                     subtext: '含当天',
                     onTap: () async {
                       final p = await _openCalendar(_endDate, '放假结束日期');
@@ -642,6 +698,95 @@ class _SyncConflictCenterSheet extends StatelessWidget {
 
   final AppModel model;
 
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = AppColors.of(context);
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.8;
+
+    return RepaintBoundary(
+      child: SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                ListenableBuilder(
+                  listenable: model.scheduleOverlay,
+                  builder: (context, _) => Text(
+                    '教务同步变动冲突 (${model.scheduleOverlay.unresolvedConflicts.length})',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Flexible(
+                  child: ListenableBuilder(
+                    listenable: model.scheduleOverlay,
+                    builder: (context, _) {
+                      final conflicts =
+                          model.scheduleOverlay.unresolvedConflicts;
+                      if (conflicts.isEmpty) {
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 20),
+                          child: Center(
+                            child: Text(
+                              '暂无待处理冲突',
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: theme.hintColor,
+                              ),
+                            ),
+                          ),
+                        );
+                      }
+                      return ListView.builder(
+                        shrinkWrap: conflicts.length <= 5,
+                        addAutomaticKeepAlives: false,
+                        itemCount: conflicts.length,
+                        itemBuilder: (context, index) {
+                          final c = conflicts[index];
+                          return Padding(
+                            key: ValueKey<String>(c.id),
+                            padding: EdgeInsets.only(
+                              bottom: index == conflicts.length - 1 ? 0 : 10,
+                            ),
+                            child: _SyncConflictCard(
+                              conflict: c,
+                              model: model,
+                              theme: theme,
+                              colors: colors,
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SyncConflictCard extends StatelessWidget {
+  const _SyncConflictCard({
+    required this.conflict,
+    required this.model,
+    required this.theme,
+    required this.colors,
+  });
+
+  final SyncConflictRecord conflict;
+  final AppModel model;
+  final ThemeData theme;
+  final AppColors colors;
+
   String _formatSnap(LessonSnapshot? s) {
     if (s == null) return '已取消 / 无安排';
     final parts = <String>[
@@ -654,84 +799,7 @@ class _SyncConflictCenterSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = AppColors.of(context);
-
-    return ListenableBuilder(
-      listenable: model.scheduleOverlay,
-      builder: (context, _) {
-        final conflicts = model.scheduleOverlay.unresolvedConflicts;
-        return ScrollableBottomSheetFrame(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                '教务同步变动冲突 (${conflicts.length})',
-                style: theme.textTheme.titleMedium,
-              ),
-              const SizedBox(height: 12),
-              if (conflicts.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 20),
-                  child: Center(
-                    child: Text(
-                      '暂无待处理冲突',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.hintColor,
-                      ),
-                    ),
-                  ),
-                )
-              else
-                for (final c in conflicts) ...<Widget>[
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: colors.warningBannerBg,
-                      borderRadius: BorderRadius.circular(AppRadius.medium),
-                      border: Border.all(color: colors.warningBannerBorder),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          c.title,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(c.summary, style: theme.textTheme.bodySmall),
-                        const SizedBox(height: 8),
-                        if (c.user != null)
-                          Text(
-                            '我的修改：${_formatSnap(c.user)}',
-                            style: theme.textTheme.bodySmall,
-                          ),
-                        Text(
-                          '教务最新：${_formatSnap(c.remote)}',
-                          style: theme.textTheme.bodySmall,
-                        ),
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 6,
-                          children: _conflictActions(c),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                ],
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  List<Widget> _conflictActions(SyncConflictRecord c) {
+    final c = conflict;
     final overlay = model.scheduleOverlay;
     final (
       String primaryLabel,
@@ -758,18 +826,55 @@ class _SyncConflictCenterSheet extends StatelessWidget {
         () => overlay.resolveAcceptRemote(c.id),
       ),
     };
-    return <Widget>[
-      TactileActionButton(
-        variant: TactileActionVariant.filled,
-        onPressed: primaryTap,
-        label: Text(primaryLabel),
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.warningBannerBg,
+        borderRadius: BorderRadius.circular(AppRadius.medium),
+        border: Border.all(color: colors.warningBannerBorder),
       ),
-      TactileActionButton(
-        variant: TactileActionVariant.tonal,
-        onPressed: secondaryTap,
-        label: Text(secondaryLabel),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            c.title,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(c.summary, style: theme.textTheme.bodySmall),
+          const SizedBox(height: 8),
+          if (c.user != null)
+            Text(
+              '我的修改：${_formatSnap(c.user)}',
+              style: theme.textTheme.bodySmall,
+            ),
+          Text(
+            '教务最新：${_formatSnap(c.remote)}',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: <Widget>[
+              TactileActionButton(
+                variant: TactileActionVariant.filled,
+                onPressed: primaryTap,
+                label: Text(primaryLabel),
+              ),
+              TactileActionButton(
+                variant: TactileActionVariant.tonal,
+                onPressed: secondaryTap,
+                label: Text(secondaryLabel),
+              ),
+            ],
+          ),
+        ],
       ),
-    ];
+    );
   }
 }
 

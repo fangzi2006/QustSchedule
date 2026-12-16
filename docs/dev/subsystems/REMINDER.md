@@ -48,7 +48,7 @@
 | 课表/调课/作息换算 | `reminder_planner.dart` (`planCourseReminders`) | 纯函数；按**当天**调 `activeTimetableAt`；`remindAtMs <= now` 跳过 | `reminder_planner_test.dart` |
 | MethodChannel 变更 | `reminder_gateway.dart` + `reminder_service.dart` + `ReminderBridge.kt` + `ReminderScheduler.kt` + `fake_reminder_gateway.dart` | 涉及 SP/`AlarmManager` 必须进 `ReminderWorker.execute` 并 `postReply` 回主线程；同步更新 `FakeReminderGateway` | `reminder_service_test.dart`, `settings_and_features_widget_test.dart` |
 | 权限/OEM 跳转 | `ReminderPermissions.kt` + `settings_page.dart` + `reminder_page.dart` + `AndroidManifest.xml` | 通知在 `ReminderPage`，电池/闹钟/自启动在 `SettingsPage`；新增自启动项须同步 `<queries>` | `reminder_service_test.dart`, `settings_and_features_widget_test.dart` |
-| 切页/滑块卡顿排查 | `reminder_page.dart` + `settings_page.dart` + `route_settled.dart` | 禁顶层 `ListenableBuilder`；滑块 `onChanged` 只改 `_leadDraft`；`initState` 带 `deferUntilSettled: true` | `settings_and_features_widget_test.dart` |
+| 切页/滑块卡顿排查 | `reminder_page.dart` + `settings_page.dart` | 禁顶层 `ListenableBuilder`；滑块 `onChanged` 只改 `_leadDraft`；分组 `ListView.builder(addAutomaticKeepAlives: false)` | `settings_and_features_widget_test.dart` |
 
 ## 3. 分层架构与单向数据流
 

@@ -1678,6 +1678,138 @@ void main() {
         );
       }
     });
+
+    testWidgets(
+      'scheduleAfterRouteSettled 与 RouteSettledStateMixin 不订阅 _ModalScopeStatus，弹抽屉/弹窗零下层重建',
+      (tester) async {
+        var settledPageBuilds = 0;
+        var mixinPageBuilds = 0;
+        var settledTaskRuns = 0;
+        late BuildContext settledContext;
+        late BuildContext mixinContext;
+
+        await tester.pumpWidget(
+          buildTestApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: Column(
+                  children: <Widget>[
+                    ElevatedButton(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => _NoLeakSettledProbePage(
+                              onBuild: (ctx) {
+                                settledPageBuilds++;
+                                settledContext = ctx;
+                              },
+                              onTaskRan: () => settledTaskRuns++,
+                            ),
+                          ),
+                        );
+                      },
+                      child: const Text('open-settled-probe'),
+                    ),
+                    ElevatedButton(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => _NoLeakMixinProbePage(
+                              onBuild: (ctx) {
+                                mixinPageBuilds++;
+                                mixinContext = ctx;
+                              },
+                            ),
+                          ),
+                        );
+                      },
+                      child: const Text('open-mixin-probe'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // 1. scheduleAfterRouteSettled 宿主页落稳后弹出并关闭 BottomSheet 与 Dialog：0 次下层重建。
+        await tester.tap(find.text('open-settled-probe'));
+        await tester.pumpAndSettle();
+        expect(settledTaskRuns, 1);
+        final settledBuildsBeforeModal = settledPageBuilds;
+
+        unawaited(
+          showModalBottomSheet<void>(
+            context: settledContext,
+            builder: (_) => const SizedBox(height: 120, child: Text('测试抽屉')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('测试抽屉'), findsOneWidget);
+        Navigator.of(settledContext).pop();
+        await tester.pumpAndSettle();
+
+        unawaited(
+          showDialog<void>(
+            context: settledContext,
+            builder: (_) => const AlertDialog(content: Text('测试弹窗')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        Navigator.of(settledContext).pop();
+        await tester.pumpAndSettle();
+
+        expect(settledPageBuilds, settledBuildsBeforeModal);
+        Navigator.of(settledContext).pop();
+        await tester.pumpAndSettle();
+
+        // 2. RouteSettledStateMixin 宿主页落稳后弹出并关闭 BottomSheet：0 次下层重建。
+        await tester.tap(find.text('open-mixin-probe'));
+        await tester.pumpAndSettle();
+        final mixinBuildsBeforeModal = mixinPageBuilds;
+
+        unawaited(
+          showModalBottomSheet<void>(
+            context: mixinContext,
+            builder: (_) => const SizedBox(height: 120, child: Text('测试抽屉2')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        Navigator.of(mixinContext).pop();
+        await tester.pumpAndSettle();
+
+        expect(mixinPageBuilds, mixinBuildsBeforeModal);
+      },
+    );
+
+    testWidgets('scheduleAfterRouteSettled 异步任务抛错不再被静默吞掉，统一上报至 FlutterError', (
+      tester,
+    ) async {
+      late BuildContext pageContext;
+      await tester.pumpWidget(
+        buildTestApp(
+          home: Builder(
+            builder: (context) {
+              pageContext = context;
+              return const Scaffold(body: SizedBox.shrink());
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      scheduleAfterRouteSettled(
+        context: pageContext,
+        isMounted: () => true,
+        task: () async {
+          throw StateError('route-settled-async-boom');
+        },
+      );
+      await tester.pump();
+      final err = tester.takeException();
+      expect(err, isA<StateError>());
+      expect(err.toString(), contains('route-settled-async-boom'));
+    });
   });
 }
 
@@ -1815,5 +1947,63 @@ class _RouteSettledProbePageState extends State<_RouteSettledProbePage> {
   @override
   Widget build(BuildContext context) {
     return const Scaffold(body: Center(child: Text('probe')));
+  }
+}
+
+class _NoLeakSettledProbePage extends StatefulWidget {
+  const _NoLeakSettledProbePage({
+    required this.onBuild,
+    required this.onTaskRan,
+  });
+
+  final ValueChanged<BuildContext> onBuild;
+  final VoidCallback onTaskRan;
+
+  @override
+  State<_NoLeakSettledProbePage> createState() =>
+      _NoLeakSettledProbePageState();
+}
+
+class _NoLeakSettledProbePageState extends State<_NoLeakSettledProbePage> {
+  RouteSettledHandle? _handle;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _handle ??= scheduleAfterRouteSettled(
+      context: context,
+      isMounted: () => mounted,
+      task: widget.onTaskRan,
+    );
+  }
+
+  @override
+  void dispose() {
+    _handle?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    widget.onBuild(context);
+    return const Scaffold(body: Center(child: Text('no-leak-settled')));
+  }
+}
+
+class _NoLeakMixinProbePage extends StatefulWidget {
+  const _NoLeakMixinProbePage({required this.onBuild});
+
+  final ValueChanged<BuildContext> onBuild;
+
+  @override
+  State<_NoLeakMixinProbePage> createState() => _NoLeakMixinProbePageState();
+}
+
+class _NoLeakMixinProbePageState extends State<_NoLeakMixinProbePage>
+    with RouteSettledStateMixin<_NoLeakMixinProbePage> {
+  @override
+  Widget build(BuildContext context) {
+    widget.onBuild(context);
+    return Scaffold(body: Center(child: Text('settled:$isRouteSettled')));
   }
 }

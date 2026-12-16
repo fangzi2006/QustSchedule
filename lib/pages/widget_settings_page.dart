@@ -453,72 +453,69 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
           maxExtent,
         );
 
-        return TransitionCacheExtentBuilder(
-          builder: (context, scrollCacheExtent) => CustomScrollView(
-            scrollCacheExtent: scrollCacheExtent,
-            slivers: <Widget>[
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-                sliver: SliverToBoxAdapter(
-                  child: _KindSegmentedHeader(
-                    selected: _selectedKind,
-                    onSelect: _selectKind,
-                  ),
+        return CustomScrollView(
+          slivers: <Widget>[
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+              sliver: SliverToBoxAdapter(
+                child: _KindSegmentedHeader(
+                  selected: _selectedKind,
+                  onSelect: _selectKind,
                 ),
               ),
-              SliverPersistentHeader(
-                pinned: true,
-                delegate: _PreviewStageHeaderDelegate(
-                  maxExtent: maxExtent,
-                  minExtent: minExtent,
-                  kind: _selectedKind,
-                  style: style,
-                  snapshot: previewSnapshot,
-                  previewNow: previewNow,
-                  useSampleData: _useSampleData,
-                  wallpaper: _wallpaper,
-                  todayNarrow: _todayNarrow,
-                  nextWide: _nextWide,
-                  pinnedCounts: _pinnedCounts,
-                  onToggleSampleData: (sample) =>
-                      setState(() => _useSampleData = sample),
-                  onSelectWallpaper: (wp) => setState(() => _wallpaper = wp),
-                  onToggleTodayNarrow: (narrow) =>
-                      setState(() => _todayNarrow = narrow),
-                  onToggleNextWide: (wide) => setState(() => _nextWide = wide),
-                  onRequestPin: _pinSelectedWidget,
+            ),
+            SliverPersistentHeader(
+              pinned: true,
+              delegate: _PreviewStageHeaderDelegate(
+                maxExtent: maxExtent,
+                minExtent: minExtent,
+                kind: _selectedKind,
+                style: style,
+                snapshot: previewSnapshot,
+                previewNow: previewNow,
+                useSampleData: _useSampleData,
+                wallpaper: _wallpaper,
+                todayNarrow: _todayNarrow,
+                nextWide: _nextWide,
+                pinnedCounts: _pinnedCounts,
+                onToggleSampleData: (sample) =>
+                    setState(() => _useSampleData = sample),
+                onSelectWallpaper: (wp) => setState(() => _wallpaper = wp),
+                onToggleTodayNarrow: (narrow) =>
+                    setState(() => _todayNarrow = narrow),
+                onToggleNextWide: (wide) => setState(() => _nextWide = wide),
+                onRequestPin: _pinSelectedWidget,
+              ),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 36),
+              sliver: SliverList(
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) => switch (index) {
+                    0 => _buildHintBanner(context, scheme),
+                    1 => _buildPresetSection(style),
+                    2 => _buildAppearanceSection(
+                      style,
+                      isTransparent: isTransparent,
+                    ),
+                    3 => _buildTypographySection(
+                      style,
+                      isToday: isToday,
+                      isNext: isNext,
+                    ),
+                    4 => _buildContentSection(
+                      style,
+                      isToday: isToday,
+                      isWeek: isWeek,
+                    ),
+                    5 => _buildResetSection(),
+                    _ => null,
+                  },
+                  childCount: 6,
                 ),
               ),
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 36),
-                sliver: SliverList(
-                  delegate: SliverChildBuilderDelegate(
-                    (context, index) => switch (index) {
-                      0 => _buildHintBanner(context, scheme),
-                      1 => _buildPresetSection(style),
-                      2 => _buildAppearanceSection(
-                        style,
-                        isTransparent: isTransparent,
-                      ),
-                      3 => _buildTypographySection(
-                        style,
-                        isToday: isToday,
-                        isNext: isNext,
-                      ),
-                      4 => _buildContentSection(
-                        style,
-                        isToday: isToday,
-                        isWeek: isWeek,
-                      ),
-                      5 => _buildResetSection(),
-                      _ => null,
-                    },
-                    childCount: 6,
-                  ),
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         );
       },
     );
