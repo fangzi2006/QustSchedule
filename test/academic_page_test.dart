@@ -9,6 +9,7 @@ import 'package:qustschedule/src/app_model.dart';
 import 'package:qustschedule/src/preferences_repository.dart';
 import 'package:qustschedule/src/schedule_service.dart';
 import 'package:qustschedule/src/term_calendar.dart';
+import 'package:qustschedule/widgets/tactile_button.dart';
 import 'package:zf_academic/zf_academic_io.dart';
 
 import 'support/fake_backend.dart';
@@ -1139,9 +1140,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('自动登录已暂停（多次失败或密码已变更），请重新登录。'), findsOneWidget);
-    final reloginBtn = find.widgetWithText(FilledButton, '重新登录');
+    final reloginBtn = find.widgetWithText(TactileActionButton, '重新登录');
     expect(reloginBtn, findsOneWidget);
-    expect(find.widgetWithText(TextButton, '关闭'), findsOneWidget);
+    expect(find.widgetWithText(TactileActionButton, '关闭'), findsOneWidget);
     expect(find.text('重试'), findsNothing);
 
     await tester.tap(reloginBtn);
@@ -1168,10 +1169,10 @@ void main() {
     await model.academic.refreshAcademicData(showHint: false);
     await tester.pumpWidget(_wrap(AcademicPage(model: model)));
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(FilledButton, '重新登录'), findsOneWidget);
+    expect(find.widgetWithText(TactileActionButton, '重新登录'), findsOneWidget);
 
     // 关闭重登气泡
-    await tester.tap(find.widgetWithText(TextButton, '关闭'));
+    await tester.tap(find.widgetWithText(TactileActionButton, '关闭'));
     await tester.pumpAndSettle();
     expect(model.hints.academicHint, isEmpty);
 
@@ -1186,7 +1187,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.textContaining('更新失败：'), findsOneWidget);
-    expect(find.widgetWithText(FilledButton, '重新登录'), findsNothing);
+    expect(find.widgetWithText(TactileActionButton, '重新登录'), findsNothing);
 
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();

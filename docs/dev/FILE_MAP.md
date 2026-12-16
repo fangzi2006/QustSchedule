@@ -108,7 +108,7 @@
 |---|---|---|
 | [`lib/widgets/interaction_scope.dart`](../../lib/widgets/interaction_scope.dart) | `DockHitRegion`, `DockRegionRegistry`, `DockRegionScope`, `MenuDragHandoff`, `MenuAnchorHandle`, `PageInteractionController`, `PageInteractionScope` | Dock/按钮/菜单三组件显式局部协作契约（零全局可变单例、单点路由活跃门控） |
 | [`lib/widgets/floating_dock.dart`](../../lib/widgets/floating_dock.dart) | `FloatingDock`, `FloatingDockState`, `FloatingDockItem`, `FloatingDockMetrics` | 底部悬浮导航栏（单 `Ticker` 物理引擎、Q1=A 全圆角 `RRect` 透镜、静态底板阴影独立缓存、`DockHitRegion` 与响应式 `InheritedNotifier` 高度） |
-| [`lib/widgets/tactile_button.dart`](../../lib/widgets/tactile_button.dart) | `TactileAppBar`, `TactileSurfaceScope`, `Tactile*Button`, `TactileOptionPill` | 按压放大触感体系、统一选项胶囊与四层合绘顶栏 |
+| [`lib/widgets/tactile_button.dart`](../../lib/widgets/tactile_button.dart) | `TactileAppBar`, `TactileSurfaceButton`, `TactileIconButton`, `TactileBackButton`, `TactileActionButton`, `TactileOptionPill` | 单 `Ticker` 懒物理触感体系（Q2=A `0.5dp` 描边+零模糊静影、`MenuAnchorHandle`/`PageInteractionScope` 接入、去双层 Material 按钮与单一语义选项胶囊） |
 | [`lib/widgets/app_menu.dart`](../../lib/widgets/app_menu.dart) | `AppMenuScope`, `AppMenuScopeController`, `AppMenuItem`, `showAppMenu()`, `RenderMenuMorphBox` | 原地弹性展开菜单与页级空间作用域 |
 | [`lib/widgets/app_bottom_sheet.dart`](../../lib/widgets/app_bottom_sheet.dart) | `showAppModalBottomSheet()`, `ScrollableBottomSheetFrame` | 统一圆角底部弹窗容器 |
 | [`lib/widgets/app_snack_bar.dart`](../../lib/widgets/app_snack_bar.dart) | `AppSnackBarType`, `buildAppSnackBar()`, `showAppSnackBar()` | 浅色悬浮胶囊提示条 |

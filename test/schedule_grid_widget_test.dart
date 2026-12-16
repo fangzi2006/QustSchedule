@@ -25,6 +25,7 @@ import 'package:qustschedule/widgets/course_tile.dart';
 import 'package:qustschedule/widgets/floating_dock.dart';
 import 'package:qustschedule/widgets/overlap_and_conflict_sheets.dart';
 import 'package:qustschedule/widgets/semester_calendar_picker.dart';
+import 'package:qustschedule/widgets/tactile_button.dart';
 import 'package:zf_academic/zf_academic_io.dart';
 
 import 'support/fake_backend.dart';
@@ -79,7 +80,7 @@ void main() {
 
       await pumpWeek(8);
       expect(find.text('第 8 周没有课'), findsOneWidget);
-      expect(find.widgetWithText(OutlinedButton, '校准周次'), findsOneWidget);
+      expect(find.widgetWithText(TactileActionButton, '校准周次'), findsOneWidget);
     });
 
     testWidgets('调课冲突与课表时间冲突：表头冲突标记、详情弹窗与卡片冲突打点', (tester) async {
@@ -361,8 +362,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('网络不稳定或教务系统暂时无响应，请稍后重试。'), findsOneWidget);
-      expect(find.widgetWithText(FilledButton, '重试'), findsOneWidget);
-      expect(find.widgetWithText(TextButton, '关闭'), findsOneWidget);
+      expect(find.widgetWithText(TactileActionButton, '重试'), findsOneWidget);
+      expect(find.widgetWithText(TactileActionButton, '关闭'), findsOneWidget);
       expect(find.text('期初课'), findsOneWidget, reason: '课表还在，没被错误页顶掉');
     });
 
@@ -396,7 +397,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('切换失败'), findsOneWidget);
-      final retryButton = find.widgetWithText(FilledButton, '重试');
+      final retryButton = find.widgetWithText(TactileActionButton, '重试');
       expect(retryButton, findsOneWidget);
 
       // 恢复网络并点击「重试」，应立刻离开红框进入加载转圈态
@@ -448,7 +449,7 @@ void main() {
       expect(find.byType(HomeShell), findsOneWidget, reason: '有离线课表时不强踢回登录页');
       expect(find.text('期初课'), findsOneWidget);
       expect(find.text('自动登录已暂停（多次失败或密码已变更），请重新登录。'), findsOneWidget);
-      final reloginBtn = find.widgetWithText(FilledButton, '重新登录');
+      final reloginBtn = find.widgetWithText(TactileActionButton, '重新登录');
       expect(reloginBtn, findsOneWidget);
 
       await tester.tap(reloginBtn);

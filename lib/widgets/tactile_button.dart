@@ -1,8 +1,11 @@
 /// 带轻描边与物理手感的灵动触控按钮：支持按压回弹、跟手微拖拽以及"按住下拉直接滑入菜单"。
 ///
-/// 为什么用底层 [Listener] 追踪按压/拖拽形变而不是包一层 `GestureDetector`：
-///  - 避免与内部的 [IconButton]（例如刷新、前后翻周，单测会通过 `widgetWithIcon(IconButton, ...)` 查找）抢夺手势竞技场；
-///  - 点按、长按、下拉滑入菜单三种交互共用同一套弹簧状态，无跳变切换。
+/// 设计要点：
+///  - 底层 [Listener] 追踪按压/拖拽形变，不与内嵌 [IconButton] / [BackButton] 抢夺手势竞技场；
+///  - 单 [Ticker] 懒创建物理引擎（静止态 0 Ticker、0 AnimationController、0 路由/滚动订阅）；
+///  - 仅通过 `interaction_scope.dart` 的 [MenuAnchorHandle] / [PageInteractionScope] 与菜单协作，
+///    零模块级全局单例、零 `ModalRoute.of(context)` 订阅泄漏；
+///  - Q2=A：顶栏纯白按钮采用 `0.5dp` 极细描边 + 零模糊轻静态阴影，彻底移除 `TactileSurfaceScope`。
 library;
 
 import 'dart:async' show Timer;
@@ -19,17 +22,20 @@ import 'package:flutter/gestures.dart'
         kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
-import 'package:flutter/rendering.dart';
-import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
+import 'package:flutter/scheduler.dart' show SchedulerBinding, Ticker;
 
 import '../src/route_settled.dart'
-    show RouteActivitySubscription, isRouteInteractive;
-import 'app_menu.dart'
     show
-        AppMenuScope,
-        AppMenuScopeController,
-        activeAppMenuMorph,
-        activeTactileDragStart;
+        RouteActivitySubscription,
+        isRouteInteractive,
+        isWidgetInBuildPhase,
+        peekModalRoute;
+import 'interaction_scope.dart'
+    show
+        MenuAnchorHandle,
+        MenuDragHandoff,
+        PageInteractionController,
+        PageInteractionScope;
 
 /// 当菜单触发按钮被点击或按住下拉展开时的回调。
 ///
@@ -40,10 +46,26 @@ typedef TactileMenuTrigger = void Function(
 );
 
 /// 触控按钮的表面风格：
-///  - [elevated]：直接落在画布背景（如顶栏）上的纯白按钮，带一圈轻柔阴影与白色弹出菜单无缝衔接；
+///  - [elevated]：直接落在画布背景（如顶栏）上的纯白按钮，`0.5dp` 极细描边 + 轻静态偏移阴影；
 ///  - [tinted]：落在纯白卡片内部（如卡片操作、设置页步进器）的柔和浅灰底按钮，避免白底融成一片；
 ///  - [transparent]：外层仅保留触控缩放手感，不绘制额外底色与阴影（如彩色 FAB、[TactileActionButton]）。
 enum TactileSurfaceStyle { elevated, tinted, transparent }
+
+const List<BoxShadow> _kElevatedEnabledShadows = <BoxShadow>[
+  BoxShadow(
+    color: Color.fromRGBO(0, 0, 0, 0.045),
+    blurRadius: 0,
+    offset: Offset(0, 1),
+  ),
+];
+
+const List<BoxShadow> _kElevatedDisabledShadows = <BoxShadow>[
+  BoxShadow(
+    color: Color.fromRGBO(0, 0, 0, 0.02),
+    blurRadius: 0,
+    offset: Offset(0, 1),
+  ),
+];
 
 class TactileSurfaceButton extends StatefulWidget {
   const TactileSurfaceButton({
@@ -51,6 +73,7 @@ class TactileSurfaceButton extends StatefulWidget {
     required this.child,
     this.onTap,
     this.onMenuOpen,
+    this.menuAnchorHandle,
     this.borderRadius = const BorderRadius.all(Radius.circular(18)),
     this.padding = EdgeInsets.zero,
     this.minSize = const Size(36, 36),
@@ -58,11 +81,17 @@ class TactileSurfaceButton extends StatefulWidget {
     this.filled = true,
     this.surfaceStyle,
     this.tooltip,
+    this.selected,
+    this.semanticButton,
   });
 
   final Widget child;
   final VoidCallback? onTap;
   final TactileMenuTrigger? onMenuOpen;
+
+  /// 可选外部提供的菜单锚点句柄；未提供且 [onMenuOpen] 非空时由按钮内部懒创建并托管生命周期。
+  final MenuAnchorHandle? menuAnchorHandle;
+
   final BorderRadius borderRadius;
   final EdgeInsetsGeometry padding;
   final Size? minSize;
@@ -70,6 +99,12 @@ class TactileSurfaceButton extends StatefulWidget {
   final bool filled;
   final TactileSurfaceStyle? surfaceStyle;
   final String? tooltip;
+
+  /// 可选无障碍选中态（如 [TactileOptionPill]），直接合并进按钮自身单一 [Semantics] 节点。
+  final bool? selected;
+
+  /// 是否强制输出单一按钮 [Semantics] 节点；为 null 时仅在自接管 [onTap] 或 [onMenuOpen] 时输出。
+  final bool? semanticButton;
 
   TactileSurfaceStyle get effectiveSurfaceStyle =>
       surfaceStyle ??
@@ -104,12 +139,26 @@ class TactileSurfaceButton extends StatefulWidget {
     );
   }
 
+  /// 从菜单触发器（或其子树）的 [BuildContext] 获取对应的 [MenuAnchorHandle]。
+  static MenuAnchorHandle? anchorHandleOf(BuildContext context) {
+    if (context is StatefulElement &&
+        context.state is _TactileSurfaceButtonState) {
+      return (context.state as _TactileSurfaceButtonState)._anchorHandle;
+    }
+    return context
+        .findAncestorStateOfType<_TactileSurfaceButtonState>()
+        ?._anchorHandle;
+  }
+
   /// 读取触发按钮当前的菜单形变不透明度（1.0 = 常态完全显示，0.0 = 完全隐退融入菜单）。
   @visibleForTesting
   static double debugMorphOpacityOf(BuildContext context) {
-    final slot = context
-        .findAncestorWidgetOfExactType<_TactileSurfaceSlotWidget>();
-    if (slot != null) return slot.morphOpacity;
+    if (context is StatefulElement &&
+        context.state is _TactileSurfaceButtonState) {
+      return (context.state as _TactileSurfaceButtonState)._currentMorphOpacity;
+    }
+    final state = context.findAncestorStateOfType<_TactileSurfaceButtonState>();
+    if (state != null) return state._currentMorphOpacity;
     final fade = context.findAncestorWidgetOfExactType<FadeTransition>();
     return fade?.opacity.value ?? 1.0;
   }
@@ -118,8 +167,11 @@ class TactileSurfaceButton extends StatefulWidget {
   State<TactileSurfaceButton> createState() => _TactileSurfaceButtonState();
 }
 
-class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
-    with TickerProviderStateMixin {
+/// 单 [Ticker] 懒驱动的触控物理状态：静止态不分配 [Ticker]，
+/// 交互开始后在同一帧回调内步进按压缩放与橡皮筋微拖回弹两个弹簧通道，收敛后立即停帧。
+class _TactileMotionEngine extends ChangeNotifier {
+  _TactileMotionEngine(this._vsync, {required this.onActiveChanged});
+
   static const SpringDescription _pressSpring = SpringDescription(
     mass: 1.0,
     stiffness: 1100.0,
@@ -136,114 +188,415 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     damping: 45.0,
   );
 
-  late final AnimationController _press = AnimationController.unbounded(
-    vsync: this,
-    value: 0.0,
-  );
-  late final AnimationController _dragAnim = AnimationController.unbounded(
-    vsync: this,
-    value: 1.0,
-  );
-  final ValueNotifier<Offset> _dragOffset = ValueNotifier<Offset>(Offset.zero);
-  final ValueNotifier<double> _morphProgress = ValueNotifier<double>(0.0);
+  final TickerProvider _vsync;
+  final VoidCallback onActiveChanged;
 
+  Ticker? _ticker;
+  bool _hasTicked = false;
+  Duration _lastElapsed = Duration.zero;
+  bool _disposed = false;
+
+  double _press = 0.0;
+  double _pressTarget = 0.0;
+  SpringSimulation? _pressSim;
+  double _pressSimTime = 0.0;
+
+  Offset _dragOffset = Offset.zero;
+  Offset _dragFrom = Offset.zero;
+  SpringSimulation? _dragSim;
+  double _dragSimTime = 0.0;
+
+  double get press => _press;
+  Offset get dragOffset => _dragOffset;
+  bool get isAnimating => _pressSim != null || _dragSim != null;
+  bool get hasDisplacement => _press != 0.0 || _dragOffset != Offset.zero;
+  bool get isActive => isAnimating || hasDisplacement;
+
+  void drivePress(double target) {
+    if (_disposed) return;
+    if ((_press - target).abs() < 1e-4 && _pressSim == null) {
+      return;
+    }
+    final spring = target > _press ? _pressSpring : _releaseSpring;
+    _pressTarget = target;
+    _pressSim = SpringSimulation(spring, _press, target, 0.0);
+    _pressSimTime = 0.0;
+    _ensureTickerRunning();
+    onActiveChanged();
+  }
+
+  void setDragDirect(Offset offset) {
+    if (_disposed) return;
+    final hadDragSim = _dragSim != null;
+    _dragSim = null;
+    _dragSimTime = 0.0;
+    if (_dragOffset != offset) {
+      _dragOffset = offset;
+      notifyListeners();
+    }
+    if (hadDragSim && _pressSim == null) {
+      _stopTicker();
+    }
+    onActiveChanged();
+  }
+
+  void springDragHome() {
+    if (_disposed) return;
+    if (_dragOffset.distance < 0.1) {
+      setDragDirect(Offset.zero);
+      return;
+    }
+    _dragFrom = _dragOffset;
+    _dragSim = SpringSimulation(_rubberSpring, 0.0, 1.0, 0.0);
+    _dragSimTime = 0.0;
+    _ensureTickerRunning();
+    onActiveChanged();
+  }
+
+  void stopDragAnimation() {
+    if (_dragSim == null) return;
+    _dragSim = null;
+    _dragSimTime = 0.0;
+    if (_pressSim == null) {
+      _stopTicker();
+    }
+  }
+
+  void settleImmediately() {
+    if (_disposed) return;
+    _stopTicker();
+    _pressSim = null;
+    _dragSim = null;
+    final changed = _press != 0.0 || _dragOffset != Offset.zero;
+    _press = 0.0;
+    _pressTarget = 0.0;
+    _dragOffset = Offset.zero;
+    if (changed) {
+      notifyListeners();
+    }
+    onActiveChanged();
+  }
+
+  void notifyMorphScaleChanged() {
+    if (_disposed) return;
+    notifyListeners();
+  }
+
+  void _ensureTickerRunning() {
+    final ticker = _ticker ??= _vsync.createTicker(_onTick);
+    if (!ticker.isActive) {
+      _hasTicked = false;
+      _lastElapsed = Duration.zero;
+      ticker.start();
+    }
+  }
+
+  void _stopTicker() {
+    final ticker = _ticker;
+    if (ticker != null && ticker.isActive) {
+      ticker.stop();
+    }
+    _hasTicked = false;
+    _lastElapsed = Duration.zero;
+  }
+
+  void _onTick(Duration elapsed) {
+    if (_disposed) return;
+    double dt;
+    if (!_hasTicked) {
+      _hasTicked = true;
+      _lastElapsed = elapsed;
+      dt = 0.0;
+    } else {
+      dt = (elapsed - _lastElapsed).inMicroseconds / 1e6;
+      _lastElapsed = elapsed;
+      if (dt < 0.0) dt = 0.0;
+    }
+
+    var changed = false;
+
+    final pressSim = _pressSim;
+    if (pressSim != null) {
+      _pressSimTime += dt;
+      final double nextPress;
+      if (pressSim.isDone(_pressSimTime)) {
+        nextPress = _pressTarget;
+        _pressSim = null;
+      } else {
+        nextPress = pressSim.x(_pressSimTime);
+      }
+      if (nextPress != _press) {
+        _press = nextPress;
+        changed = true;
+      }
+    }
+
+    final dragSim = _dragSim;
+    if (dragSim != null) {
+      _dragSimTime += dt;
+      final Offset nextOffset;
+      if (dragSim.isDone(_dragSimTime)) {
+        nextOffset = Offset.zero;
+        _dragSim = null;
+      } else {
+        nextOffset =
+            Offset.lerp(_dragFrom, Offset.zero, dragSim.x(_dragSimTime)) ??
+            Offset.zero;
+      }
+      if (nextOffset != _dragOffset) {
+        _dragOffset = nextOffset;
+        changed = true;
+      }
+    }
+
+    if (_pressSim == null && _dragSim == null) {
+      _stopTicker();
+      onActiveChanged();
+    }
+
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _ticker?.dispose();
+    _ticker = null;
+    super.dispose();
+  }
+}
+
+/// 轻量可变标量 [Animation]：供 [FadeTransition] 直驱 `RenderAnimatedOpacity`，零 rebuild。
+class _MutableValueAnimation extends Animation<double>
+    with AnimationLocalListenersMixin, AnimationLocalStatusListenersMixin {
+  _MutableValueAnimation(this._value);
+
+  double _value;
+
+  @override
+  double get value => _value;
+
+  set value(double next) {
+    if (_value == next) return;
+    _value = next;
+    notifyListeners();
+  }
+
+  @override
+  AnimationStatus get status {
+    if (_value >= 1.0) return AnimationStatus.completed;
+    if (_value <= 0.0) return AnimationStatus.dismissed;
+    return AnimationStatus.forward;
+  }
+
+  @override
+  void didRegisterListener() {}
+
+  @override
+  void didUnregisterListener() {}
+}
+
+class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
+    with SingleTickerProviderStateMixin {
+  static const double _kMorphFadeEnd = 0.32;
+  static const double _kMorphPressEnd = 0.14;
+
+  late final _TactileMotionEngine _motion = _TactileMotionEngine(
+    this,
+    onActiveChanged: _syncTickerModeSubscription,
+  );
+
+  // 菜单触发器专属状态（非菜单普通按钮全为 null，0 分配、0 监听）。
+  MenuAnchorHandle? _anchorHandle;
+  bool _ownsAnchorHandle = false;
+  _MutableValueAnimation? _morphOpacityAnim;
+  double _morphProgress = 0.0;
+  bool _morphSyncScheduled = false;
+  PageInteractionController? _pageInteraction;
+  RouteActivitySubscription? _fallbackRouteActivity;
+
+  // 交互期按需态。
   int? _pointer;
   Offset _downPos = Offset.zero;
   Offset _lastPos = Offset.zero;
-  Offset _dragFrom = Offset.zero;
-  Offset _dragTarget = Offset.zero;
   bool _hovering = false;
   bool _dragOpenedMenu = false;
+  bool _inScrollable = false;
+  double _touchSlop = kTouchSlop;
   Timer? _holdTimer;
   _TactileArenaRecognizer? _arenaRecognizer;
-  late Listenable _motionListenable;
-  bool _inScrollable = false;
-  bool _elementActive = true;
-  double _touchSlop = kTouchSlop;
-  AppMenuScopeController? _menuScope;
-  late final RouteActivitySubscription _fallbackRouteActivity =
-      RouteActivitySubscription(_onFallbackRouteActivityChanged);
+
   ValueListenable<TickerModeData>? _tickerModeNotifier;
+  bool _listeningTickerMode = false;
+  bool _elementActive = true;
+  bool _disposed = false;
 
   bool get _interactive => widget.enabled;
+  bool get _hasMenuTrigger => widget.onMenuOpen != null;
+  double get _currentMorphOpacity => _morphOpacityAnim?.value ?? 1.0;
 
   bool get _canTriggerMenu {
     if (!_interactive) return false;
-    final scope = _menuScope;
+    final scope = _pageInteraction;
     if (scope != null) return scope.isActive;
-    return isRouteInteractive(_fallbackRouteActivity.route);
+    final route = _fallbackRouteActivity?.route ?? peekModalRoute(context);
+    return isRouteInteractive(route);
+  }
+
+  RenderBox? _resolveSelfRenderBox() {
+    if (_disposed || !mounted || !_elementActive) return null;
+    final ro = context.findRenderObject();
+    return ro is RenderBox && ro.attached && ro.hasSize ? ro : null;
+  }
+
+  double _resolveExtent() {
+    final ro = _resolveSelfRenderBox();
+    if (ro != null) return ro.size.longestSide;
+    return widget.minSize?.longestSide ?? 36.0;
   }
 
   @override
   void initState() {
     super.initState();
-    _dragAnim.addListener(_syncDragOffset);
-    if (widget.onMenuOpen != null) {
-      activeAppMenuMorph.addListener(_onGlobalMenuMorphChanged);
+    if (_hasMenuTrigger) {
+      _attachMenuTriggerResources();
     }
-    _motionListenable = _buildMotionListenable();
+  }
+
+  void _attachMenuTriggerResources() {
+    _morphOpacityAnim ??= _MutableValueAnimation(1.0);
+    final external = widget.menuAnchorHandle;
+    if (external != null) {
+      _anchorHandle = external;
+      _ownsAnchorHandle = false;
+    } else {
+      _anchorHandle = MenuAnchorHandle(
+        resolveAnchorBox: _resolveSelfRenderBox,
+        anchorRadius: widget.borderRadius.topLeft.x,
+      );
+      _ownsAnchorHandle = true;
+    }
+    _anchorHandle!.morphProgress.addListener(_onAnchorMorphChanged);
+    _applyAnchorMorph();
+  }
+
+  void _detachMenuTriggerResources() {
+    final handle = _anchorHandle;
+    if (handle != null) {
+      handle.morphProgress.removeListener(_onAnchorMorphChanged);
+      if (_ownsAnchorHandle) {
+        handle.dispose();
+      }
+      _anchorHandle = null;
+      _ownsAnchorHandle = false;
+    }
+    _morphProgress = 0.0;
+    _morphOpacityAnim?.value = 1.0;
+    _morphOpacityAnim = null;
+    _pageInteraction?.activeListenable.removeListener(_onPageActivityChanged);
+    _pageInteraction = null;
+    _fallbackRouteActivity?.detach();
+    _fallbackRouteActivity = null;
+  }
+
+  MenuAnchorHandle _ensureAnchorHandle() {
+    if (_anchorHandle == null) {
+      _attachMenuTriggerResources();
+    }
+    return _anchorHandle!;
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _inScrollable = Scrollable.maybeOf(context) != null;
-    _touchSlop =
-        MediaQuery.maybeGestureSettingsOf(context)?.touchSlop ?? kTouchSlop;
 
     final nextTickerNotifier = TickerMode.getValuesNotifier(context);
     if (!identical(nextTickerNotifier, _tickerModeNotifier)) {
-      _tickerModeNotifier?.removeListener(_onTickerModeChanged);
+      if (_listeningTickerMode) {
+        _tickerModeNotifier?.removeListener(_onTickerModeChanged);
+        nextTickerNotifier.addListener(_onTickerModeChanged);
+      }
       _tickerModeNotifier = nextTickerNotifier;
-      _tickerModeNotifier!.addListener(_onTickerModeChanged);
+    }
+    if (_listeningTickerMode && _tickerModeNotifier?.value.enabled == false) {
+      _onTickerModeChanged();
     }
 
-    final nextScope = AppMenuScope.maybeControllerOf(context, listen: true);
-    if (!identical(nextScope, _menuScope)) {
-      _menuScope?.activeListenable.removeListener(_onMenuScopeActiveChanged);
-      _menuScope = nextScope;
-      _menuScope?.activeListenable.addListener(_onMenuScopeActiveChanged);
+    if (_hasMenuTrigger) {
+      _syncMenuScopeDependencies();
+    }
+  }
+
+  void _syncMenuScopeDependencies() {
+    final nextScope = PageInteractionScope.maybeOf(context, listen: true);
+    if (!identical(nextScope, _pageInteraction)) {
+      _pageInteraction?.activeListenable.removeListener(_onPageActivityChanged);
+      _pageInteraction = nextScope;
+      _pageInteraction?.activeListenable.addListener(_onPageActivityChanged);
     }
 
-    if (_menuScope == null && widget.onMenuOpen != null) {
-      _fallbackRouteActivity.bind(ModalRoute.of(context));
-      if (!isRouteInteractive(_fallbackRouteActivity.route)) {
+    if (_pageInteraction == null) {
+      final fallback = _fallbackRouteActivity ??= RouteActivitySubscription(
+        _onFallbackRouteActivityChanged,
+      );
+      fallback.bind(peekModalRoute(context));
+      if (!isRouteInteractive(fallback.route)) {
         _cancelPendingInteraction();
       }
     } else {
-      _fallbackRouteActivity.detach();
-      if (_menuScope?.isActive == false) {
+      _fallbackRouteActivity?.detach();
+      _fallbackRouteActivity = null;
+      if (!_pageInteraction!.isActive) {
         _cancelPendingInteraction();
       }
+    }
+  }
+
+  void _syncTickerModeSubscription() {
+    if (_disposed) return;
+    final needListen =
+        _pointer != null ||
+        _holdTimer != null ||
+        _dragOpenedMenu ||
+        _motion.isActive;
+    if (needListen == _listeningTickerMode) return;
+    final notifier = _tickerModeNotifier;
+    if (notifier == null) return;
+    if (needListen) {
+      notifier.addListener(_onTickerModeChanged);
+      _listeningTickerMode = true;
+      if (!notifier.value.enabled) {
+        _onTickerModeChanged();
+      }
+    } else {
+      notifier.removeListener(_onTickerModeChanged);
+      _listeningTickerMode = false;
     }
   }
 
   void _onFallbackRouteActivityChanged() {
-    if (!mounted || !_elementActive) return;
-    if (!isRouteInteractive(_fallbackRouteActivity.route)) {
+    if (_disposed || !mounted || !_elementActive) return;
+    if (!isRouteInteractive(_fallbackRouteActivity?.route)) {
       _cancelPendingInteraction();
     }
   }
 
-  void _onMenuScopeActiveChanged() {
-    if (!mounted || !_elementActive) return;
-    if (_menuScope?.isActive == false) {
+  void _onPageActivityChanged() {
+    if (_disposed || !mounted || !_elementActive) return;
+    if (_pageInteraction?.isActive == false) {
       _cancelPendingInteraction();
     }
   }
 
   void _onTickerModeChanged() {
-    if (!mounted) return;
+    if (_disposed || !mounted) return;
     if (_tickerModeNotifier?.value.enabled == false) {
-      final hasMotion =
-          _pointer != null ||
+      if (_pointer != null ||
           _holdTimer != null ||
           _dragOpenedMenu ||
-          _press.isAnimating ||
-          _press.value != 0.0 ||
-          _dragAnim.isAnimating ||
-          _dragOffset.value != Offset.zero;
-      if (hasMotion) {
+          _motion.isActive) {
         _cancelPointer(settleImmediately: true);
       }
     }
@@ -261,8 +614,8 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
   void activate() {
     super.activate();
     _elementActive = true;
-    if (widget.onMenuOpen != null) {
-      _onGlobalMenuMorphChanged();
+    if (_hasMenuTrigger) {
+      _onAnchorMorphChanged();
     }
   }
 
@@ -272,50 +625,42 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     super.deactivate();
   }
 
-  bool _morphSyncScheduled = false;
-
-  static const double _kMorphFadeEnd = 0.32;
-  static const double _kMorphPressEnd = 0.14;
-
-  void _onGlobalMenuMorphChanged() {
-    if (!mounted || !_elementActive) return;
-    final (morphTarget, morphT) = activeAppMenuMorph.value;
-    if (morphTarget == null && _morphProgress.value == 0.0) return;
-    final selfRo = context.findRenderObject();
-    final rawNext = (morphTarget != null && identical(morphTarget, selfRo))
-        ? morphT.clamp(0.0, 1.0)
-        : 0.0;
-    final next = rawNext >= _kMorphFadeEnd ? _kMorphFadeEnd : rawNext;
-    if (_morphProgress.value != next) {
-      if (SchedulerBinding.instance.schedulerPhase ==
-          SchedulerPhase.persistentCallbacks) {
-        if (!_morphSyncScheduled) {
-          _morphSyncScheduled = true;
-          SchedulerBinding.instance.addPostFrameCallback((_) {
-            _morphSyncScheduled = false;
-            _onGlobalMenuMorphChanged();
-          });
-        }
-        return;
+  void _onAnchorMorphChanged() {
+    if (_disposed || !mounted || !_elementActive) return;
+    if (isWidgetInBuildPhase()) {
+      if (!_morphSyncScheduled) {
+        _morphSyncScheduled = true;
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          _morphSyncScheduled = false;
+          _onAnchorMorphChanged();
+        });
       }
-      _morphProgress.value = next;
+      return;
     }
+    _applyAnchorMorph();
   }
 
-  Listenable _buildMotionListenable() {
-    if (widget.onMenuOpen != null) {
-      return Listenable.merge(<Listenable>[
-        _press,
-        _dragOffset,
-        _morphProgress,
-      ]);
-    }
-    return Listenable.merge(<Listenable>[_press, _dragOffset]);
-  }
+  void _applyAnchorMorph() {
+    final handle = _anchorHandle;
+    if (handle == null || handle.isDisposed) return;
+    final raw = handle.morphProgress.value.clamp(0.0, 1.0);
+    final next = raw >= _kMorphFadeEnd ? _kMorphFadeEnd : raw;
+    if (next == _morphProgress) return;
+    final prev = _morphProgress;
+    _morphProgress = next;
 
-  void _syncDragOffset() {
-    _dragOffset.value =
-        Offset.lerp(_dragFrom, _dragTarget, _dragAnim.value) ?? _dragTarget;
+    double opacity = 1.0;
+    if (next > 0.0) {
+      final u = (next / _kMorphFadeEnd).clamp(0.0, 1.0);
+      opacity = 1.0 - u * u * (3.0 - 2.0 * u);
+    }
+    _morphOpacityAnim?.value = opacity;
+
+    // 仅当按钮存在按压缩放或跨越按压退让区间时通知 Transform 更新。
+    if (_motion.press != 0.0 &&
+        (prev < _kMorphPressEnd || next < _kMorphPressEnd)) {
+      _motion.notifyMorphScaleChanged();
+    }
   }
 
   @override
@@ -325,18 +670,22 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     final hasMenu = widget.onMenuOpen != null;
     if (hadMenu != hasMenu) {
       if (hasMenu) {
-        activeAppMenuMorph.addListener(_onGlobalMenuMorphChanged);
-        _onGlobalMenuMorphChanged();
-        if (_menuScope == null) {
-          _fallbackRouteActivity.bind(ModalRoute.of(context));
-        }
+        _attachMenuTriggerResources();
+        _syncMenuScopeDependencies();
       } else {
-        activeAppMenuMorph.removeListener(_onGlobalMenuMorphChanged);
-        _morphProgress.value = 0.0;
-        _fallbackRouteActivity.detach();
+        _detachMenuTriggerResources();
       }
-      _motionListenable = _buildMotionListenable();
+    } else if (hasMenu &&
+        !identical(oldWidget.menuAnchorHandle, widget.menuAnchorHandle)) {
+      _anchorHandle?.morphProgress.removeListener(_onAnchorMorphChanged);
+      if (_ownsAnchorHandle) {
+        _anchorHandle?.dispose();
+      }
+      _anchorHandle = null;
+      _ownsAnchorHandle = false;
+      _attachMenuTriggerResources();
     }
+
     if (!widget.enabled ||
         (widget.onTap == null && widget.onMenuOpen == null)) {
       _arenaRecognizer = null;
@@ -348,48 +697,21 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
 
   @override
   void dispose() {
+    _disposed = true;
     _holdTimer?.cancel();
-    _menuScope?.activeListenable.removeListener(_onMenuScopeActiveChanged);
-    _fallbackRouteActivity.detach();
-    _tickerModeNotifier?.removeListener(_onTickerModeChanged);
-    if (widget.onMenuOpen != null) {
-      activeAppMenuMorph.removeListener(_onGlobalMenuMorphChanged);
+    _holdTimer = null;
+    if (_listeningTickerMode) {
+      _tickerModeNotifier?.removeListener(_onTickerModeChanged);
+      _listeningTickerMode = false;
     }
-    _dragAnim.removeListener(_syncDragOffset);
-    _morphProgress.dispose();
-    _dragOffset.dispose();
-    _press.dispose();
-    _dragAnim.dispose();
+    _detachMenuTriggerResources();
+    _motion.dispose();
     super.dispose();
   }
 
   static double _rubberDelta(double delta, double maxPull) {
     if (delta == 0) return 0;
     return delta.sign * maxPull * (1.0 - math.exp(-delta.abs() / 36.0));
-  }
-
-  void _drivePress(double target) {
-    if ((_press.value - target).abs() < 1e-4 && !_press.isAnimating) {
-      return;
-    }
-    final spring = target > _press.value ? _pressSpring : _releaseSpring;
-    _press.animateWith(SpringSimulation(spring, _press.value, target, 0.0));
-  }
-
-  void _setDragDirect(Offset offset) {
-    _dragAnim.stop();
-    _dragOffset.value = offset;
-  }
-
-  void _springDragHome() {
-    final current = _dragOffset.value;
-    if (current.distance < 0.1) {
-      _setDragDirect(Offset.zero);
-      return;
-    }
-    _dragFrom = current;
-    _dragTarget = Offset.zero;
-    _dragAnim.animateWith(SpringSimulation(_rubberSpring, 0.0, 1.0, 0.0));
   }
 
   void _onArenaRejected(int pointer) {
@@ -406,28 +728,45 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     _holdTimer?.cancel();
     _holdTimer = null;
     _arenaRecognizer?.claimPointer(pointer);
-    _drivePress(_hovering ? 0.22 : 0.0);
-    _springDragHome();
-    activeTactileDragStart = (pointer, _lastPos);
+    _motion.drivePress(_hovering ? 0.22 : 0.0);
+    _motion.springDragHome();
+    _ensureAnchorHandle().setPendingDrag(
+      MenuDragHandoff(pointer: pointer, globalPosition: _lastPos),
+    );
     widget.onMenuOpen!(context, pointer);
   }
 
   void _onPointerDown(PointerDownEvent event) {
     if (!_interactive || _pointer != null) return;
-    if (widget.onMenuOpen != null && !_canTriggerMenu) return;
+    if (_hasMenuTrigger && !_canTriggerMenu) return;
     if (event.kind == PointerDeviceKind.mouse &&
         (event.buttons & kPrimaryButton == 0)) {
       return;
     }
+    // 懒查询滚动容器与触控容差，避免静止态对每个按钮挂 MediaQuery / Scrollable 开销。
+    if (widget.onTap == null && !_hasMenuTrigger) {
+      _inScrollable = Scrollable.maybeOf(context) != null;
+    } else {
+      _inScrollable = false;
+    }
+    _touchSlop =
+        context
+            .getInheritedWidgetOfExactType<MediaQuery>()
+            ?.data
+            .gestureSettings
+            .touchSlop ??
+        kTouchSlop;
+
     _pointer = event.pointer;
     _downPos = event.position;
     _lastPos = event.position;
     _dragOpenedMenu = false;
-    _dragAnim.stop();
-    _drivePress(1.0);
+    _motion.stopDragAnimation();
+    _motion.drivePress(1.0);
+    _syncTickerModeSubscription();
 
     _holdTimer?.cancel();
-    if (widget.onMenuOpen != null && event.kind != PointerDeviceKind.mouse) {
+    if (_hasMenuTrigger && event.kind != PointerDeviceKind.mouse) {
       final pointer = event.pointer;
       _holdTimer = Timer(const Duration(milliseconds: 190), () {
         if (mounted && _pointer == pointer && _canTriggerMenu) {
@@ -446,15 +785,15 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     // 固定位置按钮（顶栏、弹窗等）则保留原有的拖拽跟随效果直至松手。
     if (_inScrollable &&
         widget.onTap == null &&
-        widget.onMenuOpen == null &&
+        !_hasMenuTrigger &&
         delta.distance > _touchSlop) {
       _cancelPointer();
       return;
     }
-    _setDragDirect(
+    _motion.setDragDirect(
       Offset(_rubberDelta(delta.dx, 6.0), _rubberDelta(delta.dy, 7.0)),
     );
-    if (widget.onMenuOpen != null &&
+    if (_hasMenuTrigger &&
         !_dragOpenedMenu &&
         _canTriggerMenu &&
         delta.dy > 14.0 &&
@@ -469,19 +808,19 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     _pointer = null;
     _holdTimer?.cancel();
     _holdTimer = null;
-    _drivePress(_hovering ? 0.22 : 0.0);
-    _springDragHome();
+    _motion.drivePress(_hovering ? 0.22 : 0.0);
+    _motion.springDragHome();
+    _syncTickerModeSubscription();
 
     if (wasOpened) return;
-    // 如果没有内嵌 IconButton（即按钮本身直接接管点击），在这里触发点击或短按展开菜单。
-    final renderBox = context.findRenderObject();
-    if (renderBox is RenderBox && renderBox.hasSize) {
+    final renderBox = _resolveSelfRenderBox();
+    if (renderBox != null) {
       final local = renderBox.globalToLocal(event.position);
       final hitBounds = renderBox.paintBounds.inflate(6.0);
       final withinSlop = (event.position - _downPos).distance <= _touchSlop;
       if (hitBounds.contains(local) || withinSlop) {
         _arenaRecognizer?.claimPointer(event.pointer);
-        if (widget.onMenuOpen != null) {
+        if (_hasMenuTrigger) {
           if (_canTriggerMenu) {
             widget.onMenuOpen!(context, null);
           }
@@ -503,13 +842,12 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     _holdTimer?.cancel();
     _holdTimer = null;
     if (settleImmediately) {
-      _press.stop();
-      _press.value = 0.0;
-      _setDragDirect(Offset.zero);
+      _motion.settleImmediately();
     } else {
-      _drivePress(_hovering ? 0.22 : 0.0);
-      _springDragHome();
+      _motion.drivePress(_hovering ? 0.22 : 0.0);
+      _motion.springDragHome();
     }
+    _syncTickerModeSubscription();
   }
 
   @override
@@ -517,7 +855,9 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     final scheme = Theme.of(context).colorScheme;
     final radius = widget.borderRadius;
 
-    Widget content = Padding(padding: widget.padding, child: widget.child);
+    Widget content = widget.padding == EdgeInsets.zero
+        ? widget.child
+        : Padding(padding: widget.padding, child: widget.child);
     if (widget.minSize != null) {
       content = ConstrainedBox(
         constraints: BoxConstraints(
@@ -528,110 +868,79 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
       );
     }
 
-    final hasMenuTrigger = widget.onMenuOpen != null;
     final style = widget.effectiveSurfaceStyle;
-    final coordinator = _TactileSurfaceScopeInherited.maybeOf(context);
-    final textDirection = Directionality.maybeOf(context) ?? TextDirection.ltr;
-
-    Widget surface = AnimatedBuilder(
-      animation: _motionListenable,
-      builder: (_, child) {
-        final p = _press.value;
-        final drag = _dragOffset.value;
-
-        var morphOpacity = 1.0;
-        var morphT = 0.0;
-        if (hasMenuTrigger) {
-          morphT = _morphProgress.value.clamp(0.0, 1.0);
-          if (morphT > 0.0) {
-            final u = (morphT / _kMorphFadeEnd).clamp(0.0, 1.0);
-            final fadePhase = u * u * (3.0 - 2.0 * u);
-            morphOpacity = 1.0 - fadePhase;
-          }
-        }
-        // 按下改为按控件尺寸自适应的明显放大反馈，取消旧版下沉缩小与变暗阴影效果；
-        // 菜单形变展开时保留原始轮廓与尺寸原地淡出融入菜单，不产生缩小残影。
-        final buttonBox = context.findRenderObject();
-        final extent = buttonBox is RenderBox && buttonBox.hasSize
-            ? buttonBox.size.longestSide
-            : (widget.minSize?.longestSide ?? 36.0);
-        final pressAmplitude = (0.07 + 8.4 / math.max(24.0, extent)).clamp(
-          0.095,
-          0.26,
-        );
-        final effectiveP = (hasMenuTrigger && morphT > 0.0)
-            ? p * (1.0 - (morphT / _kMorphPressEnd).clamp(0.0, 1.0))
-            : p;
-        final scale = 1.0 + pressAmplitude * effectiveP;
-
-        if (coordinator != null && style == TactileSurfaceStyle.elevated) {
-          // 处于 TactileSurfaceScope 内时，将阴影、纯白填充与前景统一交给外层四层合绘；
-          // 内部不包裹 FadeTransition（RenderAnimatedOpacity 的动态 isRepaintBoundary
-          // 在透明度归零跳过绘制后会导致父级 needsCompositing 失步，使前景图层落回原点）。
-          return Transform.translate(
-            offset: drag,
-            child: Transform.scale(
-              scale: scale,
-              child: _TactileSurfaceSlotWidget(
-                coordinator: coordinator,
-                borderRadius: radius,
-                textDirection: textDirection,
-                surfaceColor: scheme.surfaceContainerLowest,
-                boxShadows: _elevatedShadows(_interactive),
-                morphOpacity: morphOpacity,
-                child: child!,
+    if (style != TactileSurfaceStyle.transparent) {
+      final BoxDecoration decoration;
+      switch (style) {
+        case TactileSurfaceStyle.elevated:
+          // Q2=A：0.5dp 极细描边 + 零模糊轻静态偏移阴影，彻底避免全顶栏重绘与模糊开销。
+          decoration = BoxDecoration(
+            color: scheme.surfaceContainerLowest,
+            borderRadius: radius,
+            border: Border.all(
+              color: scheme.outlineVariant.withValues(
+                alpha: _interactive ? 0.45 : 0.28,
               ),
+              width: 0.5,
             ),
+            boxShadow: _interactive
+                ? _kElevatedEnabledShadows
+                : _kElevatedDisabledShadows,
           );
-        }
-
-        Widget body = child!;
-
-        if (style != TactileSurfaceStyle.transparent) {
-          final Color bgColor;
-          final List<BoxShadow>? boxShadow;
-          switch (style) {
-            case TactileSurfaceStyle.elevated:
-              bgColor = scheme.surfaceContainerLowest;
-              boxShadow = _elevatedShadows(_interactive);
-            case TactileSurfaceStyle.tinted:
-              bgColor = scheme.surfaceContainerHigh.withValues(
-                alpha: _interactive ? 0.56 : 0.28,
-              );
-              boxShadow = null;
-            case TactileSurfaceStyle.transparent:
-              bgColor = Colors.transparent;
-              boxShadow = null;
-          }
-          body = DecoratedBox(
-            decoration: BoxDecoration(
-              color: bgColor,
-              borderRadius: radius,
-              boxShadow: boxShadow,
+        case TactileSurfaceStyle.tinted:
+          decoration = BoxDecoration(
+            color: scheme.surfaceContainerHigh.withValues(
+              alpha: _interactive ? 0.56 : 0.28,
             ),
-            child: body,
+            borderRadius: radius,
           );
-        }
+        case TactileSurfaceStyle.transparent:
+          decoration = const BoxDecoration();
+      }
+      content = DecoratedBox(decoration: decoration, child: content);
+    }
 
-        // 保持动画子树结构在静态 / 按压 / 拖拽各帧间完全一致，避免动态增删 Transform
-        // 导致内嵌 Material 按钮的 Element 与 TapGestureRecognizer 在按压中途被销毁。
-        body = Transform.translate(
-          offset: drag,
-          child: Transform.scale(scale: scale, child: body),
+    final hasMenuTrigger = _hasMenuTrigger;
+
+    // 静态表面与子内容作为 child 透传，动画帧仅更新单一 Transform 矩阵，零内容 rebuild。
+    Widget surface = AnimatedBuilder(
+      animation: _motion,
+      builder: (_, child) {
+        final drag = _motion.dragOffset;
+        final p = _motion.press;
+        final effectiveP = (hasMenuTrigger && _morphProgress > 0.0)
+            ? p * (1.0 - (_morphProgress / _kMorphPressEnd).clamp(0.0, 1.0))
+            : p;
+        var scale = 1.0;
+        if (effectiveP != 0.0) {
+          final extent = _resolveExtent();
+          final pressAmplitude = (0.07 + 8.4 / math.max(24.0, extent)).clamp(
+            0.095,
+            0.26,
+          );
+          scale = 1.0 + pressAmplitude * effectiveP;
+        }
+        final matrix = Matrix4.identity();
+        if (drag != Offset.zero) {
+          matrix.translateByDouble(drag.dx, drag.dy, 0.0, 1.0);
+        }
+        if (scale != 1.0) {
+          matrix.scaleByDouble(scale, scale, 1.0, 1.0);
+        }
+        return Transform(
+          alignment: Alignment.center,
+          transform: matrix,
+          child: child,
         );
-        if (hasMenuTrigger) {
-          final Animation<double> fadeOpacity = morphOpacity >= 1.0
-              ? kAlwaysCompleteAnimation
-              : AlwaysStoppedAnimation<double>(morphOpacity);
-          body = FadeTransition(opacity: fadeOpacity, child: body);
-        }
-        return body;
       },
       child: content,
     );
 
-    if (hasMenuTrigger && coordinator == null) {
-      surface = RepaintBoundary(child: surface);
+    if (hasMenuTrigger) {
+      surface = FadeTransition(
+        opacity: _morphOpacityAnim ??= _MutableValueAnimation(1.0),
+        child: surface,
+      );
     }
 
     final hasSelfHandler = widget.onTap != null || hasMenuTrigger;
@@ -642,11 +951,15 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
           : SystemMouseCursors.basic,
       onEnter: (_) {
         _hovering = true;
-        if (_pointer == null && _interactive) _drivePress(0.22);
+        if (_pointer == null && _interactive) {
+          _motion.drivePress(0.22);
+        }
       },
       onExit: (_) {
         _hovering = false;
-        if (_pointer == null) _drivePress(0.0);
+        if (_pointer == null) {
+          _motion.drivePress(0.0);
+        }
       },
       child: Listener(
         behavior: hasSelfHandler
@@ -661,8 +974,6 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     );
 
     if (hasSelfHandler) {
-      // 直接接管点击/菜单的按钮需参与手势竞技场，避免嵌套在 InkWell / ListTile
-      // 卡片内时被外层父容器同步触发点击跳转。
       surface = RawGestureDetector(
         behavior: HitTestBehavior.opaque,
         gestures: _interactive
@@ -687,8 +998,7 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     }
 
     if (widget.tooltip != null && widget.tooltip!.isNotEmpty) {
-      // 可长按展开菜单的按钮屏蔽触控长按 Tooltip，保留桌面端悬停与无障碍提示，
-      // 避免长按时弹出按钮名称并叠加一次长按震动。
+      // 可长按展开菜单的按钮屏蔽触控长按 Tooltip，保留桌面端悬停与无障碍提示。
       surface = Tooltip(
         message: widget.tooltip!,
         triggerMode: hasMenuTrigger ? TooltipTriggerMode.manual : null,
@@ -697,14 +1007,15 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
       );
     }
 
-    // 当组件自带直接触控回调时对外暴露语义点击，内嵌原生按钮的场景由内部 Button 自行提供，避免双重 Semantics 节点。
-    if (widget.onTap != null || widget.onMenuOpen != null) {
+    final emitSemantics = widget.semanticButton ?? hasSelfHandler;
+    if (emitSemantics) {
       return Semantics(
         button: true,
         enabled: _interactive,
-        onTap: _interactive
+        selected: widget.selected,
+        onTap: _interactive && hasSelfHandler
             ? () {
-                if (widget.onMenuOpen != null) {
+                if (_hasMenuTrigger) {
                   if (_canTriggerMenu) {
                     widget.onMenuOpen!(context, null);
                   }
@@ -757,7 +1068,7 @@ class _TactileArenaRecognizer extends PrimaryPointerGestureRecognizer {
 }
 
 /// 统一触控圆形图标按钮：内嵌无波纹 [IconButton] 保证测试与无障碍兼容，
-/// 外层由 [TactileSurfaceButton] 提供柔和浅灰胶囊、按压回弹与轻跟随手感。
+/// 外层由 [TactileSurfaceButton] 提供按压回弹与轻跟随手感。
 class TactileIconButton extends StatelessWidget {
   const TactileIconButton({
     super.key,
@@ -849,8 +1160,8 @@ class TactileBackButton extends StatelessWidget {
 /// 统一操作按钮风格变体。
 enum TactileActionVariant { filled, tonal, outlined, text }
 
-/// 全应用统一触感操作按钮：复用 [TactileSurfaceButton] 按压缩放与微拖拽物理手感，
-/// 内部保留原生 [FilledButton] / [OutlinedButton] / [TextButton] 语义与测试句柄，屏蔽 Material 旧水波纹。
+/// 全应用轻量统一触感操作按钮：直接由单层 [TactileSurfaceButton] 承载点击、语义与弹簧手感，
+/// 彻底去除内层双套 Material 按钮（`FilledButton`/`OutlinedButton`/`TextButton`）冗余嵌套。
 class TactileActionButton extends StatelessWidget {
   const TactileActionButton({
     super.key,
@@ -879,157 +1190,123 @@ class TactileActionButton extends StatelessWidget {
   final Size? minimumSize;
   final TextStyle? textStyle;
 
-  ButtonStyle _sharedActionStyle({
-    required RoundedRectangleBorder shape,
-    BorderSide? side,
-  }) {
-    const noOverlay = WidgetStatePropertyAll<Color>(Colors.transparent);
-    return ButtonStyle(
-      splashFactory: NoSplash.splashFactory,
-      shape: WidgetStatePropertyAll<OutlinedBorder>(shape),
-      padding: padding != null
-          ? WidgetStatePropertyAll<EdgeInsetsGeometry>(padding!)
-          : null,
-      visualDensity: visualDensity,
-      tapTargetSize: tapTargetSize,
-      minimumSize: minimumSize != null
-          ? WidgetStatePropertyAll<Size>(minimumSize!)
-          : null,
-      textStyle: textStyle != null
-          ? WidgetStatePropertyAll<TextStyle>(textStyle!)
-          : null,
-      side: side != null ? WidgetStatePropertyAll<BorderSide>(side) : null,
-      elevation: const WidgetStatePropertyAll<double>(0),
-      shadowColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
-      overlayColor: noOverlay,
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final enabled = onPressed != null;
     final radius = BorderRadius.circular(borderRadius);
-    final shape = RoundedRectangleBorder(borderRadius: radius);
-    final shared = _sharedActionStyle(shape: shape);
 
-    final Widget inner;
+    final Color? bgColor;
+    final Color fgColor;
+    final BoxBorder? border;
     switch (variant) {
       case TactileActionVariant.filled:
-        final style = FilledButton.styleFrom(foregroundColor: foregroundColor)
-            .merge(shared);
-        inner = icon != null
-            ? FilledButton.icon(
-                onPressed: onPressed,
-                style: style,
-                icon: icon!,
-                label: label,
-              )
-            : FilledButton(onPressed: onPressed, style: style, child: label);
+        bgColor = enabled
+            ? scheme.primary
+            : scheme.onSurface.withValues(alpha: 0.12);
+        fgColor = enabled
+            ? (foregroundColor ?? scheme.onPrimary)
+            : scheme.onSurface.withValues(alpha: 0.38);
+        border = null;
       case TactileActionVariant.tonal:
-        final style = FilledButton.styleFrom(foregroundColor: foregroundColor)
-            .merge(shared);
-        inner = icon != null
-            ? FilledButton.tonalIcon(
-                onPressed: onPressed,
-                style: style,
-                icon: icon!,
-                label: label,
-              )
-            : FilledButton.tonal(
-                onPressed: onPressed,
-                style: style,
-                child: label,
-              );
+        bgColor = enabled
+            ? scheme.secondaryContainer
+            : scheme.onSurface.withValues(alpha: 0.12);
+        fgColor = enabled
+            ? (foregroundColor ?? scheme.onSecondaryContainer)
+            : scheme.onSurface.withValues(alpha: 0.38);
+        border = null;
       case TactileActionVariant.outlined:
-        final style = OutlinedButton.styleFrom(foregroundColor: foregroundColor)
-            .merge(
-              _sharedActionStyle(
-                shape: shape,
-                side: BorderSide(
-                  color: scheme.outlineVariant.withValues(alpha: 0.78),
-                ),
-              ),
-            );
-        inner = icon != null
-            ? OutlinedButton.icon(
-                onPressed: onPressed,
-                style: style,
-                icon: icon!,
-                label: label,
-              )
-            : OutlinedButton(onPressed: onPressed, style: style, child: label);
+        bgColor = null;
+        fgColor = enabled
+            ? (foregroundColor ?? scheme.primary)
+            : scheme.onSurface.withValues(alpha: 0.38);
+        border = Border.all(
+          color: enabled
+              ? scheme.outlineVariant.withValues(alpha: 0.78)
+              : scheme.onSurface.withValues(alpha: 0.12),
+        );
       case TactileActionVariant.text:
-        final style = TextButton.styleFrom(foregroundColor: foregroundColor)
-            .merge(shared);
-        inner = icon != null
-            ? TextButton.icon(
-                onPressed: onPressed,
-                style: style,
-                icon: icon!,
-                label: label,
-              )
-            : TextButton(onPressed: onPressed, style: style, child: label);
+        bgColor = null;
+        fgColor = enabled
+            ? (foregroundColor ?? scheme.primary)
+            : scheme.onSurface.withValues(alpha: 0.38);
+        border = null;
+    }
+
+    final EdgeInsetsGeometry effectivePadding =
+        padding ??
+        (variant == TactileActionVariant.text
+            ? (icon != null
+                  ? const EdgeInsetsDirectional.fromSTEB(12, 0, 16, 0)
+                  : const EdgeInsets.symmetric(horizontal: 12))
+            : (icon != null
+                  ? const EdgeInsetsDirectional.fromSTEB(16, 0, 24, 0)
+                  : const EdgeInsets.symmetric(horizontal: 24)));
+
+    final density = visualDensity ?? theme.visualDensity;
+    final densityAdj = density.baseSizeAdjustment;
+    final baseMin = minimumSize ?? const Size(64, 40);
+    final minWidth = math.max(0.0, baseMin.width + densityAdj.dx);
+    final minHeight = math.max(0.0, baseMin.height + densityAdj.dy);
+
+    final baseStyle =
+        theme.textTheme.labelLarge ??
+        const TextStyle(fontSize: 14, fontWeight: FontWeight.w500);
+    final resolvedTextStyle = baseStyle
+        .merge(textStyle)
+        .copyWith(color: fgColor);
+
+    Widget content = icon != null
+        ? Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[icon!, const SizedBox(width: 8), label],
+          )
+        : label;
+
+    content = IconTheme.merge(
+      data: IconThemeData(color: fgColor, size: 18),
+      child: DefaultTextStyle.merge(
+        style: resolvedTextStyle,
+        child: Center(widthFactor: 1.0, heightFactor: 1.0, child: content),
+      ),
+    );
+
+    if (effectivePadding != EdgeInsets.zero) {
+      content = Padding(padding: effectivePadding, child: content);
+    }
+
+    content = ConstrainedBox(
+      constraints: BoxConstraints(minWidth: minWidth, minHeight: minHeight),
+      child: content,
+    );
+
+    if (bgColor != null || border != null) {
+      content = DecoratedBox(
+        decoration: BoxDecoration(
+          color: bgColor,
+          borderRadius: radius,
+          border: border,
+        ),
+        child: content,
+      );
     }
 
     return TactileSurfaceButton(
       minSize: null,
       borderRadius: radius,
       filled: false,
-      enabled: onPressed != null,
-      child: inner,
+      enabled: enabled,
+      semanticButton: true,
+      onTap: onPressed,
+      child: content,
     );
   }
 }
 
-const List<BoxShadow> _kElevatedEnabledShadows = <BoxShadow>[
-  BoxShadow(
-    color: Color.fromRGBO(0, 0, 0, 0.045),
-    blurRadius: 8,
-    offset: Offset(0, 2),
-  ),
-];
-
-const List<BoxShadow> _kElevatedDisabledShadows = <BoxShadow>[
-  BoxShadow(
-    color: Color.fromRGBO(0, 0, 0, 0.02),
-    blurRadius: 8,
-    offset: Offset(0, 2),
-  ),
-];
-
-List<BoxShadow> _elevatedShadows(bool interactive) =>
-    interactive ? _kElevatedEnabledShadows : _kElevatedDisabledShadows;
-
-/// 为顶栏按钮统一分四层合绘的组件：
-///   1. 底层背景与静态标题文字（如二级页标题）；
-///   2. 组内全部 `elevated` 按钮阴影（彼此永不压到对方白底上）；
-///   3. 组内全部 `elevated` 按钮纯白填充（按压放大 / 拖拽重叠时自然同色融合）；
-///   4. 组内全部按钮前景图标与文字（按固定顺序清晰绘制在融合白底之上）。
-class TactileSurfaceScope extends StatefulWidget {
-  const TactileSurfaceScope({super.key, required this.child});
-
-  final Widget child;
-
-  @override
-  State<TactileSurfaceScope> createState() => _TactileSurfaceScopeState();
-}
-
-class _TactileSurfaceScopeState extends State<TactileSurfaceScope> {
-  final _TactileSurfaceCoordinator _coordinator = _TactileSurfaceCoordinator();
-
-  @override
-  Widget build(BuildContext context) {
-    return _TactileSurfaceScopeInherited(
-      coordinator: _coordinator,
-      child: _TactileSurfaceScopeRenderWidget(
-        coordinator: _coordinator,
-        child: widget.child,
-      ),
-    );
-  }
-}
-
-/// 统一带阴影按钮分层合绘且解除默认 56dp 硬裁剪的顶栏容器（内部保留原生 [AppBar]）。
+/// 解除默认 56dp 硬裁剪的顶栏容器（内部保留原生 [AppBar]，经 [RepaintBoundary] 隔离正文重绘）。
 class TactileAppBar extends StatelessWidget implements PreferredSizeWidget {
   const TactileAppBar({
     super.key,
@@ -1062,315 +1339,23 @@ class TactileAppBar extends StatelessWidget implements PreferredSizeWidget {
   @override
   Widget build(BuildContext context) {
     return RepaintBoundary(
-      child: TactileSurfaceScope(
-        child: AppBar(
-          leading: leading,
-          title: title,
-          titleSpacing: titleSpacing,
-          actions: actions,
-          bottom: bottom,
-          toolbarHeight: toolbarHeight,
-          automaticallyImplyLeading: automaticallyImplyLeading,
-          backgroundColor: backgroundColor,
-          clipBehavior: clipBehavior,
-        ),
+      child: AppBar(
+        leading: leading,
+        title: title,
+        titleSpacing: titleSpacing,
+        actions: actions,
+        bottom: bottom,
+        toolbarHeight: toolbarHeight,
+        automaticallyImplyLeading: automaticallyImplyLeading,
+        backgroundColor: backgroundColor,
+        clipBehavior: clipBehavior,
       ),
     );
   }
 }
 
-class _TactileSurfaceCoordinator {
-  RenderObject? scopeRenderObject;
-  final List<_RenderTactileSurfaceSlot> frameSlots =
-      <_RenderTactileSurfaceSlot>[];
-
-  void registerFrameSlot(_RenderTactileSurfaceSlot slot) {
-    frameSlots.add(slot);
-  }
-
-  void markScopeNeedsPaint() {
-    final ro = scopeRenderObject;
-    if (ro != null && ro.debugDisposed != true && ro.attached) {
-      ro.markNeedsPaint();
-    }
-  }
-}
-
-class _TactileSurfaceScopeInherited extends InheritedWidget {
-  const _TactileSurfaceScopeInherited({
-    required this.coordinator,
-    required super.child,
-  });
-
-  final _TactileSurfaceCoordinator coordinator;
-
-  static _TactileSurfaceCoordinator? maybeOf(BuildContext context) {
-    return context
-        .dependOnInheritedWidgetOfExactType<_TactileSurfaceScopeInherited>()
-        ?.coordinator;
-  }
-
-  @override
-  bool updateShouldNotify(_TactileSurfaceScopeInherited oldWidget) =>
-      coordinator != oldWidget.coordinator;
-}
-
-class _TactileSurfaceScopeRenderWidget extends SingleChildRenderObjectWidget {
-  const _TactileSurfaceScopeRenderWidget({
-    required this.coordinator,
-    required super.child,
-  });
-
-  final _TactileSurfaceCoordinator coordinator;
-
-  @override
-  _RenderTactileSurfaceScope createRenderObject(BuildContext context) =>
-      _RenderTactileSurfaceScope(coordinator);
-
-  @override
-  void updateRenderObject(
-    BuildContext context,
-    _RenderTactileSurfaceScope renderObject,
-  ) {
-    renderObject.coordinator = coordinator;
-  }
-}
-
-class _RenderTactileSurfaceScope extends RenderProxyBox {
-  _RenderTactileSurfaceScope(this._coordinator);
-
-  _TactileSurfaceCoordinator _coordinator;
-
-  set coordinator(_TactileSurfaceCoordinator value) {
-    if (identical(_coordinator, value)) return;
-    if (identical(_coordinator.scopeRenderObject, this)) {
-      _coordinator.scopeRenderObject = null;
-    }
-    _coordinator = value;
-    _coordinator.scopeRenderObject = this;
-    markNeedsPaint();
-  }
-
-  @override
-  void attach(PipelineOwner owner) {
-    super.attach(owner);
-    _coordinator.scopeRenderObject = this;
-  }
-
-  @override
-  void detach() {
-    if (identical(_coordinator.scopeRenderObject, this)) {
-      _coordinator.scopeRenderObject = null;
-    }
-    super.detach();
-  }
-
-  @override
-  void paint(PaintingContext context, Offset offset) {
-    final slots = _coordinator.frameSlots;
-    slots.clear();
-    try {
-      // 第 1 层：普通背景与静态标题文字（组内按钮在此时仅登记顺序、跳过直接绘制）。
-      super.paint(context, offset);
-      if (slots.isEmpty) return;
-
-      final entries = <(_RenderTactileSurfaceSlot, Matrix4)>[];
-      for (final slot in slots) {
-        if (!slot.attached || !slot.hasSize || slot.size.isEmpty) continue;
-        if (slot.morphOpacity <= 0.001) continue;
-        entries.add((slot, slot.getTransformTo(this)));
-      }
-      if (entries.isEmpty) return;
-
-      final canvas = context.canvas;
-      // 第 2 层：全部按钮的阴影（低于所有白底）。
-      for (final (slot, matrix) in entries) {
-        canvas.save();
-        canvas.translate(offset.dx, offset.dy);
-        canvas.transform(matrix.storage);
-        slot.paintShadows(canvas);
-        canvas.restore();
-      }
-
-      // 第 3 层：全部按钮的纯白底面（同色重叠时无缝融合）。
-      for (final (slot, matrix) in entries) {
-        canvas.save();
-        canvas.translate(offset.dx, offset.dy);
-        canvas.transform(matrix.storage);
-        slot.paintSurface(canvas);
-        canvas.restore();
-      }
-
-      // 第 4 层：固定顺序的按钮前景（图标与文字）。
-      for (final (slot, matrix) in entries) {
-        context.pushTransform(slot.needsCompositing, offset, matrix, (
-          PaintingContext innerContext,
-          Offset innerOffset,
-        ) {
-          final opacity = slot.morphOpacity;
-          if (opacity < 0.999) {
-            innerContext.canvas.saveLayer(
-              innerOffset & slot.size,
-              Paint()
-                ..color = Color.fromARGB(
-                  (opacity * 255).round().clamp(0, 255),
-                  255,
-                  255,
-                  255,
-                ),
-            );
-            slot.paintForeground(innerContext, innerOffset);
-            innerContext.canvas.restore();
-          } else {
-            slot.paintForeground(innerContext, innerOffset);
-          }
-        });
-      }
-    } finally {
-      slots.clear();
-    }
-  }
-}
-
-class _TactileSurfaceSlotWidget extends SingleChildRenderObjectWidget {
-  const _TactileSurfaceSlotWidget({
-    required this.coordinator,
-    required this.borderRadius,
-    required this.textDirection,
-    required this.surfaceColor,
-    required this.boxShadows,
-    required this.morphOpacity,
-    required super.child,
-  });
-
-  final _TactileSurfaceCoordinator coordinator;
-  final BorderRadius borderRadius;
-  final TextDirection textDirection;
-  final Color surfaceColor;
-  final List<BoxShadow> boxShadows;
-  final double morphOpacity;
-
-  @override
-  _RenderTactileSurfaceSlot createRenderObject(BuildContext context) {
-    return _RenderTactileSurfaceSlot(
-      coordinator,
-      borderRadius,
-      textDirection,
-      surfaceColor,
-      boxShadows,
-      morphOpacity,
-    );
-  }
-
-  @override
-  void updateRenderObject(
-    BuildContext context,
-    _RenderTactileSurfaceSlot renderObject,
-  ) {
-    renderObject
-      ..coordinator = coordinator
-      ..borderRadius = borderRadius
-      ..textDirection = textDirection
-      ..surfaceColor = surfaceColor
-      ..boxShadows = boxShadows
-      ..morphOpacity = morphOpacity;
-  }
-}
-
-class _RenderTactileSurfaceSlot extends RenderProxyBox {
-  _RenderTactileSurfaceSlot(
-    this._coordinator,
-    this._borderRadius,
-    this._textDirection,
-    this._surfaceColor,
-    this._boxShadows,
-    this._morphOpacity,
-  );
-
-  _TactileSurfaceCoordinator _coordinator;
-  set coordinator(_TactileSurfaceCoordinator value) {
-    if (identical(_coordinator, value)) return;
-    _coordinator = value;
-    markNeedsPaint();
-  }
-
-  BorderRadius _borderRadius;
-  set borderRadius(BorderRadius value) {
-    if (_borderRadius == value) return;
-    _borderRadius = value;
-    markNeedsPaint();
-  }
-
-  TextDirection _textDirection;
-  set textDirection(TextDirection value) {
-    if (_textDirection == value) return;
-    _textDirection = value;
-    markNeedsPaint();
-  }
-
-  Color _surfaceColor;
-  set surfaceColor(Color value) {
-    if (_surfaceColor == value) return;
-    _surfaceColor = value;
-    markNeedsPaint();
-  }
-
-  List<BoxShadow> _boxShadows;
-  set boxShadows(List<BoxShadow> value) {
-    if (identical(_boxShadows, value)) return;
-    _boxShadows = value;
-    markNeedsPaint();
-  }
-
-  double _morphOpacity;
-  double get morphOpacity => _morphOpacity;
-  set morphOpacity(double value) {
-    if (_morphOpacity == value) return;
-    _morphOpacity = value;
-    markNeedsPaint();
-  }
-
-  @override
-  void markNeedsPaint() {
-    super.markNeedsPaint();
-    _coordinator.markScopeNeedsPaint();
-  }
-
-  @override
-  void paint(PaintingContext context, Offset offset) {
-    _coordinator.registerFrameSlot(this);
-  }
-
-  RRect _resolvedRRect() =>
-      _borderRadius.resolve(_textDirection).toRRect(Offset.zero & size);
-
-  void paintShadows(Canvas canvas) {
-    final rrect = _resolvedRRect();
-    for (final shadow in _boxShadows) {
-      final paint = shadow.toPaint();
-      if (_morphOpacity < 0.999) {
-        paint.color = paint.color.withValues(
-          alpha: paint.color.a * _morphOpacity,
-        );
-      }
-      canvas.drawRRect(rrect.shift(shadow.offset), paint);
-    }
-  }
-
-  void paintSurface(Canvas canvas) {
-    final paint = Paint()
-      ..color = _morphOpacity < 0.999
-          ? _surfaceColor.withValues(alpha: _surfaceColor.a * _morphOpacity)
-          : _surfaceColor;
-    canvas.drawRRect(_resolvedRRect(), paint);
-  }
-
-  void paintForeground(PaintingContext context, Offset offset) {
-    super.paint(context, offset);
-  }
-}
-
-/// 统一轻量选项胶囊（供提醒提前量与桌面小组件配置页复用）。
+/// 统一轻量选项胶囊（供提醒提前量与桌面小组件配置页复用）：
+/// 单一 [Semantics]（合并 button + selected），零多余动画控制器。
 class TactileOptionPill extends StatelessWidget {
   const TactileOptionPill({
     super.key,
@@ -1402,22 +1387,19 @@ class TactileOptionPill extends StatelessWidget {
         ? (selectedForegroundColor ?? scheme.onPrimaryContainer)
         : (unselectedForegroundColor ?? scheme.onSurface);
 
-    return Semantics(
-      button: true,
+    return TactileSurfaceButton(
+      minSize: const Size(0, 34),
+      borderRadius: BorderRadius.circular(17),
+      filled: false,
       selected: selected,
-      child: TactileSurfaceButton(
-        minSize: const Size(0, 34),
-        borderRadius: BorderRadius.circular(17),
-        filled: false,
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
+      onTap: onTap,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: bgColor,
+          borderRadius: BorderRadius.circular(17),
+        ),
+        child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: BorderRadius.circular(17),
-          ),
           child: Center(
             widthFactor: 1.0,
             heightFactor: 1.0,

@@ -40,7 +40,13 @@ import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../src/route_settled.dart'
     show RouteActivitySubscription, isRouteInteractive, isWidgetInBuildPhase;
-import 'interaction_scope.dart' show DockRegionRegistry, DockRegionScope;
+import 'interaction_scope.dart'
+    show
+        DockRegionRegistry,
+        DockRegionScope,
+        MenuAnchorHandle,
+        PageInteractionScope;
+import 'tactile_button.dart' show TactileSurfaceButton;
 
 /// 一项菜单。
 class AppMenuItem<T> {
@@ -375,12 +381,16 @@ class _AppMenuScopeState extends State<AppMenuScope> {
 
   @override
   Widget build(BuildContext context) {
-    return _AppMenuScopeInherited(
-      controller: _controller,
-      child: CompositedTransformTarget(
-        key: _hostKey,
-        link: _layerLink,
-        child: widget.child,
+    return PageInteractionScope(
+      active: widget.active,
+      activeListenable: _controller.activeListenable,
+      child: _AppMenuScopeInherited(
+        controller: _controller,
+        child: CompositedTransformTarget(
+          key: _hostKey,
+          link: _layerLink,
+          child: widget.child,
+        ),
       ),
     );
   }
@@ -396,6 +406,7 @@ Future<void> showAppMenu<T>({
   required BuildContext context,
   required List<AppMenuItem<T>> items,
   required ValueChanged<T> onSelected,
+  MenuAnchorHandle? anchorHandle,
   double maxHeight = 380,
   double anchorRadius = 18,
   double minWidth = 168.0,
@@ -403,7 +414,13 @@ Future<void> showAppMenu<T>({
   bool centerHorizontally = false,
   Set<T> concurrentCloseFor = const {},
 }) async {
+  final resolvedAnchorHandle =
+      anchorHandle ?? TactileSurfaceButton.anchorHandleOf(context);
+
   void clearStaleDragStart() {
+    if (dragPointer != null) {
+      resolvedAnchorHandle?.clearPendingDrag(pointer: dragPointer);
+    }
     if (dragPointer != null && activeTactileDragStart?.$1 == dragPointer) {
       activeTactileDragStart = null;
     }
@@ -533,6 +550,7 @@ Future<void> showAppMenu<T>({
 
   session = _ActiveMenuSession(
     triggerRenderObject: box,
+    anchorHandle: resolvedAnchorHandle,
     scope: scope,
     dockRegions: dockRegions,
     modalRoute: modalRoute,
@@ -587,6 +605,7 @@ Future<void> showAppMenu<T>({
   _activeSession = session;
   if (handoffClosingSession == null) {
     activeAppMenuMorph.value = (box, 0.0);
+    resolvedAnchorHandle?.setMorphProgress(0.0);
   }
   session.attach();
   entryInserted = true;
@@ -601,6 +620,7 @@ Future<void> showAppMenu<T>({
 class _ActiveMenuSession {
   _ActiveMenuSession({
     required this.triggerRenderObject,
+    this.anchorHandle,
     required this.scope,
     this.dockRegions,
     required this.modalRoute,
@@ -612,6 +632,7 @@ class _ActiveMenuSession {
   });
 
   final RenderObject? triggerRenderObject;
+  final MenuAnchorHandle? anchorHandle;
   final AppMenuScopeController? scope;
   final DockRegionRegistry? dockRegions;
   final ModalRoute<dynamic>? modalRoute;
@@ -634,6 +655,9 @@ class _ActiveMenuSession {
   _AppMenuState<dynamic>? state;
 
   void _clearPendingDragStart() {
+    if (pendingDragPointer != null) {
+      anchorHandle?.clearPendingDrag(pointer: pendingDragPointer);
+    }
     if (pendingDragPointer != null &&
         activeTactileDragStart?.$1 == pendingDragPointer) {
       activeTactileDragStart = null;
@@ -782,6 +806,10 @@ class _ActiveMenuSession {
 
   void _clearAnchorMorph({required bool defer}) {
     if (!identical(activeAppMenuMorph.value.$1, triggerRenderObject)) {
+      if (_activeSession == null ||
+          !identical(_activeSession?.anchorHandle, anchorHandle)) {
+        anchorHandle?.setMorphProgress(0.0);
+      }
       return;
     }
     if (defer) {
@@ -789,10 +817,12 @@ class _ActiveMenuSession {
         if (_activeSession == null &&
             identical(activeAppMenuMorph.value.$1, triggerRenderObject)) {
           activeAppMenuMorph.value = (null, 0.0);
+          anchorHandle?.setMorphProgress(0.0);
         }
       });
     } else {
       activeAppMenuMorph.value = (null, 0.0);
+      anchorHandle?.setMorphProgress(0.0);
     }
   }
 }
@@ -1039,10 +1069,9 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
       return;
     }
     if (!mounted || !identical(_activeSession, widget.session)) return;
-    activeAppMenuMorph.value = (
-      widget.session.triggerRenderObject,
-      _effectiveFadeMorph(),
-    );
+    final progress = _effectiveFadeMorph();
+    activeAppMenuMorph.value = (widget.session.triggerRenderObject, progress);
+    widget.session.anchorHandle?.setMorphProgress(progress);
   }
 
   final ValueNotifier<bool> _cleanedNotifier = ValueNotifier<bool>(false);
@@ -1097,6 +1126,11 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
         widget.session.scope?.isActive == false) {
       _closing = true;
       _committed = true;
+      if (widget.dragPointer != null) {
+        widget.session.anchorHandle?.clearPendingDrag(
+          pointer: widget.dragPointer,
+        );
+      }
       if (widget.dragPointer != null &&
           activeTactileDragStart?.$1 == widget.dragPointer) {
         activeTactileDragStart = null;
@@ -1114,7 +1148,12 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     if (widget.dragPointer != null && !widget.session.dragPointerEnded) {
       _handoffPointer = widget.dragPointer;
       _activePointer = widget.dragPointer;
-      if (activeTactileDragStart?.$1 == widget.dragPointer) {
+      final handoff = widget.session.anchorHandle?.takePendingDrag(
+        widget.dragPointer,
+      );
+      if (handoff != null) {
+        _handoffPosition = handoff.globalPosition;
+      } else if (activeTactileDragStart?.$1 == widget.dragPointer) {
         _handoffPosition = activeTactileDragStart!.$2;
         activeTactileDragStart = null;
       } else {
@@ -1128,9 +1167,13 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
       // 长按触发瞬间统一下发唯一一次轻触震动，避免后续初次落入菜单项再重复震动。
       _hapticTick();
       _setPressLift(1.0);
-    } else if (widget.dragPointer != null &&
-        activeTactileDragStart?.$1 == widget.dragPointer) {
-      activeTactileDragStart = null;
+    } else if (widget.dragPointer != null) {
+      widget.session.anchorHandle?.clearPendingDrag(
+        pointer: widget.dragPointer,
+      );
+      if (activeTactileDragStart?.$1 == widget.dragPointer) {
+        activeTactileDragStart = null;
+      }
     }
 
     _pendingPreviousClosing = widget.previousClosingSession;
@@ -1349,10 +1392,12 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
                     _activeSession == null) &&
                 identical(activeAppMenuMorph.value.$1, triggerRo)) {
               activeAppMenuMorph.value = (null, 0.0);
+              widget.session.anchorHandle?.setMorphProgress(0.0);
             }
           });
         } else {
           activeAppMenuMorph.value = (null, 0.0);
+          widget.session.anchorHandle?.setMorphProgress(0.0);
         }
       }
       if (identical(_activeSession?.state, this)) {

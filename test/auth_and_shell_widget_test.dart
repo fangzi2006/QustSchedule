@@ -47,11 +47,11 @@ void main() {
       expect(find.byType(Image), findsOneWidget);
       expect(find.widgetWithText(TextFormField, '账号'), findsOneWidget);
       expect(find.widgetWithText(TextFormField, '密码'), findsOneWidget);
-      expect(find.widgetWithText(FilledButton, '登录'), findsOneWidget);
+      expect(find.widgetWithText(TactileActionButton, '登录'), findsOneWidget);
       expect(find.textContaining('记住密码'), findsNothing, reason: '密码总是保存，不需要开关');
 
       // 空提交：显示表单校验错误，不发请求。
-      await tester.tap(find.widgetWithText(FilledButton, '登录'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '登录'));
       await tester.pump();
 
       expect(find.text('请输入账号'), findsOneWidget);
@@ -298,7 +298,7 @@ void main() {
       expect(find.byType(LoginPage), findsOneWidget);
       expect(find.byType(HomeShell), findsNothing);
       expect(find.text('账号或密码不正确'), findsOneWidget);
-      expect(find.widgetWithText(FilledButton, '重试'), findsNothing);
+      expect(find.widgetWithText(TactileActionButton, '重试'), findsNothing);
 
       // 2. 已经有课表时失败：留在课表页
       await tester.pumpWidget(const SizedBox());
@@ -517,7 +517,7 @@ void main() {
       expect(find.text('每节课时长'), findsOneWidget);
       expect(find.text('小课间'), findsOneWidget);
       expect(find.text('大课间休息'), findsOneWidget);
-      expect(find.widgetWithText(FilledButton, '应用'), findsOneWidget);
+      expect(find.widgetWithText(TactileActionButton, '应用'), findsOneWidget);
       expect(find.textContaining('合计 10 节'), findsOneWidget);
       expect(find.text('上午节数'), findsNothing);
       expect(find.text('下午节数'), findsNothing);
@@ -906,7 +906,7 @@ void main() {
       // 概览页底部清除学业数据按钮
       await tester.drag(find.byType(ListView).first, const Offset(0, -600));
       await tester.pumpAndSettle();
-      final clearBtn = find.widgetWithText(FilledButton, '清除学业数据');
+      final clearBtn = find.widgetWithText(TactileActionButton, '清除学业数据');
       expect(find.text('快捷调试工具箱'), findsOneWidget);
       await tester.tap(clearBtn);
       await tester.pump();

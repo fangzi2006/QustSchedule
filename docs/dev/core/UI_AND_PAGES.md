@@ -22,7 +22,7 @@
 | `lib/theme/course_palette.dart` | `CourseColor`, `CoursePalette` | 9 组浅/深色板；`indexOf(courseName)` 委托 `courseColorIndex()` (`stable_hash.dart`) 与原生小组件同构 | `schedule_grid_widget_test`, `widget_settings_page_test`, `stable_hash_test` |
 | `lib/widgets/interaction_scope.dart` | `DockHitRegion`, `DockRegionRegistry`, `DockRegionScope`, `MenuDragHandoff`, `MenuAnchorHandle`, `PageInteractionController`, `PageInteractionScope` | Dock/按钮/菜单跨三组件显式局部契约、零全局单例、单点路由活跃门控 | `interaction_scope_test`, `dock_transition_test` |
 | `lib/widgets/floating_dock.dart` | `FloatingDockItem`, `FloatingDockMetrics`, `FloatingDock`, `FloatingDockState` | 58dp 胶囊、单 `Ticker` 五通道物理引擎、Q1=A 全圆角 `RRect` 单层透镜、`InheritedNotifier` 高度订阅、`DockHitRegion` | `dock_transition_test`, `auth_and_shell_widget_test`, `rebuild_scope_test` |
-| `lib/widgets/tactile_button.dart` | `TactileSurfaceStyle`, `TactileSurfaceButton`, `TactileIconButton`, `TactileBackButton`, `TactileActionVariant`, `TactileActionButton`, `TactileSurfaceScope`, `TactileAppBar` | 按压放大、橡皮筋微拖、190ms 长按/下拉开菜单、四层合绘、`_TactileArenaRecognizer` | `ui_components_widget_test`, `dock_transition_test` |
+| `lib/widgets/tactile_button.dart` | `TactileSurfaceStyle`, `TactileSurfaceButton`, `TactileIconButton`, `TactileBackButton`, `TactileActionVariant`, `TactileActionButton`, `TactileAppBar`, `TactileOptionPill` | 单 `Ticker` 懒物理引擎、Q2=A `0.5dp` 描边零模糊静影、`MenuAnchorHandle` 点对点交互、轻量操作按钮、单一语义选项胶囊 | `ui_components_widget_test`, `dock_transition_test` |
 | `lib/widgets/app_menu.dart` | `AppMenuItem`, `AppMenuScopeController`, `AppMenuScope`, `showAppMenu()`, `RenderMenuMorphBox`, `activeAppMenuMorph`, `activeTactileDragStart`, `isRouteActiveForAppMenu()` | 双轴形变弹簧、`CompositedTransformTarget` 跟随、五重活跃门控、`_MenuBarrier` | `dock_transition_test`, `rebuild_scope_test`, `ui_components_widget_test`, `schedule_menu_and_appearance_widget_test` |
 | `lib/widgets/week_pager.dart` | `WeekPagerController`, `_WeekPagerPosition`, `_SkipJumpScrollActivity`, `_IgnoredHold`, `_DeferredDrag` | 锚点单页翻页、`1/3` 阈值、不冻结在途、零死区延迟拖、跨 4 周借位滑入 | `schedule_grid_widget_test` |
 | `lib/widgets/course_tile.dart` | `CourseBlockLayoutSnapshot`, `CourseBlock`, `_BlockPlan` | `letterSpacing: 0` + 预合并、4 步预算求解、`1e-4` 容差、1536 方案 LRU + 1024 字段测量缓存、`borderWidthFor()`、`prewarmEntry()` | `schedule_grid_widget_test`, `rebuild_scope_test` |
@@ -149,17 +149,18 @@
 - **Q1=A 单层全圆角 `RRect` 透镜（`_LensPainter(repaint: _engine)`）**：彻底移除非凸 `evenOdd` 超椭圆 `ClipPath`；底层静态灰按钮 `Row` 零裁剪、零动画重建；上层单一 `_LensPainter` 由 `_DockPhysicsEngine` 直驱重绘（水平滑动期 0 Widget rebuild），按凸全圆角 `RRect.fromRectAndRadius(rect, shortestSide/2)` 先绘胶囊底色（常态不透明 `restColor` 完全覆盖底层灰标，鼓起态微透白透镜 `alpha: 0.95`），再经 `canvas.clipRRect` 原地放大绘制预排版主色字形（`zoom = 1 + 0.28*elev`）并叠加细描边。
 - **后台停帧收敛**：`TickerMode` 变 `false` 时 post-frame 调用 `_settleImmediatelyForDisabledTickers()` 停单 `Ticker` 并收敛（未松手回 `widget.index`，已提交直达 `_preview`）。
 
-### 4.2 `TactileButton`、`TactileAppBar` 四层合绘与 `_ZOrderedRow`
+### 4.2 `TactileButton`、`TactileAppBar` 与 `_ZOrderedRow`
 
-- **`TactileSurfaceStyle`**：`elevated`（`surfaceContainerLowest` + `BoxShadow(rgba(0,0,0,0.045), blur:8, offset:(0,2))`）、`tinted`（`surfaceContainerHigh` alpha `0.56`/禁用 `0.28`，无阴影）、`transparent`（无底无阴影）。
-- **物理按压与微拖**：
+- **`TactileSurfaceStyle`（Q2=A，已彻底删除 `TactileSurfaceScope` 四层 RenderObject 劫持）**：`elevated`（`surfaceContainerLowest` + `0.5dp` `outlineVariant` 描边 + 零模糊静态偏移阴影 `BoxShadow(rgba(0,0,0,0.045), blur:0, offset:(0,1))`）、`tinted`（`surfaceContainerHigh` alpha `0.56`/禁用 `0.28`，无阴影无描边）、`transparent`（无底无阴影）。
+- **单 `Ticker` 懒物理引擎（`_TactileMotionEngine`）**：
+  - 静止态 **0 `Ticker`、0 `AnimationController`、0 `RouteActivitySubscription`、0 `PageInteractionScope` 依赖、0 `Scrollable` 祖先扫描、0 `MediaQuery` 依赖、0 `TickerMode` 活跃监听**；首次悬停/按下懒建单一 `Ticker` 同帧步进按压与微拖回弹，收敛即停帧并退订 `TickerMode`。
   - 按压 `_pressSpring(1, 1100, 40)`、释放 `_releaseSpring(1, 760, 46)`；按下 `1.0`、悬停 `0.22`；`pressAmplitude = (0.07 + 8.4 / max(24, extent)).clamp(0.095, 0.26)`，`scale = 1 + pressAmplitude * effectiveP`（36dp 约 `+26%`）。
-  - 拖拽回弹 `_rubberSpring(1, 740, 45)`；`_rubberDelta(delta, maxPull) = sign * maxPull * (1 - exp(-|delta|/36))`，横上限 `6dp` / 纵 `7dp`。滚动容器内无自接管 `onTap`/`onMenuOpen` 时超 `_touchSlop` 调 `_cancelPointer()`。
-  - `_TactileArenaRecognizer`（继承 `PrimaryPointerGestureRecognizer`）：自带 `onTap`/`onMenuOpen` 时独占竞技场，不穿透外层 `ListTile`/`InkWell`。
-- **`onMenuOpen` 三触发**：① 短按抬起（`paintBounds.inflate(6)` 或 `_touchSlop` 内）→ `onMenuOpen(ctx, null)`；② 非鼠标长按 `190ms`（`_holdTimer`）；③ 下拉 `delta.dy > 14 && delta.dy > |delta.dx| * 0.9` → 写 `activeTactileDragStart = (pointer, _lastPos)` 并调 `onMenuOpen(ctx, pointer)`。
-- **形变隐退 `activeAppMenuMorph`**（`(RenderObject?, double)`）：前 `14%`（`_kMorphPressEnd`）退按压放大，前 `32%`（`_kMorphFadeEnd`）用 Hermite `u*u*(3-2*u)` 降 `morphOpacity` 至 `0`。
-- **`TactileAppBar` + `TactileSurfaceScope` 四层合绘**：`AppBar(clipBehavior: Clip.none)` 包裹 `_RenderTactileSurfaceScope` + `_RenderTactileSurfaceSlot`，绘制严格四层：① `super.paint`（背景/标题，elevated slot 仅登记 `frameSlots`）；② 全部 `slot.paintShadows`（`morphOpacity > 0.001`）；③ 全部 `slot.paintSurface`；④ 全部 `slot.paintForeground`（半透明用局部 `saveLayer`，禁 `FadeTransition` 防 `needsCompositing` 跳层）。
-- **派生按钮**：`TactileIconButton`（`36×36`/r`18` + 内层原生 `IconButton`）、`TactileBackButton`（左偏 `12dp` `36×36` + 原生 `BackButton`）、`TactileActionButton`（`TactileActionVariant { filled, tonal, outlined, text }`）。
+  - 拖拽回弹 `_rubberSpring(1, 740, 45)`；`_rubberDelta(delta, maxPull) = sign * maxPull * (1 - exp(-|delta|/36))`，横上限 `6dp` / 纵 `7dp`；合并为单一 `Transform(alignment: Alignment.center, transform: matrix)`，静态 `DecoratedBox` 与子内容透传 `AnimatedBuilder.child` 零内容重建。
+  - `_TactileArenaRecognizer`（继承 `PrimaryPointerGestureRecognizer`）：自带 `onTap`/`onMenuOpen` 时独占竞技场，不穿透外层 `ListTile`/`InkWell`；内嵌原生按钮位于滚动容器内超 `_touchSlop` 懒检测退让取消按压。
+- **`onMenuOpen` 契约与三触发**：仅当 `onMenuOpen != null` 时懒分配 `MenuAnchorHandle`（支持外部注入或 `TactileSurfaceButton.anchorHandleOf(context)` 获取）并监听 `PageInteractionScope`（无外层 Scope 时降级 `peekModalRoute` + `RouteActivitySubscription`，零 `ModalRoute.of(context)`）。三触发：① 短按抬起（`paintBounds.inflate(6)` 或 `_touchSlop` 内）→ `onMenuOpen(ctx, null)`；② 非鼠标长按 `190ms`（`_holdTimer`）；③ 下拉 `delta.dy > 14 && delta.dy > |delta.dx| * 0.9` → 写 `MenuAnchorHandle.setPendingDrag(MenuDragHandoff(pointer, _lastPos))` 并调 `onMenuOpen(ctx, pointer)`。
+- **点对点形变隐退（`MenuAnchorHandle.morphProgress`）**：前 `14%`（`_kMorphPressEnd`）退按压放大，前 `32%`（`_kMorphFadeEnd`）用 Hermite `u*u*(3-2*u)` 经稳定 `_MutableValueAnimation` 直驱 `FadeTransition`（`RenderAnimatedOpacity` 零重建）降 `morphOpacity` 至 `0`；非菜单按钮不包 `FadeTransition`。
+- **`TactileAppBar`**：`RepaintBoundary` 包裹 `AppBar(clipBehavior: Clip.none)`，解除默认 56dp 硬裁剪并隔离正文重绘，不再劫持按钮重绘整顶栏。
+- **派生按钮与轻量化**：`TactileIconButton`（`36×36`/r`18` + 内层无波纹 `IconButton`）、`TactileBackButton`（左偏 `12dp` `36×36` + 原生 `BackButton`）、`TactileActionButton`（`TactileActionVariant { filled, tonal, outlined, text }`，直接由单层 `TactileSurfaceButton(onTap:, semanticButton: true)` 承载，去除双层 Material 按钮嵌套）、`TactileOptionPill`（经 `TactileSurfaceButton(selected:)` 合并单一 `Semantics` 并移除冗余 `AnimatedContainer`）。
 - **`_ZOrderedRow` / `_ZOrderedItem`**（`widget_settings_page.dart`，`_RenderZOrderedFlex`）：`PointerDown`/`Enter`/`Hover` 置 `elevatedChild`，`paint` 最后绘、`hitTestChildren` 最先测，防紧凑横排胶囊放大被右侧兄弟遮挡。
 
 ### 4.3 `AppMenu` 与 `AppMenuScope`

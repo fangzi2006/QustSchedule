@@ -19,6 +19,7 @@ import 'package:qustschedule/src/updater/update_flow_controller.dart';
 import 'package:qustschedule/src/updater/update_models.dart';
 import 'package:qustschedule/src/updater/update_service.dart';
 import 'package:qustschedule/src/updater/version_comparator.dart';
+import 'package:qustschedule/widgets/tactile_button.dart';
 
 import 'support/fake_backend.dart';
 import 'support/fake_updater_gateway.dart';
@@ -379,10 +380,10 @@ void main() {
       expect(find.text('立即更新'), findsOneWidget);
 
       final browserRect = tester.getRect(
-        find.widgetWithText(OutlinedButton, '浏览器下载'),
+        find.widgetWithText(TactileActionButton, '浏览器下载'),
       );
       final updateRect = tester.getRect(
-        find.widgetWithText(FilledButton, '立即更新'),
+        find.widgetWithText(TactileActionButton, '立即更新'),
       );
       expect(browserRect.right, lessThan(updateRect.left));
 
@@ -459,10 +460,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       final browserRect = tester.getRect(
-        find.widgetWithText(OutlinedButton, '浏览器下载'),
+        find.widgetWithText(TactileActionButton, '浏览器下载'),
       );
       final updateRect = tester.getRect(
-        find.widgetWithText(FilledButton, '立即更新'),
+        find.widgetWithText(TactileActionButton, '立即更新'),
       );
       expect(browserRect.bottom, lessThanOrEqualTo(updateRect.top));
       await tester.tap(find.byTooltip('稍后再说'));

@@ -58,7 +58,7 @@ void main() {
       await tester.tap(find.text('名称'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).last, '夏季作息');
-      await tester.tap(find.widgetWithText(FilledButton, '确定'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '确定'));
       await tester.pumpAndSettle();
 
       expect(
@@ -125,7 +125,7 @@ void main() {
       await tester.tap(find.text('名称'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).last, '冬季作息');
-      await tester.tap(find.widgetWithText(FilledButton, '确定'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '确定'));
       await tester.pumpAndSettle();
       expect(find.text('冬季作息'), findsOneWidget);
       expect(model.prefs.timetables.length, before);
@@ -134,13 +134,13 @@ void main() {
       await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
       expect(find.text('放弃修改？'), findsOneWidget);
-      await tester.tap(find.widgetWithText(FilledButton, '放弃'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '放弃'));
       await tester.pumpAndSettle();
       expect(model.prefs.timetables.length, before);
       expect(find.byType(TimetableEditPage), findsNothing);
 
       // 再次新建并点对勾保存
-      await tester.tap(find.widgetWithText(OutlinedButton, '新建作息表'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '新建作息表'));
       await tester.pumpAndSettle();
       final check = find.widgetWithIcon(IconButton, Icons.check_rounded);
       expect(tester.widget<IconButton>(check).onPressed, isNotNull);
@@ -185,7 +185,7 @@ void main() {
 
       await tester.tap(deleteBtn);
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(FilledButton, '删除'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '删除'));
       await tester.pumpAndSettle();
       expect(model.prefs.timetables.any((t) => t.id == 't2'), isFalse);
     });
@@ -205,7 +205,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.drag(find.text('4 节').first, const Offset(0, -40));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(TextButton, '取消'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '取消'));
       await tester.pumpAndSettle();
       expect(model.prefs.sectionCount, 10);
 
@@ -220,7 +220,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('共 11 节'), findsOneWidget);
 
-      await tester.tap(find.widgetWithText(TextButton, '确定'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '确定'));
       await tester.pumpAndSettle();
 
       expect(model.prefs.sectionCounts[PeriodGroup.morning], 5);
@@ -296,7 +296,7 @@ void main() {
       await tester.pumpAndSettle();
 
       final dialog = find.byType(AlertDialog);
-      final addBtn = find.widgetWithText(FilledButton, '添加');
+      final addBtn = find.widgetWithText(TactileActionButton, '添加');
       final beforeDialog = tester.getRect(dialog);
       final beforeAddBtn = tester.getRect(addBtn);
 
@@ -420,7 +420,7 @@ void main() {
         expect(listener.behavior, HitTestBehavior.opaque);
       }
 
-      await tester.tap(find.widgetWithText(TextButton, '确定'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '确定'));
       await tester.pumpAndSettle();
 
       final first = model.prefs.timetables.first.sections.first;
@@ -623,8 +623,8 @@ void main() {
       rig.gateway.syncGate = gate;
       await tester.tap(find.text('立即重排'));
       await tester.pump();
-      final button = tester.widget<OutlinedButton>(
-        find.widgetWithText(OutlinedButton, '立即重排'),
+      final button = tester.widget<TactileActionButton>(
+        find.widgetWithText(TactileActionButton, '立即重排'),
       );
       expect(button.onPressed, isNotNull);
       gate.complete();
@@ -661,8 +661,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已允许 · 横幅与锁屏需手动开启'), findsOneWidget);
 
-      expect(find.widgetWithText(TextButton, '去设置'), findsOneWidget);
-      await tester.tap(find.widgetWithText(TextButton, '去设置'));
+      expect(find.widgetWithText(TactileActionButton, '去设置'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TactileActionButton, '去设置'));
       await tester.pumpAndSettle();
       expect(rig.gateway.notificationSettingsCount, 1);
 
