@@ -558,4 +558,118 @@ void main() {
     await tester.pumpAndSettle();
     expect(reschedRebuiltOnClose.contains(ReschedulePage), isFalse);
   });
+
+  testWidgets('冷启动预置 FloatingDockMetrics 消除 Frame 2 课表二次整表重建', (tester) async {
+    final model = _buildReadyModel();
+    addTearDown(model.dispose);
+
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(
+          size: Size(412, 915),
+          padding: EdgeInsets.only(top: 44, bottom: 24),
+          viewPadding: EdgeInsets.only(top: 44, bottom: 24),
+        ),
+        child: MaterialApp(home: HomeShell(model: model)),
+      ),
+    );
+    expect(find.byType(CourseBlock), findsWidgets);
+
+    // Frame 0 post-frame 中 FloatingDock 完成实测并回传高度：
+    // 因为已同步预置同源安全区高度，Frame 1/2 不应再次重建 CourseBlock。
+    final frame2Rebuilt = await _captureRebuiltWidgetTypes(tester, () {});
+    expect(frame2Rebuilt.contains(CourseBlock), isFalse);
+    final frame3Rebuilt = await _captureRebuiltWidgetTypes(tester, () {});
+    expect(frame3Rebuilt.contains(CourseBlock), isFalse);
+  });
+
+  testWidgets('外观滑块连续拖动仅重排可见周，离屏缓存邻周拖动期 0 重建并在松手后对齐', (tester) async {
+    final model = _buildReadyModel();
+    addTearDown(model.dispose);
+    model.hydrateForTest(
+      schedule: const Schedule(
+        termId: '2026-2027-1',
+        maxWeeks: 8,
+        entries: <ScheduleEntry>[
+          ScheduleEntry(
+            id: 'w1_only',
+            name: '第一周专课',
+            teacher: '张老师',
+            location: 'A101',
+            day: 1,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[1],
+          ),
+          ScheduleEntry(
+            id: 'w2_only',
+            name: '第二周专课',
+            teacher: '李老师',
+            location: 'B202',
+            day: 2,
+            startPeriod: 3,
+            endPeriod: 4,
+            weeks: <int>[2],
+          ),
+        ],
+      ),
+      week: 1,
+      termStart: DateTime(2026, 9, 7),
+    );
+
+    await tester.pumpWidget(MaterialApp(home: HomeShell(model: model)));
+    // 等待邻周空闲预热完成并开启 PageView allowImplicitScrolling，使第 2 周已挂载于 cacheExtent。
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.text('第二周专课', skipOffstage: false), findsOneWidget);
+
+    // 打开外观面板。
+    await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('外观'));
+    await tester.pumpAndSettle();
+
+    // 拖动「课表格子高度」滑块期间监控 CourseBlock 重建：仅第 1 周重建，第 2 周 0 重建。
+    final rebuiltDuringDrag = <String>{};
+    final previous = debugOnRebuildDirtyWidget;
+    debugOnRebuildDirtyWidget = (Element element, bool builtOnce) {
+      final w = element.widget;
+      if (w is CourseBlock) {
+        rebuiltDuringDrag.add(w.entry.name);
+      }
+      previous?.call(element, builtOnce);
+    };
+    final slider = find.byType(Slider).first;
+    final drag = await tester.startGesture(tester.getCenter(slider));
+    try {
+      await drag.moveBy(const Offset(40, 0));
+      await tester.pump();
+      await drag.moveBy(const Offset(40, 0));
+      await tester.pump();
+    } finally {
+      debugOnRebuildDirtyWidget = previous;
+    }
+    expect(rebuiltDuringDrag.contains('第一周专课'), isTrue);
+    expect(rebuiltDuringDrag.contains('第二周专课'), isFalse);
+
+    // 松手后第 2 周执行一次补齐同步。
+    final rebuiltAfterRelease = <String>{};
+    final prev2 = debugOnRebuildDirtyWidget;
+    debugOnRebuildDirtyWidget = (Element element, bool builtOnce) {
+      final w = element.widget;
+      if (w is CourseBlock) {
+        rebuiltAfterRelease.add(w.entry.name);
+      }
+      prev2?.call(element, builtOnce);
+    };
+    try {
+      await drag.up();
+      await tester.pump();
+    } finally {
+      debugOnRebuildDirtyWidget = prev2;
+    }
+    await tester.pumpAndSettle();
+    expect(rebuiltAfterRelease.contains('第二周专课'), isTrue);
+  });
 }

@@ -111,15 +111,20 @@ class FloatingDock extends StatefulWidget {
   /// 页面可滚动时在 Dock 上边缘之上额外保留的呼吸留白。
   static const double scrollBottomGap = bottomMargin;
 
-  /// Dock 从自身上边缘到屏幕底部的真实占据高度；无外壳测量源时按当前安全区回退估算。
-  static double occupiedHeightOf(BuildContext context) {
-    final measured = FloatingDockMetrics.maybeOf(context)?.value ?? 0;
-    if (measured > 0) return measured;
+  /// 按当前安全区同步估算 Dock 占据高度（与实际渲染高度 `height + bottomMargin + bottomSafeInset` 一致）。
+  static double estimatedOccupiedHeight(BuildContext context) {
     final bottomSafeInset = math.max(
       MediaQuery.paddingOf(context).bottom,
       MediaQuery.viewPaddingOf(context).bottom,
     );
     return height + bottomMargin + bottomSafeInset;
+  }
+
+  /// Dock 从自身上边缘到屏幕底部的真实占据高度；无外壳测量源时按当前安全区回退估算。
+  static double occupiedHeightOf(BuildContext context) {
+    final measured = FloatingDockMetrics.maybeOf(context)?.value ?? 0;
+    if (measured > 0) return measured;
+    return estimatedOccupiedHeight(context);
   }
 
   static double contentInset(BuildContext context) =>

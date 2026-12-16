@@ -112,7 +112,7 @@
 | [`lib/widgets/app_bottom_sheet.dart`](../../lib/widgets/app_bottom_sheet.dart) | `showAppModalBottomSheet()`, `ScrollableBottomSheetFrame` | 统一圆角底部弹窗容器 |
 | [`lib/widgets/app_snack_bar.dart`](../../lib/widgets/app_snack_bar.dart) | `AppSnackBarType`, `buildAppSnackBar()`, `showAppSnackBar()` | 浅色悬浮胶囊提示条 |
 | [`lib/widgets/calibrate_sheet.dart`](../../lib/widgets/calibrate_sheet.dart) | `showCalibrateSheet()` | 学期周次校准底部抽屉（供课表页与设置页共享） |
-| [`lib/widgets/course_tile.dart`](../../lib/widgets/course_tile.dart) | `CourseBlock`, `CourseBlockLayoutSnapshot` | 课表卡片（`TextPainter` 求解器 + 512 LRU + 空闲预热 + 叠卡与同步冲突徽标） |
+| [`lib/widgets/course_tile.dart`](../../lib/widgets/course_tile.dart) | `CourseBlock`, `CourseBlockLayoutSnapshot` | 课表卡片（`TextPainter` 求解器 + 1536 方案 LRU / 1024 字段测量缓存 + 空闲预热 + 叠卡与同步冲突徽标） |
 | [`lib/widgets/course_detail_sheet.dart`](../../lib/widgets/course_detail_sheet.dart) | `showEntryDetails()`, `showResolvedCourseDetails()`, `showExamDetails()`, `resolveOfficialBase()`, `compressWeeks()` | 课程/考试详情、教务原课基线解析与原地编辑/隐藏/还原底部抽屉 |
 | [`lib/widgets/course_editor_sheet.dart`](../../lib/widgets/course_editor_sheet.dart) | `showOfficialCourseEditorSheet()`, `showCustomCourseEditorSheet()` | 统一课程编辑抽屉（单次/整门课切换、节次快捷胶囊、分帧周次冲突预热、无障碍 `Semantics` 与动态行高、自建课/日程） |
 | [`lib/widgets/overlap_and_conflict_sheets.dart`](../../lib/widgets/overlap_and_conflict_sheets.dart) | `showOverlapClusterSheet()`, `showDayOverrideEditorSheet()`, `showSyncConflictCenterSheet()` | 重叠叠卡选择器（支持置顶）、放假/整天调课编辑抽屉（复用缓存且无 14 天截断）、数据同步冲突三方对照决策抽屉（窄订阅 + `ListView.builder`） |

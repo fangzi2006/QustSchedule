@@ -6,6 +6,8 @@ import 'package:flutter/gestures.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qustschedule/pages/academic_page.dart';
+import 'package:qustschedule/pages/appearance_sheet.dart'
+    show debugAppearanceSheetSurfaceOpacity;
 import 'package:qustschedule/pages/home_shell.dart';
 import 'package:qustschedule/pages/reschedule_page.dart';
 import 'package:qustschedule/pages/schedule_page.dart';
@@ -870,23 +872,19 @@ void main() {
       await tester.pump(const Duration(milliseconds: 110));
 
       expect(model.prefs.autoFitCellHeight, isFalse);
-      final surfaceMidDrag = tester.widget<FadeTransition>(
-        find.byKey(const ValueKey<String>('appearance-sheet-surface')),
-      );
-      expect(surfaceMidDrag.opacity.value, inExclusiveRange(0.0, 1.0));
+      double surfaceOpacity() => debugAppearanceSheetSurfaceOpacity(
+        tester.widget(
+          find.byKey(const ValueKey<String>('appearance-sheet-surface')),
+        ),
+      )!;
+      expect(surfaceOpacity(), inExclusiveRange(0.0, 1.0));
 
       await tester.pump(const Duration(milliseconds: 180));
-      final surfaceDuringDrag = tester.widget<FadeTransition>(
-        find.byKey(const ValueKey<String>('appearance-sheet-surface')),
-      );
-      expect(surfaceDuringDrag.opacity.value, closeTo(0.0, 0.01));
+      expect(surfaceOpacity(), closeTo(0.0, 0.01));
 
       await drag.up();
       await tester.pumpAndSettle();
-      final surfaceAfterDrag = tester.widget<FadeTransition>(
-        find.byKey(const ValueKey<String>('appearance-sheet-surface')),
-      );
-      expect(surfaceAfterDrag.opacity.value, closeTo(1.0, 0.01));
+      expect(surfaceOpacity(), closeTo(1.0, 0.01));
 
       // 极端矮屏开启「自动铺满」：触底 minCellHeight 保底并自然降级为可滚动。
       await tester.tap(find.text('自动铺满'));

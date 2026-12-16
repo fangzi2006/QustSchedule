@@ -95,6 +95,16 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_dockOccupiedHeight.value <= 0) {
+      // 首次挂载且子树尚未订阅前按同步安全区高度直接预置，
+      // 避免冷启动 Frame 0 为 0 → Frame 1 实测跳变至 ~90 迫使课表网格二次整表重建。
+      _dockOccupiedHeight.value = FloatingDock.estimatedOccupiedHeight(context);
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant HomeShell oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.model != widget.model) {

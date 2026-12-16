@@ -157,9 +157,18 @@ class CourseBlock extends StatelessWidget {
   static int get debugBlockPlanSolveCountForTest => _BlockPlan.debugSolveCount;
 
   @visibleForTesting
+  static int get debugTextLayoutCountForTest => _BlockPlan.debugTextLayoutCount;
+
+  @visibleForTesting
   static void clearBlockPlanCacheForTest() {
     _BlockPlan.clearCache();
   }
+
+  /// 统一卡片描边宽度口径（供 [build] 与邻近周预热共同复用，杜绝缓存失配）。
+  static double borderWidthFor({
+    required bool hasSyncConflict,
+    required bool isExam,
+  }) => hasSyncConflict ? 1.6 : (isExam ? 1.2 : 1.0);
 
   /// 按已渲染周视图快照的精确尺寸与文字样式，预先计算单条课程卡片的排版方案并写入缓存。
   static void prewarmEntry({
@@ -169,7 +178,9 @@ class CourseBlock extends StatelessWidget {
     double coveredTopInset = 0,
     double coveredBottomInset = 0,
     double? overrideHeight,
-    double borderWidth = 1.0,
+    bool hasSyncConflict = false,
+    bool isExam = false,
+    double? borderWidth,
   }) {
     if (entry.day < 1 || entry.day > 7) return;
     final start = entry.startPeriod < 1 ? 1 : entry.startPeriod;
@@ -179,6 +190,9 @@ class CourseBlock extends StatelessWidget {
         : entry.endPeriod;
     if (end < start) return;
 
+    final effectiveBorderWidth =
+        borderWidth ??
+        borderWidthFor(hasSyncConflict: hasSyncConflict, isExam: isExam);
     final rawHeight = (end - start + 1) * snapshot.rowHeight - 4;
     const gap = 2.5;
     final cellWidth = snapshot.dayWidth - 4;
@@ -187,9 +201,12 @@ class CourseBlock extends StatelessWidget {
     final outerHeight = overrideHeight ?? (rawHeight < 26 ? 26.0 : rawHeight);
 
     // 与 build() 保持像素同构：扣除内边距、描边以及被上方重叠卡片压住的内缩高度。
-    final chromeInsetX = _paddingX * 2 + borderWidth * 2;
+    final chromeInsetX = _paddingX * 2 + effectiveBorderWidth * 2;
     final chromeInsetY =
-        _paddingY * 2 + borderWidth * 2 + coveredTopInset + coveredBottomInset;
+        _paddingY * 2 +
+        effectiveBorderWidth * 2 +
+        coveredTopInset +
+        coveredBottomInset;
     final innerWidth = outerWidth - chromeInsetX;
     final innerHeight = outerHeight - chromeInsetY;
     if (innerWidth <= 0 || innerHeight <= 0) return;
@@ -213,13 +230,16 @@ class CourseBlock extends StatelessWidget {
       effectiveDetailStyle = effectiveDetailStyle.merge(boldOverride);
     }
 
-    final location = snapshot.showLocation && entry.location != null
-        ? roomOnly(entry.location!)
-        : '';
+    final location = !snapshot.showLocation || entry.location == null
+        ? ''
+        : (isExam ? entry.location!.trim() : roomOnly(entry.location!));
+    final teacherText = isExam
+        ? entry.teacher
+        : (snapshot.showTeacher ? entry.teacher : null);
 
     _BlockPlan.solve(
       title: entry.name,
-      teacher: snapshot.showTeacher ? entry.teacher : null,
+      teacher: teacherText,
       location: location,
       width: innerWidth,
       height: innerHeight,
@@ -293,7 +313,10 @@ class CourseBlock extends StatelessWidget {
         : isExam
         ? color.foreground.withValues(alpha: 0.42)
         : color.border;
-    final borderWidth = hasSyncConflict ? 1.6 : (isExam ? 1.2 : 1.0);
+    final borderWidth = borderWidthFor(
+      hasSyncConflict: hasSyncConflict,
+      isExam: isExam,
+    );
 
     Widget buildContent(double innerWidth, double innerHeight) {
       final plan = _BlockPlan.solve(
@@ -556,15 +579,21 @@ class _BlockPlan {
 
   /// 仅用于消除 IEEE 754 双精度浮点加法的尾数误差（如 30.000000000000004 > 30.0）。
   static const double _epsilon = 1e-4;
-  static const int _maxCacheEntries = 512;
+  static const int _maxCacheEntries = 1536;
+  static const int _maxFieldCacheEntries = 1024;
   static const Color _cacheDummyColor = Color(0xFF000000);
   static final LinkedHashMap<_BlockPlanCacheKey, _BlockPlan> _cache =
       LinkedHashMap<_BlockPlanCacheKey, _BlockPlan>();
+  static final LinkedHashMap<_FieldMeasureKey, _FieldMetrics> _fieldCache =
+      LinkedHashMap<_FieldMeasureKey, _FieldMetrics>();
   static int debugSolveCount = 0;
+  static int debugTextLayoutCount = 0;
 
   static void clearCache() {
     _cache.clear();
+    _fieldCache.clear();
     debugSolveCount = 0;
+    debugTextLayoutCount = 0;
   }
 
   factory _BlockPlan.solve({
@@ -594,6 +623,7 @@ class _BlockPlan {
         teacherText: teacherText,
         locationText: locationText,
         width: width,
+        widthMilli: null,
         height: height,
         scaler: scaler,
         textDirection: textDirection,
@@ -603,17 +633,20 @@ class _BlockPlan {
       );
     }
 
+    final widthMilli = (width * 1000).round();
+    final titleLayoutStyle = titleStyle.copyWith(color: _cacheDummyColor);
+    final detailLayoutStyle = detailStyle.copyWith(color: _cacheDummyColor);
     final key = _BlockPlanCacheKey(
       title: titleText,
       teacher: teacherText,
       location: locationText,
-      widthMilli: (width * 1000).round(),
+      widthMilli: widthMilli,
       heightMilli: (height * 1000).round(),
       scaler: scaler,
       textDirection: textDirection,
       locale: locale,
-      titleLayoutStyle: titleStyle.copyWith(color: _cacheDummyColor),
-      detailLayoutStyle: detailStyle.copyWith(color: _cacheDummyColor),
+      titleLayoutStyle: titleLayoutStyle,
+      detailLayoutStyle: detailLayoutStyle,
     );
     final cached = _cache.remove(key);
     if (cached != null) {
@@ -627,12 +660,13 @@ class _BlockPlan {
       teacherText: teacherText,
       locationText: locationText,
       width: width,
+      widthMilli: widthMilli,
       height: height,
       scaler: scaler,
       textDirection: textDirection,
       locale: locale,
-      titleStyle: titleStyle,
-      detailStyle: detailStyle,
+      titleStyle: titleLayoutStyle,
+      detailStyle: detailLayoutStyle,
     );
     if (_cache.length >= _maxCacheEntries) {
       _cache.remove(_cache.keys.first);
@@ -641,11 +675,53 @@ class _BlockPlan {
     return solved;
   }
 
+  static _FieldMetrics _resolveFieldMetrics(
+    String text,
+    TextStyle layoutStyle,
+    double width,
+    int? widthMilli,
+    TextScaler scaler,
+    TextDirection textDirection,
+    Locale? locale,
+  ) {
+    if (text.isEmpty) return _FieldMetrics.empty;
+    if (widthMilli == null) {
+      return _measure(text, layoutStyle, width, scaler, textDirection, locale);
+    }
+    final key = _FieldMeasureKey(
+      text: text,
+      widthMilli: widthMilli,
+      scaler: scaler,
+      textDirection: textDirection,
+      locale: locale,
+      layoutStyle: layoutStyle,
+    );
+    final cached = _fieldCache.remove(key);
+    if (cached != null) {
+      _fieldCache[key] = cached;
+      return cached;
+    }
+    final measured = _measure(
+      text,
+      layoutStyle,
+      width,
+      scaler,
+      textDirection,
+      locale,
+    );
+    if (_fieldCache.length >= _maxFieldCacheEntries) {
+      _fieldCache.remove(_fieldCache.keys.first);
+    }
+    _fieldCache[key] = measured;
+    return measured;
+  }
+
   factory _BlockPlan._compute({
     required String titleText,
     required String teacherText,
     required String locationText,
     required double width,
+    required int? widthMilli,
     required double height,
     required TextScaler scaler,
     required TextDirection textDirection,
@@ -653,29 +729,33 @@ class _BlockPlan {
     required TextStyle titleStyle,
     required TextStyle detailStyle,
   }) {
-    final titleMeasure = titleText.isEmpty
-        ? (lines: 0, lineHeight: 0.0, fullHeight: 0.0)
-        : _measure(titleText, titleStyle, width, scaler, textDirection, locale);
-    final teacherMeasure = teacherText.isEmpty
-        ? (lines: 0, lineHeight: 0.0, fullHeight: 0.0)
-        : _measure(
-            teacherText,
-            detailStyle,
-            width,
-            scaler,
-            textDirection,
-            locale,
-          );
-    final locationMeasure = locationText.isEmpty
-        ? (lines: 0, lineHeight: 0.0, fullHeight: 0.0)
-        : _measure(
-            locationText,
-            detailStyle,
-            width,
-            scaler,
-            textDirection,
-            locale,
-          );
+    final titleMeasure = _resolveFieldMetrics(
+      titleText,
+      titleStyle,
+      width,
+      widthMilli,
+      scaler,
+      textDirection,
+      locale,
+    );
+    final teacherMeasure = _resolveFieldMetrics(
+      teacherText,
+      detailStyle,
+      width,
+      widthMilli,
+      scaler,
+      textDirection,
+      locale,
+    );
+    final locationMeasure = _resolveFieldMetrics(
+      locationText,
+      detailStyle,
+      width,
+      widthMilli,
+      scaler,
+      textDirection,
+      locale,
+    );
 
     var titleLines = titleMeasure.lines;
     var teacherLines = teacherMeasure.lines;
@@ -685,17 +765,12 @@ class _BlockPlan {
     final teacherNeeded = teacherLines;
     final locationNeeded = locationLines;
 
-    // 复用 _measure 已测得的自然总高（maxLines >= needed 时零额外 TextPainter 布局），
-    // 仅在真正被截断（maxLines < needed）时按行高懒缓存测量。
-    Map<int, double>? titleHeightCache;
-    Map<int, double>? teacherHeightCache;
-    Map<int, double>? locationHeightCache;
-
+    // 复用同宽同字号已测得的自然总高与截断行高（格子高度滑块拖动时不重复执行 TextPainter.layout），
+    // 截断高度仍严格由同参 TextPainter 实测，严守四步求解零估算红线。
     double measureTitleHeight(int maxLines) {
       if (titleText.isEmpty || maxLines <= 0) return 0;
       if (maxLines >= titleNeeded) return titleMeasure.fullHeight;
-      final cache = titleHeightCache ??= <int, double>{};
-      return cache.putIfAbsent(
+      return titleMeasure.heightForTruncatedLines(
         maxLines,
         () => _fieldHeight(
           titleText,
@@ -712,8 +787,7 @@ class _BlockPlan {
     double measureTeacherHeight(int maxLines) {
       if (teacherText.isEmpty || maxLines <= 0) return 0;
       if (maxLines >= teacherNeeded) return teacherMeasure.fullHeight;
-      final cache = teacherHeightCache ??= <int, double>{};
-      return cache.putIfAbsent(
+      return teacherMeasure.heightForTruncatedLines(
         maxLines,
         () => _fieldHeight(
           teacherText,
@@ -730,8 +804,7 @@ class _BlockPlan {
     double measureLocationHeight(int maxLines) {
       if (locationText.isEmpty || maxLines <= 0) return 0;
       if (maxLines >= locationNeeded) return locationMeasure.fullHeight;
-      final cache = locationHeightCache ??= <int, double>{};
-      return cache.putIfAbsent(
+      return locationMeasure.heightForTruncatedLines(
         maxLines,
         () => _fieldHeight(
           locationText,
@@ -837,6 +910,7 @@ class _BlockPlan {
     Locale? locale,
     int maxLines,
   ) {
+    debugTextLayoutCount++;
     final painter = TextPainter(
       text: TextSpan(text: text, style: style),
       textAlign: TextAlign.center,
@@ -851,7 +925,7 @@ class _BlockPlan {
     return h;
   }
 
-  static ({int lines, double lineHeight, double fullHeight}) _measure(
+  static _FieldMetrics _measure(
     String text,
     TextStyle style,
     double width,
@@ -859,6 +933,7 @@ class _BlockPlan {
     TextDirection textDirection,
     Locale? locale,
   ) {
+    debugTextLayoutCount++;
     final painter = TextPainter(
       text: TextSpan(text: text, style: style),
       textAlign: TextAlign.center,
@@ -870,8 +945,70 @@ class _BlockPlan {
     final lines = math.max(1, painter.computeLineMetrics().length);
     final lineHeight = fullHeight / lines;
     painter.dispose();
-    return (lines: lines, lineHeight: lineHeight, fullHeight: fullHeight);
+    return _FieldMetrics(
+      lines: lines,
+      lineHeight: lineHeight,
+      fullHeight: fullHeight,
+    );
   }
+}
+
+/// 单字段在固定宽度与字号下的精确 `TextPainter` 测量结果（与卡片高度无关）。
+final class _FieldMetrics {
+  _FieldMetrics({
+    required this.lines,
+    required this.lineHeight,
+    required this.fullHeight,
+  });
+
+  static final _FieldMetrics empty = _FieldMetrics(
+    lines: 0,
+    lineHeight: 0.0,
+    fullHeight: 0.0,
+  );
+
+  final int lines;
+  final double lineHeight;
+  final double fullHeight;
+  Map<int, double>? _truncatedHeights;
+
+  double heightForTruncatedLines(int maxLines, double Function() measure) {
+    final cache = _truncatedHeights ??= <int, double>{};
+    return cache.putIfAbsent(maxLines, measure);
+  }
+}
+
+final class _FieldMeasureKey {
+  const _FieldMeasureKey({
+    required this.text,
+    required this.widthMilli,
+    required this.scaler,
+    required this.textDirection,
+    required this.locale,
+    required this.layoutStyle,
+  });
+
+  final String text;
+  final int widthMilli;
+  final TextScaler scaler;
+  final TextDirection textDirection;
+  final Locale? locale;
+  final TextStyle layoutStyle;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _FieldMeasureKey &&
+          other.text == text &&
+          other.widthMilli == widthMilli &&
+          other.scaler == scaler &&
+          other.textDirection == textDirection &&
+          other.locale == locale &&
+          other.layoutStyle == layoutStyle;
+
+  @override
+  int get hashCode =>
+      Object.hash(text, widthMilli, scaler, textDirection, locale, layoutStyle);
 }
 
 final class _BlockPlanCacheKey {

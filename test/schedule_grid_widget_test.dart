@@ -1453,6 +1453,213 @@ void main() {
       expect(find.textContaining('离散数学实验'), findsOneWidget);
       expect(CourseBlock.debugBlockPlanSolveCountForTest, solvedBeforeFlip);
     });
+
+    testWidgets('空闲预热后开启相邻 1 周预缓存，且同步冲突(1.6)、考试(1.2/isExam)与部分遮挡叠卡 100% 命中缓存', (
+      tester,
+    ) async {
+      final termStart = DateTime(2026, 8, 31); // 第 1 周周一
+      final baseSchedule = const Schedule(
+        termId: '2026-2027-1',
+        maxWeeks: 8,
+        entries: <ScheduleEntry>[
+          ScheduleEntry(
+            id: 'w1_c',
+            name: '第1周课程',
+            teacher: '甲老师',
+            location: '高密校区 M1-101',
+            day: 1,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[1],
+          ),
+          // 第 2 周：同步冲突课 + 交错重叠底层课
+          ScheduleEntry(
+            id: 'w2_conflict',
+            name: '信号与系统分析',
+            teacher: '乙老师',
+            location: '崂山校区 D2-201',
+            day: 2,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[2],
+          ),
+          ScheduleEntry(
+            id: 'w2_overlap_top',
+            name: '概率论与数理统计',
+            teacher: '丙老师',
+            location: '崂山校区 D2-202',
+            day: 4,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[2],
+          ),
+          ScheduleEntry(
+            id: 'w2_overlap_bottom',
+            name: '数字逻辑电路实验',
+            teacher: '丁老师',
+            location: '崂山校区 D2-203',
+            day: 4,
+            startPeriod: 2,
+            endPeriod: 4,
+            weeks: <int>[2],
+          ),
+        ],
+      );
+      final model = buildCachedModel(baseSchedule);
+      addTearDown(model.dispose);
+      await model.boot();
+      model.hydrateForTest(
+        schedule: baseSchedule,
+        termStart: termStart,
+        week: 1,
+      );
+      // 故意关闭「显示教师」，验证考试卡预热仍保留考试时刻且地点不走 roomOnly 失配。
+      await model.prefs.setShowTeacher(false);
+
+      // 为第 2 周的「信号与系统分析」制造同步冲突（borderWidth = 1.6）。
+      final w2ConflictItem = model.scheduleState
+          .resolvedWeekFor(2)
+          .items
+          .firstWhere((e) => e.name == '信号与系统分析');
+      await model.scheduleOverlay.upsertLessonPatch(
+        LessonPatch(
+          id: 'lp_w2_cf',
+          origin: w2ConflictItem.originAnchor!,
+          location: '自改教室301',
+          baseSnapshot: LessonSnapshot(
+            week: 2,
+            day: 2,
+            startPeriod: 1,
+            endPeriod: 2,
+            name: '信号与系统分析',
+            teacher: '乙老师',
+            location: '崂山校区 D2-201',
+          ),
+        ),
+      );
+      final remoteUpdated = Schedule(
+        termId: '2026-2027-1',
+        maxWeeks: 8,
+        entries: baseSchedule.entries
+            .map(
+              (e) => e.id == 'w2_conflict'
+                  ? const ScheduleEntry(
+                      id: 'w2_conflict',
+                      name: '信号与系统分析',
+                      teacher: '乙老师',
+                      location: '教务新教室505',
+                      day: 2,
+                      startPeriod: 1,
+                      endPeriod: 2,
+                      weeks: <int>[2],
+                    )
+                  : e,
+            )
+            .toList(),
+      );
+      await model.scheduleOverlay.reconcileSync(
+        previous: baseSchedule,
+        fetched: remoteUpdated,
+        maxWeek: 8,
+      );
+
+      // 在第 2 周周三（2026-09-09）注入一场考试（borderWidth = 1.2, isExam = true）。
+      model.academic.hydrateForTest(
+        termId: '2026-2027-1',
+        exams: <ExamItem>[
+          ExamItem(
+            courseName: '高等数学期末考试',
+            examType: '期末考试',
+            startTime: DateTime(2026, 9, 9, 8, 30),
+            endTime: DateTime(2026, 9, 9, 10, 30),
+            campus: '崂山校区',
+            classroom: '崂山校区 弘毅楼201',
+            seatNumber: '12',
+          ),
+        ],
+      );
+
+      CourseBlock.clearBlockPlanCacheForTest();
+      await tester.pumpWidget(wrap(SchedulePage(model: model)));
+      await tester.pump();
+      // 冷启动首帧未启用邻周预缓存，仅构建第 1 周。
+      expect(
+        tester.widget<PageView>(find.byType(PageView)).allowImplicitScrolling,
+        isFalse,
+      );
+
+      // 等待空闲预热完成后，自动启用相邻 1 周预缓存且第 2 周已挂载在 cacheExtent 中。
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(
+        tester.widget<PageView>(find.byType(PageView)).allowImplicitScrolling,
+        isTrue,
+      );
+      expect(
+        find.text('信号与系统分析', skipOffstage: false),
+        findsOneWidget,
+        reason: '第 2 周已提前挂载在 PageView cacheExtent 中，翻周第 1 像素零同步建周',
+      );
+
+      // 翻到第 2 周：冲突课、考试卡、交错叠卡 100% 命中缓存（0 新增 solve）。
+      final solvesBeforeFlip = CourseBlock.debugBlockPlanSolveCountForTest;
+      await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('信号与系统分析'), findsOneWidget);
+      expect(find.text('高等数学期末考试'), findsOneWidget);
+      expect(find.text('08:30-10:30'), findsOneWidget);
+      expect(find.text('数字逻辑电路实验'), findsOneWidget);
+      expect(CourseBlock.debugBlockPlanSolveCountForTest, solvesBeforeFlip);
+    });
+
+    testWidgets('格子高度连续变化复用字段测量缓存：多档拖动几乎零新增 TextPainter.layout 且结果无退化', (
+      tester,
+    ) async {
+      const entry = ScheduleEntry(
+        id: 'slider_perf',
+        name: '嵌入式系统原理与应用设计',
+        teacher: '王教授',
+        location: '崂山校区 弘毅楼C区302',
+        day: 1,
+        startPeriod: 1,
+        endPeriod: 2,
+        weeks: <int>[1],
+      );
+
+      CourseBlock.clearBlockPlanCacheForTest();
+      await tester.pumpWidget(
+        wrap(
+          Center(
+            child: SizedBox(
+              width: 54,
+              height: 120,
+              child: CourseBlock(entry: entry, onTap: () {}),
+            ),
+          ),
+        ),
+      );
+      final layoutsAfterFirst = CourseBlock.debugTextLayoutCountForTest;
+      expect(layoutsAfterFirst, greaterThanOrEqualTo(3));
+
+      // 模拟格子高度滑块连续变化 20 档（120 -> 158，步进 2px）：宽度与字号未变，
+      // 复用 _FieldMetrics 缓存，新增 TextPainter.layout 应严格为 0。
+      for (var h = 122.0; h <= 160.0; h += 2.0) {
+        await tester.pumpWidget(
+          wrap(
+            Center(
+              child: SizedBox(
+                width: 54,
+                height: h,
+                child: CourseBlock(entry: entry, onTap: () {}),
+              ),
+            ),
+          ),
+        );
+      }
+      expect(CourseBlock.debugTextLayoutCountForTest, layoutsAfterFirst);
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('课程编辑抽屉：临时扩充周次与精准改名', () {
