@@ -287,9 +287,6 @@ void main() {
           findsNothing,
         );
         expect(childBuilds, 1);
-        activeAppMenuMorph.value = (null, 0.5);
-        await tester.pump();
-        activeAppMenuMorph.value = (null, 0.0);
         await tester.pump();
         expect(childBuilds, 1);
 
@@ -1033,13 +1030,39 @@ void main() {
 
       await tester.tap(circleIcon);
       await tester.pump();
-      await tester.pump();
 
+      // 单阶段布局：Frame 0 即就绪 RenderMenuMorphBox，彻底消灭 Opacity(0)+IntrinsicWidth 首帧测绘。
+      expect(
+        find.descendant(
+          of: find.byType(Overlay),
+          matching: find.byType(IntrinsicWidth),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(Overlay),
+          matching: find.byType(Opacity),
+        ),
+        findsNothing,
+      );
       final circleMorphBox = tester.renderObject<RenderMenuMorphBox>(
         find.byElementPredicate((e) => e.renderObject is RenderMenuMorphBox),
       );
       expect(circleMorphBox.morphRadius, closeTo(18.0, 0.3));
       expect(circleMorphBox.contentScale, greaterThanOrEqualTo(0.60));
+      // Q3=A：零逐帧变尺寸 MaskFilter.blur，使用固定轻阴影。
+      expect(circleMorphBox.shadowBlurRadius, 0.0);
+      // 菜单卡片内无嵌套 RepaintBoundary（仅 RenderMenuMorphBox 自身为单一边界）。
+      expect(
+        find.descendant(
+          of: find.byElementPredicate(
+            (e) => e.renderObject is RenderMenuMorphBox,
+          ),
+          matching: find.byType(RepaintBoundary),
+        ),
+        findsNothing,
+      );
 
       double minTriggerScale = 2.0;
       void recordTriggerScale() {
@@ -1174,6 +1197,8 @@ void main() {
       final reopenedMorph = tester.renderObject<RenderMenuMorphBox>(
         find.byElementPredicate((e) => e.renderObject is RenderMenuMorphBox),
       );
+      // 同按钮收起中途重开：直接原地反转原会话弹簧（复用同一 RenderMenuMorphBox，无双 Overlay 交接）。
+      expect(identical(reopenedMorph, closingMorph), isTrue);
       expect(
         reopenedMorph.morphRect.height,
         greaterThan(heightBeforeReopen * 0.65),
@@ -1409,8 +1434,7 @@ void main() {
         expect(disabledSemantics, hasLength(1));
         expect(disabledSemantics.single.properties.enabled, isFalse);
 
-        // 2. 下拉菜单按钮通过 MenuAnchorHandle 传递 MenuDragHandoff（不再写入全局 activeTactileDragStart）。
-        activeTactileDragStart = null;
+        // 2. 下拉菜单按钮通过 MenuAnchorHandle 传递 MenuDragHandoff。
         final trigger = find.text('锚点菜单');
         final downPos = tester.getCenter(trigger);
         final dragGesture = await tester.startGesture(downPos);
@@ -1420,7 +1444,6 @@ void main() {
         expect(menuOpenCount, 1);
         expect(receivedHandoff, isNotNull);
         expect(receivedHandoff!.globalPosition.dy, greaterThan(downPos.dy));
-        expect(activeTactileDragStart, isNull);
         await dragGesture.up();
         await tester.pumpAndSettle();
 
@@ -1640,6 +1663,76 @@ void main() {
     expect(materialLoc.licensesPackageDetailText(3), '3 项许可');
     expect(cupertinoLoc.copyButtonLabel, '复制');
     expect(cupertinoLoc.cancelButtonLabel, '取消');
+  });
+
+  testWidgets('showAppMenu 与 AppMenuScope.isActiveOf 零 ModalRoute.of 订阅泄漏', (
+    tester,
+  ) async {
+    var triggerBuilds = 0;
+    late BuildContext navCtx;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildLightTheme(
+          routeWrapper: (context, child) => AppMenuScope(child: child),
+        ),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) {
+              navCtx = context;
+              return Center(
+                child: Builder(
+                  builder: (triggerCtx) {
+                    triggerBuilds++;
+                    return TactileSurfaceButton(
+                      onMenuOpen: (anchorCtx, dragPointer) {
+                        expect(AppMenuScope.isActiveOf(anchorCtx), isTrue);
+                        showAppMenu<String>(
+                          context: anchorCtx,
+                          dragPointer: dragPointer,
+                          items: const <AppMenuItem<String>>[
+                            AppMenuItem<String>(value: 'a', label: '无泄漏项'),
+                          ],
+                          onSelected: (_) {},
+                        );
+                      },
+                      child: const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: Text('无订阅泄漏按钮'),
+                      ),
+                    );
+                  },
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(triggerBuilds, 1);
+
+    // 打开并关闭一次菜单后，推入并关闭新路由/弹窗，触发按钮宿主绝不应因 _ModalScopeStatus 重建。
+    await tester.tap(find.text('无订阅泄漏按钮'));
+    await tester.pumpAndSettle();
+    expect(find.text('无泄漏项'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.text('无泄漏项'), findsNothing);
+    expect(triggerBuilds, 1);
+
+    final dialogFuture = showDialog<void>(
+      context: navCtx,
+      builder: (_) => const AlertDialog(content: Text('测试弹窗')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('测试弹窗'), findsOneWidget);
+    expect(triggerBuilds, 1);
+
+    Navigator.of(navCtx).pop();
+    await dialogFuture;
+    await tester.pumpAndSettle();
+    expect(triggerBuilds, 1);
   });
 }
 

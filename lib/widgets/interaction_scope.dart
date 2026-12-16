@@ -192,6 +192,7 @@ class PageInteractionController {
   _PageInteractionScopeState? _state;
   final ValueNotifier<bool> _active = ValueNotifier<bool>(true);
   final ValueNotifier<bool> _tickersEnabled = ValueNotifier<bool>(true);
+  final ValueNotifier<bool> _routeCovered = ValueNotifier<bool>(false);
 
   LayerLink? get layerLink => _state?._layerLink;
   RenderBox? get hostRenderBox => _state?._hostRenderBox;
@@ -200,12 +201,10 @@ class PageInteractionController {
   bool get isActive => _active.value;
   ValueListenable<bool> get tickersEnabledListenable => _tickersEnabled;
   bool get tickersEnabled => _tickersEnabled.value;
+  ValueListenable<bool> get routeCoveredListenable => _routeCovered;
 
-  /// 当前路由是否已被其他路由覆盖（例如推入了二级页或弹窗）。
-  bool get isRouteCovered {
-    final route = modalRoute;
-    return route != null && (!route.isCurrent || !route.isActive);
-  }
+  /// 当前路由是否已被上层新路由或弹窗覆盖（自身退场 pop 不视为被覆盖）。
+  bool get isRouteCovered => _routeCovered.value;
 
   void _setActive(bool value) {
     if (_active.value != value) {
@@ -219,12 +218,20 @@ class PageInteractionController {
     }
   }
 
+  void _setRouteCovered(bool value) {
+    if (_routeCovered.value != value) {
+      _routeCovered.value = value;
+    }
+  }
+
   void _detach() {
     _state = null;
     _active.value = false;
     _tickersEnabled.value = false;
+    _routeCovered.value = false;
     _active.dispose();
     _tickersEnabled.dispose();
+    _routeCovered.dispose();
   }
 }
 
@@ -317,8 +324,10 @@ class _PageInteractionScopeState extends State<PageInteractionScope> {
     final nextParent = PageInteractionScope.maybeOf(context, listen: true);
     if (!identical(nextParent, _parent)) {
       _parent?.activeListenable.removeListener(_syncEffectiveActive);
+      _parent?.routeCoveredListenable.removeListener(_syncEffectiveActive);
       _parent = nextParent;
       _parent?.activeListenable.addListener(_syncEffectiveActive);
+      _parent?.routeCoveredListenable.addListener(_syncEffectiveActive);
     }
 
     // 路由监听仅在当前路由根 Scope 节点挂载一次；同路由嵌套 Scope 复用父级活跃信号。
@@ -353,8 +362,27 @@ class _PageInteractionScopeState extends State<PageInteractionScope> {
     return isRouteInteractive(_modalRoute);
   }
 
+  bool _computeRouteCovered() {
+    if (_disposed || !mounted) return false;
+    if (_parent?.isRouteCovered == true) return true;
+    final route = _modalRoute;
+    if (route == null) return false;
+    final animStatus = route.animation?.status;
+    if (animStatus == AnimationStatus.reverse ||
+        animStatus == AnimationStatus.dismissed) {
+      return false;
+    }
+    final secondaryStatus = route.secondaryAnimation?.status;
+    if (secondaryStatus == AnimationStatus.forward ||
+        secondaryStatus == AnimationStatus.completed) {
+      return true;
+    }
+    return !route.isCurrent && route.isActive;
+  }
+
   void _syncEffectiveActive() {
     if (_disposed) return;
+    _controller._setRouteCovered(_computeRouteCovered());
     _controller._setActive(_computeEffectiveActive());
   }
 
@@ -363,6 +391,7 @@ class _PageInteractionScopeState extends State<PageInteractionScope> {
     _disposed = true;
     widget.activeListenable?.removeListener(_syncEffectiveActive);
     _parent?.activeListenable.removeListener(_syncEffectiveActive);
+    _parent?.routeCoveredListenable.removeListener(_syncEffectiveActive);
     _tickerModeNotifier?.removeListener(_onTickerModeChanged);
     _routeActivity.detach();
     _controller._detach();

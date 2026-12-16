@@ -20,10 +20,10 @@
 | `lib/main.dart` | `main()`, `CourseApp`, `_AppShell`, `pageForStatus()` | 异步版本、经 `routeWrapper` 注入 `AppMenuScope`、Android 提醒/小组件挂载、`onShow` 强制同步、顶层状态路由 | `auth_and_shell_widget_test`, `rebuild_scope_test` |
 | `lib/theme/app_theme.dart` | `AppRadius`, `AppColors`, `RouteTransitionWrapper`, `buildLightTheme()`, `AppScrollBehavior`, `_SlideTransitionsBuilder`, `_ContinuousCurveAnimation`, `_EdgeShadowPainter`, `_RouteScrimPainter` | 5 级圆角、25 语义色、M3 浅色、全指针拖拽、260/240ms 全宽滑动转场（可注入 `routeWrapper`） | `page_transition_test`, `ui_components_widget_test` |
 | `lib/theme/course_palette.dart` | `CourseColor`, `CoursePalette` | 9 组浅/深色板；`indexOf(courseName)` 委托 `courseColorIndex()` (`stable_hash.dart`) 与原生小组件同构 | `schedule_grid_widget_test`, `widget_settings_page_test`, `stable_hash_test` |
-| `lib/widgets/interaction_scope.dart` | `DockHitRegion`, `DockRegionRegistry`, `DockRegionScope`, `MenuDragHandoff`, `MenuAnchorHandle`, `PageInteractionController`, `PageInteractionScope` | Dock/按钮/菜单跨三组件显式局部契约、零全局单例、单点路由活跃门控 | `interaction_scope_test`, `dock_transition_test` |
+| `lib/widgets/interaction_scope.dart` | `DockHitRegion`, `DockRegionRegistry`, `DockRegionScope`, `MenuDragHandoff`, `MenuAnchorHandle`, `PageInteractionController`, `PageInteractionScope` | Dock/按钮/菜单跨三组件显式局部契约、零全局单例、单点路由活跃与覆盖 (`routeCoveredListenable`) 门控 | `interaction_scope_test`, `dock_transition_test` |
 | `lib/widgets/floating_dock.dart` | `FloatingDockItem`, `FloatingDockMetrics`, `FloatingDock`, `FloatingDockState` | 58dp 胶囊、单 `Ticker` 五通道物理引擎、Q1=A 全圆角 `RRect` 单层透镜、`InheritedNotifier` 高度订阅、`DockHitRegion` | `dock_transition_test`, `auth_and_shell_widget_test`, `rebuild_scope_test` |
 | `lib/widgets/tactile_button.dart` | `TactileSurfaceStyle`, `TactileSurfaceButton`, `TactileIconButton`, `TactileBackButton`, `TactileActionVariant`, `TactileActionButton`, `TactileAppBar`, `TactileOptionPill` | 单 `Ticker` 懒物理引擎、Q2=A `0.5dp` 描边零模糊静影、`MenuAnchorHandle` 点对点交互、轻量操作按钮、单一语义选项胶囊 | `ui_components_widget_test`, `dock_transition_test` |
-| `lib/widgets/app_menu.dart` | `AppMenuItem`, `AppMenuScopeController`, `AppMenuScope`, `showAppMenu()`, `RenderMenuMorphBox`, `activeAppMenuMorph`, `activeTactileDragStart`, `isRouteActiveForAppMenu()` | 双轴形变弹簧、`CompositedTransformTarget` 跟随、五重活跃门控、`_MenuBarrier` | `dock_transition_test`, `rebuild_scope_test`, `ui_components_widget_test`, `schedule_menu_and_appearance_widget_test` |
+| `lib/widgets/app_menu.dart` | `AppMenuItem`, `AppMenuScopeController`, `AppMenuScope`, `showAppMenu()`, `RenderMenuMorphBox`, `isRouteActiveForAppMenu()` | 单阶段布局定位、单 `Ticker` 七通道引擎、同按钮原地反转、Q3=A 4 层解析轻阴影、单 `RepaintBoundary`、零全局单例、`OverlayState` `Expando` 隔离 | `dock_transition_test`, `rebuild_scope_test`, `ui_components_widget_test`, `schedule_menu_and_appearance_widget_test` |
 | `lib/widgets/week_pager.dart` | `WeekPagerController`, `_WeekPagerPosition`, `_SkipJumpScrollActivity`, `_IgnoredHold`, `_DeferredDrag` | 锚点单页翻页、`1/3` 阈值、不冻结在途、零死区延迟拖、跨 4 周借位滑入 | `schedule_grid_widget_test` |
 | `lib/widgets/course_tile.dart` | `CourseBlockLayoutSnapshot`, `CourseBlock`, `_BlockPlan` | `letterSpacing: 0` + 预合并、4 步预算求解、`1e-4` 容差、1536 方案 LRU + 1024 字段测量缓存、`borderWidthFor()`、`prewarmEntry()` | `schedule_grid_widget_test`, `rebuild_scope_test` |
 | `lib/widgets/course_detail_sheet.dart` | `kDayLabels`, `compressWeeks()`, `showEntryDetails()` | 课程详情抽屉、周次压缩、单层 `SelectionArea` + `SelectionContainer.disabled` | `schedule_grid_widget_test`, `term_calendar_test` |
@@ -165,24 +165,26 @@
 
 ### 4.3 `AppMenu` 与 `AppMenuScope`
 
-- **两层挂载**：路由级（`_SmoothSlidePageTransition` `SlideTransition` 内）+ 标签页级（`_ShellPager` `Transform.translate` 内、`TickerMode` 外）。
-- **空间跟随**：`AppMenuScope` 持 `LayerLink` + `_hostKey`，`showAppMenu` 测相对 `scope.hostRenderBox` 的 `anchor`，菜单挂 `CompositedTransformFollower(link, offset: targetRect.topLeft)`。
-- **五重活跃门控 `_computeEffectiveActive()`**：任一为假即 `isActive = false`：① `widget.active`；② `activeListenable?.value`；③ `_parentController?.isActive`；④ `isRouteActiveForAppMenu(_modalRoute)`（需 `isCurrent && isActive && !userGestureInProgress`、主动画非 `reverse`/`dismissed`、次动画非 `forward`/`completed`）。失活时取消按钮 190ms 定时器并 `_dismissHostedSessions`（含第 0 帧预测量；路由被覆盖 `_isRouteCoveredByAnotherRoute` 或 `TickerMode` 停帧时 `immediate: true` 立即清 `OverlayEntry`）。
-- **两阶段渲染**：第 0 帧 `_FallbackMeasureLayout`（`Opacity(0)`）测宽高与 `_itemRects`；第 1 帧起计算 `_targetRect`（右半屏 `alignX=1`、左半屏 `-1`、`centerHorizontally` 居中、底不足 `_openUp=true`），交 `RenderMenuMorphBox` 渲染层直接插值（零 rebuild/layout，复用 `ClipRRectLayer`/`TransformLayer`/`OpacityLayer`）。
-- **弹簧表**：
+- **两层挂载与单点委托**：路由级（`_SmoothSlidePageTransition` `SlideTransition` 内）+ 标签页级（`_ShellPager` `Transform.translate` 内、`TickerMode` 外）。`AppMenuScope` 全量委托 `PageInteractionScope` 承载单一 `CompositedTransformTarget`/`LayerLink`/`hostRenderBox` 与路由活跃/覆盖（`routeCoveredListenable`）及 `TickerMode` 信号，无重复坐标层与 `ModalRoute.of` 订阅扩散；`showAppMenu` 与 `AppMenuScope.isActiveOf` 仅经作用域或 `peekModalRoute(context)` 查询路由，零 `ModalRoute.of(triggerContext)` 订阅泄漏。
+- **零全局可变单例**：彻底清除 `_activeSession`、`activeAppMenuMorph`、`activeTactileDragStart`；活跃会话通过 `_OverlayMenuCoordinator` 的 `Expando<OverlayState>` 按 `OverlayState` 实例隔离，按钮隐退与下拉指针交接点对点经 `MenuAnchorHandle`（`morphProgress`/`takePendingDrag`）完成。
+- **单阶段布局定位（零 Frame-0 `Opacity(0)+IntrinsicWidth`、零 Frame-1 重建）**：首帧单趟 `performLayout` 由 `_MenuListBox`（算齐自然宽度、精确 `itemRects`、总高度，并原生跳过被二级菜单覆盖行的绘制，零逐项 `Opacity`）与 `_MenuPositionLayout`（计算 `targetRect`/`alignX`/`openUp`/`liftSpan`/`isScrollable` 并偏移子卡片，外部点击不命中自身）同步填充 `_MenuLayoutMetrics`，外包 `CompositedTransformFollower(link, offset: Offset.zero)` 随页同步移动。
+- **Q3=A 解析轻阴影、单边界与最小化 `OpacityLayer`**：`RenderMenuMorphBox`（`isRepaintBoundary: true`）为菜单卡片唯一 `RepaintBoundary`；采用 4 层同心解析 `RRect` 轻阴影（`shadowBlurRadius == 0.0`，彻底消除逐帧变尺寸 `MaskFilter.blur`）；仅在初段淡入/末段淡出 `0 < alphaByte < 255` 时使用 `_opacityLayer`，稳态与二级菜单内联展开零 `OpacityLayer`。
+- **单 `Ticker` 七通道物理引擎（`_MenuMotionEngine`）**：合并宽高形变、按压抬升、越界橡皮筋与胶囊滑动/显隐/拉伸于单一 `Ticker`，按 `cardSignal` 与 `pillSignal` 分离通知（`_MenuPillPainter(repaint: engine.pillSignal)` 滑动零重建，仅显隐边界经 `ValueNotifier<bool> pillVisible` 挂载/卸载）；二级菜单首行箭头经 `_MutableDoubleAnimation` 直驱 `RotationTransition`。
 
-| 控制器 | `SpringDescription(m, k, c)` | 特征 / 作用 |
+| 通道 | `SpringDescription(m, k, c)` | 特征 / 作用 |
 | :--- | :--- | :--- |
-| `_widthMorph` 展开 / 收起 | `(1, 960, 41)` / `(1, 1650, 74)` | $\zeta\approx 0.66$ `~325ms` / $\zeta\approx 0.91$ `~160ms`（收起继承速度） |
-| `_heightMorph` 展开 / 收起 | `(1, 820, 37.5)` / `(1, 1900, 80)` | $\zeta\approx 0.65$ `~345ms` / $\zeta\approx 0.92$ `~160ms` |
+| `_width` 展开 / 收起 | `(1, 960, 41)` / `(1, 1650, 74)` | $\zeta\approx 0.66$ `~325ms` / $\zeta\approx 0.91$ `~160ms`（收起继承速度） |
+| `_height` 展开 / 收起 | `(1, 820, 37.5)` / `(1, 1900, 80)` | $\zeta\approx 0.65$ `~345ms` / $\zeta\approx 0.92$ `~160ms` |
 | `_pillSlide` | `(1, 1150, 46)` | $\zeta\approx 0.68$，短菜单高亮胶囊滑动 |
-| `_pillPresence`/`_pillStretch`/`_pressLift` | `(1, 960, 42)` | $\zeta\approx 0.68$，浮现/拉伸/整卡按压放大（`liftSpan 3.2%..4.8%`） |
+| `_pillPresence`/`_pillStretch`/`_pressLift` | `(1, 960, 42)` / 回落 `(1, 320, 28)` | $\zeta\approx 0.68$，浮现（快隐 55ms easeOut）/拉伸/整卡按压放大（`liftSpan 3.2%..4.8%`） |
 | `_rubberAnim` | `(1, 880, 50)` | $\zeta\approx 0.84$，出界整卡橡皮筋（横 `8dp`/纵 `10dp`）回弹 |
 
 - **交互契约**：
-  - `handoffClosingSession`：收起中途重点同按钮，直接继承 `_widthMorph`/`_heightMorph` 当前值与速度反向展开。
-  - 短菜单（`!_isScrollable`）：一指滑选、跨分割线按中线吸附 `_nearestSelectable`、滑出边界取消高亮（松手保持打开并复位）；长菜单（`_isScrollable`）：交给 `SingleChildScrollView`，按住 `_MenuTile` 内部绘同源胶囊。
+  - **同按钮原地反转重开（`reverseReopen`）**：收起中途重点同按钮，直接复用同一 `_MenuSession` / `OverlayEntry` / `RenderMenuMorphBox`，重挂 `LocalHistoryEntry` 与 `Completer` 并将 `_width`/`_height` 弹簧从当前值与余速原地反向至 `1.0`（彻底淘汰双 Overlay `handoffClosingSession`）。
+  - **二级级联菜单**：点击或按住停留 `380ms` 原地升起独立 `_AppMenu`（继承按压放大行位与倍率，右对齐展开/过冲全程锁死箭头水平仅原地旋转 `0.25` 圈，父菜单微退微暗并跳过覆盖行绘制）；并发关闭（`concurrentCloseFor`）时随父菜单向顶部触发按钮同步收拢淡出。
+  - 短菜单（`!isScrollable`）：一指滑选、跨分割线按中线吸附 `_nearestSelectable`、滑出边界取消高亮（松手保持打开并复位）；长菜单（`isScrollable`）：交给 `SingleChildScrollView`，按住 `_MenuTile` 内部绘同源胶囊。
   - `_MenuBarrier`：`_RenderMenuBarrier.hitTest` 调 `DockRegionRegistry.hitTest(pos, route: modalRoute)`（经 `DockRegionScope` 注入）——落在 Dock 内返回 `false` 放行切页，同时 `_handleGlobalPointer` 同步收起菜单；其余菜单外区域全部拦截并 `onDismiss()`。
+  - **失活与覆盖即刻清理**：`active` 失活、路由被上层覆盖（`isRouteCovered`）或 `TickerMode` 停帧时同步清理（构帧期自动延迟 `OverlayEntry`/`LocalHistoryEntry` 宿主卸载且首帧 `shellOpacity == 0` 零闪烁）；`allowConcurrentClose` 且 `tickersEnabled` 时允许伴随底部抽屉并发收起。
 
 ### 4.4 `WeekPager` 与邻近周预热
 

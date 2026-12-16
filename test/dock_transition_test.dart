@@ -998,65 +998,65 @@ void main() {
       expect(_shellPosition(tester), closeTo(2.0, 0.001));
     });
 
-    testWidgets(
-      '覆盖新路由时旧页收起中菜单立即清理不浮在二级页上，首帧取消长按菜单不残留 activeTactileDragStart，预测返回手势自动收起菜单',
-      (tester) async {
-        final model = _buildModel();
-        addTearDown(model.dispose);
+    testWidgets('覆盖新路由时旧页收起中菜单立即清理不浮在二级页上，首帧取消长按菜单不残留挂起拖拽载荷，预测返回手势自动收起菜单', (
+      tester,
+    ) async {
+      final model = _buildModel();
+      addTearDown(model.dispose);
 
-        await tester.pumpWidget(_wrapHome(model));
-        await tester.pumpAndSettle();
+      await tester.pumpWidget(_wrapHome(model));
+      await tester.pumpAndSettle();
 
-        final moreTrigger = find.byIcon(Icons.more_horiz_rounded);
+      final moreTrigger = find.byIcon(Icons.more_horiz_rounded);
 
-        // 1. 打开菜单并点击「作息时间表」推入二级页：旧页菜单在推入动画中途绝不浮在二级页上。
-        await tester.tap(moreTrigger);
-        await tester.pumpAndSettle();
-        final timetableMenuItem = find.text('作息时间表').hitTestable();
-        expect(timetableMenuItem, findsOneWidget);
+      // 1. 打开菜单并点击「作息时间表」推入二级页：旧页菜单在推入动画中途绝不浮在二级页上。
+      await tester.tap(moreTrigger);
+      await tester.pumpAndSettle();
+      final timetableMenuItem = find.text('作息时间表').hitTestable();
+      expect(timetableMenuItem, findsOneWidget);
 
-        await tester.tap(timetableMenuItem);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 48));
-        expect(find.byType(TimetableListPage), findsOneWidget);
-        expect(find.text('校准当前周次'), findsNothing);
-        await tester.pumpAndSettle();
+      await tester.tap(timetableMenuItem);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 48));
+      expect(find.byType(TimetableListPage), findsOneWidget);
+      expect(find.text('校准当前周次'), findsNothing);
+      await tester.pumpAndSettle();
 
-        // 2. 在二级页打开菜单后触发 Navigator 用户返回手势（didStartUserGesture）：
-        //    即使 route.animation.status 尚未进入 reverse，菜单也应自动收起且期间禁止打开。
-        final subTrigger = find.byIcon(Icons.more_vert_rounded).first;
-        await tester.tap(subTrigger);
-        await tester.pumpAndSettle();
-        expect(find.text('至少保留一张'), findsOneWidget);
+      // 2. 在二级页打开菜单后触发 Navigator 用户返回手势（didStartUserGesture）：
+      //    即使 route.animation.status 尚未进入 reverse，菜单也应自动收起且期间禁止打开。
+      final subTrigger = find.byIcon(Icons.more_vert_rounded).first;
+      await tester.tap(subTrigger);
+      await tester.pumpAndSettle();
+      expect(find.text('至少保留一张'), findsOneWidget);
 
-        final nav = Navigator.of(
-          tester.element(find.byType(TimetableListPage)),
-        );
-        nav.didStartUserGesture();
-        await tester.pump();
-        expect(AppMenuScope.isActiveOf(tester.element(subTrigger)), isFalse);
-        await tester.pumpAndSettle();
-        expect(find.text('至少保留一张'), findsNothing);
-        nav.didStopUserGesture();
-        await tester.pump();
-        expect(AppMenuScope.isActiveOf(tester.element(subTrigger)), isTrue);
+      final nav = Navigator.of(tester.element(find.byType(TimetableListPage)));
+      nav.didStartUserGesture();
+      await tester.pump();
+      expect(AppMenuScope.isActiveOf(tester.element(subTrigger)), isFalse);
+      await tester.pumpAndSettle();
+      expect(find.text('至少保留一张'), findsNothing);
+      nav.didStopUserGesture();
+      await tester.pump();
+      expect(AppMenuScope.isActiveOf(tester.element(subTrigger)), isTrue);
 
-        nav.pop();
-        await tester.pumpAndSettle();
+      nav.pop();
+      await tester.pumpAndSettle();
 
-        // 3. 长按触发菜单的第 0 帧（initState 前）切页取消，绝不泄漏 activeTactileDragStart。
-        activeTactileDragStart = null;
-        final hold = await tester.startGesture(tester.getCenter(moreTrigger));
-        await tester.pump(const Duration(milliseconds: 195));
-        // 尚未走下一帧 build（initState 尚未运行）直接点击 Dock 切页取消。
-        await tester.tap(_dockLabel('设置'));
-        expect(activeTactileDragStart, isNull);
-        await hold.up();
-        await tester.pumpAndSettle();
-        expect(find.text('校准当前周次'), findsNothing);
-        expect(activeTactileDragStart, isNull);
-      },
-    );
+      // 3. 长按触发菜单的第 0 帧（initState 前）切页取消，绝不泄漏 MenuAnchorHandle.pendingDrag。
+      final moreHandle = TactileSurfaceButton.anchorHandleOf(
+        tester.element(moreTrigger),
+      );
+      expect(moreHandle, isNotNull);
+      final hold = await tester.startGesture(tester.getCenter(moreTrigger));
+      await tester.pump(const Duration(milliseconds: 195));
+      // 尚未走下一帧 build（initState 尚未运行）直接点击 Dock 切页取消。
+      await tester.tap(_dockLabel('设置'));
+      expect(moreHandle!.pendingDrag, isNull);
+      await hold.up();
+      await tester.pumpAndSettle();
+      expect(find.text('校准当前周次'), findsNothing);
+      expect(moreHandle.pendingDrag, isNull);
+    });
 
     testWidgets('翻页中途下拉交接选单、切走又立刻切回重开同按钮、二级页反转取消后重开均正常', (tester) async {
       final model = _buildModel();
@@ -1593,7 +1593,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('局部菜单项'), findsNothing);
 
-        // 2. 收起中途快速重开同按钮（触发 handoffClosingSession）后第 0 帧局部失活作用域。
+        // 2. 收起中途快速重开同按钮（原地反转原会话弹簧）后第 0 帧局部失活作用域。
         updateHost(tickers: true);
         await tester.pumpAndSettle();
         await tester.tap(find.text('局部菜单按钮'));
@@ -1606,7 +1606,10 @@ void main() {
         await tester.pump();
         await tester.pumpAndSettle();
         expect(find.text('局部菜单项'), findsNothing);
-        expect(activeAppMenuMorph.value.$1, isNull);
+        final localHandle = TactileSurfaceButton.anchorHandleOf(
+          tester.element(find.text('局部菜单按钮')),
+        );
+        expect(localHandle?.morphProgress.value, 0.0);
         expect(
           TactileSurfaceButton.debugMorphOpacityOf(
             tester.element(find.text('局部菜单按钮')),
