@@ -1207,7 +1207,12 @@ void main() {
 
       expect(find.text('考试安排有更新'), findsNothing);
       expect(find.text('学业概览'), findsOneWidget);
-      expect(tester.getTopLeft(find.text('课表更新中…')).dx, lessThan(0));
+      // 落稳学业页后课表页已进入 Offstage 且保留在左侧离屏轨道位置。
+      expect(find.text('课表更新中…'), findsNothing);
+      expect(
+        tester.getTopLeft(find.text('课表更新中…', skipOffstage: false)).dx,
+        lessThan(0),
+      );
       expect(find.text('学业更新中…'), findsOneWidget);
       expect(
         tester.getTopLeft(find.text('学业更新中…')).dx,

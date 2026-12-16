@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qustschedule/pages/academic_page.dart';
 import 'package:qustschedule/pages/home_shell.dart';
+import 'package:qustschedule/pages/schedule_page.dart';
 import 'package:qustschedule/pages/settings_page.dart';
 import 'package:qustschedule/pages/timetable_list_page.dart';
 import 'package:qustschedule/src/app_model.dart';
@@ -310,7 +311,7 @@ void main() {
       }
       await tester.pumpAndSettle();
       expect(_shellPosition(tester), closeTo(2.0, 0.001));
-      expect(find.byType(AcademicPage), findsOneWidget);
+      expect(find.byType(AcademicPage, skipOffstage: false), findsOneWidget);
     });
 
     testWidgets('滑行中途按住 Dock 拖拽接管无跳变，松手平滑落位新目标页', (tester) async {
@@ -804,7 +805,11 @@ void main() {
         expect(find.text('校准当前周次'), findsNothing);
         expect(_shellPosition(tester), closeTo(2.0, 0.001));
         expect(
-          TactileSurfaceButton.debugMorphOpacityOf(tester.element(moreTrigger)),
+          TactileSurfaceButton.debugMorphOpacityOf(
+            tester.element(
+              find.byIcon(Icons.more_horiz_rounded, skipOffstage: false),
+            ),
+          ),
           1.0,
         );
 
@@ -843,8 +848,8 @@ void main() {
         // 4. 离开课表页后直接对课表页按钮的 BuildContext 调用 showAppMenu：必须被通用作用域拦截。
         final scheduleTriggerContext = tester.element(
           find.ancestor(
-            of: moreTrigger,
-            matching: find.byType(TactileSurfaceButton),
+            of: find.byIcon(Icons.more_horiz_rounded, skipOffstage: false),
+            matching: find.byType(TactileSurfaceButton, skipOffstage: false),
           ),
         );
         var selected = false;
@@ -943,8 +948,12 @@ void main() {
       await verticalThenDrag.moveBy(const Offset(0, -28));
       await tester.pump(const Duration(milliseconds: 16));
       // 尚未松手：课表页与设置页均处于锁定状态，绝不提前提交或解锁设置页。
-      final scheduleCtx = tester.element(find.byIcon(Icons.more_horiz_rounded));
-      final settingsCtx = tester.element(find.byType(SettingsPage));
+      final scheduleCtx = tester.element(
+        find.byIcon(Icons.more_horiz_rounded, skipOffstage: false),
+      );
+      final settingsCtx = tester.element(
+        find.byType(SettingsPage, skipOffstage: false),
+      );
       expect(AppMenuScope.isActiveOf(scheduleCtx), isFalse);
       expect(AppMenuScope.isActiveOf(settingsCtx), isFalse);
       // 继续水平拖回课表并松手：应稳妥落回课表页 0.0。
@@ -1116,7 +1125,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('校准当前周次'), findsNothing);
       expect(
-        TactileSurfaceButton.debugMorphOpacityOf(tester.element(moreTrigger)),
+        TactileSurfaceButton.debugMorphOpacityOf(
+          tester.element(
+            find.ancestor(
+              of: find.byIcon(Icons.more_horiz_rounded, skipOffstage: false),
+              matching: find.byType(TactileSurfaceButton, skipOffstage: false),
+            ),
+          ),
+        ),
         1.0,
       );
     });
@@ -1231,7 +1247,14 @@ void main() {
       nav.pop();
       await tester.pumpAndSettle();
       expect(
-        TactileSurfaceButton.debugMorphOpacityOf(tester.element(moreTrigger)),
+        TactileSurfaceButton.debugMorphOpacityOf(
+          tester.element(
+            find.ancestor(
+              of: find.byIcon(Icons.more_horiz_rounded, skipOffstage: false),
+              matching: find.byType(TactileSurfaceButton, skipOffstage: false),
+            ),
+          ),
+        ),
         1.0,
       );
 
@@ -1256,7 +1279,14 @@ void main() {
       nav.pop();
       await tester.pumpAndSettle();
       expect(
-        TactileSurfaceButton.debugMorphOpacityOf(tester.element(moreTrigger)),
+        TactileSurfaceButton.debugMorphOpacityOf(
+          tester.element(
+            find.ancestor(
+              of: find.byIcon(Icons.more_horiz_rounded, skipOffstage: false),
+              matching: find.byType(TactileSurfaceButton, skipOffstage: false),
+            ),
+          ),
+        ),
         1.0,
       );
 
@@ -1279,7 +1309,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('校准当前周次'), findsNothing);
       expect(
-        TactileSurfaceButton.debugMorphOpacityOf(tester.element(moreTrigger)),
+        TactileSurfaceButton.debugMorphOpacityOf(
+          tester.element(
+            find.ancestor(
+              of: find.byIcon(Icons.more_horiz_rounded, skipOffstage: false),
+              matching: find.byType(TactileSurfaceButton, skipOffstage: false),
+            ),
+          ),
+        ),
         1.0,
       );
 
@@ -1302,7 +1339,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('校准当前周次'), findsNothing);
       expect(
-        TactileSurfaceButton.debugMorphOpacityOf(tester.element(moreTrigger)),
+        TactileSurfaceButton.debugMorphOpacityOf(
+          tester.element(
+            find.ancestor(
+              of: find.byIcon(Icons.more_horiz_rounded, skipOffstage: false),
+              matching: find.byType(TactileSurfaceButton, skipOffstage: false),
+            ),
+          ),
+        ),
         1.0,
       );
 
@@ -1326,7 +1370,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('校准当前周次'), findsNothing);
       expect(
-        TactileSurfaceButton.debugMorphOpacityOf(tester.element(moreTrigger)),
+        TactileSurfaceButton.debugMorphOpacityOf(
+          tester.element(
+            find.ancestor(
+              of: find.byIcon(Icons.more_horiz_rounded, skipOffstage: false),
+              matching: find.byType(TactileSurfaceButton, skipOffstage: false),
+            ),
+          ),
+        ),
         1.0,
       );
 
@@ -1603,6 +1654,50 @@ void main() {
 
       final duringImeRect = tester.getRect(find.byType(FloatingDock));
       expect(duringImeRect, beforeRect);
+    });
+
+    testWidgets('Dock 交互与翻页滑行期零 FloatingDock/HomeShell 重建且零 SnapshotWidget', (
+      tester,
+    ) async {
+      final model = _buildModel();
+      addTearDown(model.dispose);
+
+      await tester.pumpWidget(_wrapHome(model));
+      await tester.pumpAndSettle();
+      expect(find.byType(SnapshotWidget), findsNothing);
+
+      // 先切一次设置再回课表，确保设置页已按需挂载，专注测量交互期重建开销。
+      await tester.tap(_dockLabel('设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(_dockLabel('课表'));
+      await tester.pumpAndSettle();
+
+      final rebuiltTypes = <Type>{};
+      final previous = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (Element element, bool builtOnce) {
+        rebuiltTypes.add(element.widget.runtimeType);
+        previous?.call(element, builtOnce);
+      };
+      try {
+        // 完整拖动预览并释放切页：Dock 与 HomeShell 全程零 setState 重建。
+        final drag = await tester.startGesture(
+          tester.getCenter(_dockLabel('课表')),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        await drag.moveTo(tester.getCenter(_dockLabel('设置')));
+        for (var i = 0; i < 6; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await drag.up();
+        await tester.pumpAndSettle();
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
+      }
+
+      expect(_shellPosition(tester), closeTo(2.0, 0.001));
+      expect(rebuiltTypes.contains(HomeShell), isFalse);
+      expect(rebuiltTypes.contains(SchedulePage), isFalse);
+      expect(rebuiltTypes.contains(SettingsPage), isFalse);
     });
   });
 }

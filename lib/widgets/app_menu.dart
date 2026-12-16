@@ -40,7 +40,7 @@ import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../src/route_settled.dart'
     show RouteActivitySubscription, isRouteInteractive, isWidgetInBuildPhase;
-import 'floating_dock.dart' show FloatingDock;
+import 'interaction_scope.dart' show DockRegionRegistry, DockRegionScope;
 
 /// 一项菜单。
 class AppMenuItem<T> {
@@ -417,6 +417,7 @@ Future<void> showAppMenu<T>({
 
   final modalRoute = ModalRoute.of(context);
   final scope = AppMenuScope.maybeControllerOf(context);
+  final dockRegions = DockRegionScope.maybeOf(context);
   final isPageActive = scope != null
       ? scope.isActive
       : isRouteActiveForAppMenu(modalRoute);
@@ -533,6 +534,7 @@ Future<void> showAppMenu<T>({
   session = _ActiveMenuSession(
     triggerRenderObject: box,
     scope: scope,
+    dockRegions: dockRegions,
     modalRoute: modalRoute,
     pendingDragPointer: dragPointer,
     handoffClosingSession: handoffClosingSession,
@@ -600,6 +602,7 @@ class _ActiveMenuSession {
   _ActiveMenuSession({
     required this.triggerRenderObject,
     required this.scope,
+    this.dockRegions,
     required this.modalRoute,
     required this.onCleanupHost,
     required this.onRequestClose,
@@ -610,6 +613,7 @@ class _ActiveMenuSession {
 
   final RenderObject? triggerRenderObject;
   final AppMenuScopeController? scope;
+  final DockRegionRegistry? dockRegions;
   final ModalRoute<dynamic>? modalRoute;
   final void Function(bool defer) onCleanupHost;
   final void Function({Object? result, bool immediate, bool deferHostCleanup})
@@ -1427,6 +1431,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     childSession = _ActiveMenuSession(
       triggerRenderObject: null,
       scope: widget.session.scope,
+      dockRegions: widget.session.dockRegions,
       modalRoute: widget.session.modalRoute,
       isSubmenu: true,
       pendingDragPointer: dwellPointer,
@@ -2122,10 +2127,12 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     _updateHoverState(_hitSelectableIndex(local), hapticOnSwitch: false);
   }
 
-  bool _isDockHit(Offset globalPosition) => FloatingDock.hitTestGlobalPosition(
-    globalPosition,
-    route: widget.session.modalRoute,
-  );
+  bool _isDockHit(Offset globalPosition) =>
+      widget.session.dockRegions?.hitTest(
+        globalPosition,
+        route: widget.session.modalRoute,
+      ) ??
+      false;
 
   bool _isClosingSession() => widget.session.closing || _committed || _closing;
 

@@ -55,7 +55,12 @@ SnackBar buildAppSnackBar(
 
   // 底部间距：主页抬高避让 FloatingDock；无 Dock 子页抬升至 40dp 拇指舒适区避免贴底。
   final EdgeInsetsGeometry margin = aboveDock
-      ? EdgeInsets.fromLTRB(16, 0, 16, FloatingDock.contentInset(context) + 4)
+      ? EdgeInsets.fromLTRB(
+          16,
+          0,
+          16,
+          FloatingDock.contentInset(context, listen: false) + 4,
+        )
       : EdgeInsets.fromLTRB(
           16,
           0,

@@ -14,7 +14,7 @@
 
 > 铁律：① 均在 `qustschedule/` 根目录执行；② 单次进程并发跑全量 `flutter test`（禁循环逐文件启动）；③ 新增用例按功能域归入现有测试文件。
 
-### 1.2 主工程测试套件（`test/*.dart`，30 文件）
+### 1.2 主工程测试套件（`test/*.dart`，32 文件）
 
 | 测试文件 | 层 | 守护契约 |
 | :--- | :---: | :--- |
@@ -24,11 +24,12 @@
 | `test/app_model_test.dart` | L2 | 冷启动恢复（单次目录查询、免重复 `credentials.has()`、并行恢复学业与身份补齐）、登录/退登清理、周次/校历/`gridSectionCount` 动态托底、`ScheduleController`/`AcademicController` 记忆化失效与 `runOverlayBatch` 单次合并通知、后台刷新与重登流转、改密、切校原地加载与回滚、静默间隔与串联学业、调课 overlay、`authEpoch`/`_academicLoadSeq` 防写脏与 `syncIdentityQuietly`/`refreshCaptcha`/静默切学期竞态、代理自动同步 `updateFlow` |
 | `test/app_version_test.dart` | L1 | `loadAppVersion()` 的 `appVersionFull`/`appVersion` 严格等于 `pubspec.yaml` `version` |
 | `test/architecture_guard_test.dart` | L1 | `zf_academic` 隔离与 43 符号桶、`lib/` Import DAG 与纯 Dart 边界、`test/support/fake_*.dart` 集中、`CoursePalette` 9 色与小组件 token/4 通道名跨端校验、Windows C4819/BOM、`docs/dev/FILE_MAP.md` 双向随步同步、`AppModel` 纯容器守卫（禁继承 `ChangeNotifier`/`Listenable` 且 0 条 1:1 透传）、`.gitattributes` 换行规则、SDK/AGP/`example` v11 对齐 |
-| `test/auth_and_shell_widget_test.dart` | L3 | 登录页、验证码页容错与 Base64 字节缓存、顶层状态路由、`HomeShell` 冷启动懒建与零重建、Dock 按住滑动与液态透镜、调试页 |
+| `test/auth_and_shell_widget_test.dart` | L3 | 登录页、验证码页容错与 Base64 字节缓存、顶层状态路由、`HomeShell` 冷启动懒建与静止期 `Offstage`/零 `SnapshotWidget`、Dock Q1=A 全圆角 `RRect` 透镜与 `FloatingDockMetrics` 响应式订阅、调试页 |
 | `test/credentials_repository_test.dart` | L1/L2 | `SecureCredentialStore` `credentialStoreKey` 哈希键名、多账号隔离、`get` 双 Key 并发读取、`save`/`remove` 与异常降级 |
 | `test/diagnostics_test.dart` | L1/L2/L3 | 脱敏红线（密码/`mm`/Cookie/`csrftoken`/学号姓名）、`DiagnosticController` 250 条环形截断与跨会话轮转持久化、文件导出、`evaluateHealthChecks`、`ScheduleService.clearSessionCookiesForDebug` 与 `probeSchool`、`DebugPage` 原始行折叠态懒格式化 |
-| `test/dock_transition_test.dart` | L3 | 滑行中途抢跑交互、零时长不透明路由静默收敛、离场锁死、按住 Dock 锁内容、`0<->2` 单调不误停、反向零反冲、同向续速无跳变、`AppMenuScope` 随页滑入/划走收起、190ms 长按切页不误弹 |
+| `test/dock_transition_test.dart` | L3 | 滑行中途抢跑交互、零时长不透明路由静默收敛、离场锁死、按住 Dock 锁内容、`0<->2` 单调不误停、反向零反冲、同向续速无跳变、`AppMenuScope` 随页滑入/划走收起、190ms 长按切页不误弹、交互与滑行期零整树重建 |
 | `test/formatted_text_span_test.dart` | L1/L3 | `parseFormattedSegments`（`formatted_text.dart`）与 `buildFormattedTextSpan`（`widgets/formatted_text_span.dart`）`加粗`/`` `代码` `` 容错、`parseChangelogBytes` 真实 Isolate、`ChangelogPage` 渲染、当前版描边、`ListView.separated` 懒建 |
+| `test/interaction_scope_test.dart` | L1/L3 | `DockRegionRegistry`/`DockRegionScope` 注册与命中测试、`MenuAnchorHandle`/`MenuDragHandoff` 点对点形变与交接、`PageInteractionScope` 嵌套活跃与路由覆盖门控 |
 | `test/page_transition_test.dart` | L3 | `_SlideTransitionsBuilder` 全宽位移 + `-0.24` 视差、`_ContinuousCurveAnimation` 正反减速与折返零跳变、入场抢跑交互、`scheduleAfterRouteSettled`（退场取消与 `reverse->forward` 恢复）、`RouteSettledStateMixin` `offstage` 门控、`ChangelogPage`/`LicenseTextPage`（含 `reflowLicenseBytes` Isolate 与缓存复用）/`ReminderPage`/`WidgetSettingsPage`/`DebugPage` 入场并行查询与骨架占位（含 200px 窄屏与 `ExcludeSemantics`）、`RepaintBoundary` 0 重绘、路由切走自动收 `AppMenu` |
 | `test/rebuild_scope_test.dart` | L3 | 细分通道互不串联且断言 `AppModel` 非 `Listenable`；外观滑块与 `setShow*` 严格单次通知 `appearanceNotifier`（0 次 `prefsNotifier`）；`debugOnRebuildDirtyWidget` 证气泡/转圈/切周/菜单操作时 `HomeShell`/`SchedulePage`/`CourseBlock`/无关按钮 0 重建 |
 | `test/reminder_planner_test.dart` | L1 | `planCourseReminders`：1~60 分提前量、按日匹配夏冬表、超节跳过、单双周与调课覆盖、过期不补、`reminderMaxEvents` 截断、跨年、指纹与 payload、`reminderEventId` |

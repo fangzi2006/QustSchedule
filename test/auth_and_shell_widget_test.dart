@@ -12,6 +12,7 @@ import 'package:qustschedule/pages/captcha_page.dart';
 import 'package:qustschedule/pages/debug_page.dart';
 import 'package:qustschedule/pages/home_shell.dart';
 import 'package:qustschedule/pages/login_page.dart';
+import 'package:qustschedule/pages/schedule_page.dart';
 import 'package:qustschedule/pages/school_address_page.dart';
 import 'package:qustschedule/pages/settings_page.dart';
 import 'package:qustschedule/pages/timetable_edit_page.dart';
@@ -733,33 +734,15 @@ void main() {
 
       final stackFinder = find
           .descendant(of: dock, matching: find.byType(Stack))
-          .first;
+          .last;
       final stackSize = tester.getSize(stackFinder);
-      final stackTopLeft = tester.getTopLeft(stackFinder);
-      ClipPath clipWidget() => tester.widget<ClipPath>(
+      // Q1=A：使用标准凸全圆角 RRect 透镜，彻底消除非凸 evenOdd ClipPath。
+      expect(
         find.descendant(of: dock, matching: find.byType(ClipPath)),
+        findsNothing,
       );
 
-      final item0Local =
-          tester.getCenter(
-            find.descendant(of: dock, matching: find.text('课表')),
-          ) -
-          stackTopLeft;
-      final item2Local =
-          tester.getCenter(
-            find.descendant(of: dock, matching: find.text('设置')),
-          ) -
-          stackTopLeft;
-      expect(
-        clipWidget().clipper!.getClip(stackSize).contains(item0Local),
-        isFalse,
-      );
-      expect(
-        clipWidget().clipper!.getClip(stackSize).contains(item2Local),
-        isTrue,
-      );
-
-      // 点在"设置"按钮偏左位置：按下即报进度、松手单调落位不回弹，且透镜裁剪同步更新
+      // 点在"设置"按钮偏左位置：按下即报进度、松手单调落位不回弹，且透镜单画笔同步渲染
       final settingsLabelRect = tester.getRect(find.text('设置'));
       final gesture = await tester.startGesture(
         Offset(settingsLabelRect.left + 4, settingsLabelRect.center.dy),
@@ -771,6 +754,7 @@ void main() {
       final customPaints = tester.widgetList<CustomPaint>(
         find.descendant(of: dock, matching: find.byType(CustomPaint)),
       );
+      expect(customPaints, hasLength(1));
       for (final cp in customPaints) {
         final painter = cp.painter;
         if (painter == null) continue;
@@ -786,18 +770,14 @@ void main() {
       for (var i = 1; i < progress.length; i++) {
         expect(progress[i], greaterThanOrEqualTo(progress[i - 1] - 1e-6));
       }
-      expect(
-        clipWidget().clipper!.getClip(stackSize).contains(item2Local),
-        isFalse,
-      );
 
-      // 主题色切换 + 宽度压缩重布局：字形缓存重建与裁剪路径同步无异常
+      // 主题色切换 + 宽度压缩重布局：字形缓存重建与透镜渲染无异常
       await tester.pumpWidget(buildDock(Colors.teal, width: 220, index: 1));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
 
-    test('dock 指示胶囊路径采用 FlClash 原生连续圆角并安全处理空/异常矩形', () {
+    test('Q1=A dock 指示胶囊采用标准全圆角 RRect、安全处理异常矩形且 FloatingDockItem 支持值相等', () {
       for (final bad in <Rect>[
         Rect.zero,
         const Rect.fromLTWH(0, 0, 0, 46),
@@ -808,9 +788,7 @@ void main() {
         const Rect.fromLTWH(0, 0, double.infinity, 46),
         const Rect.fromLTWH(0, double.negativeInfinity, 74, 46),
       ]) {
-        final emptyPath = FloatingDock.buildLensPathForTest(bad);
-        expect(emptyPath.computeMetrics(), isEmpty);
-        expect(emptyPath.getBounds().isEmpty, isTrue);
+        expect(FloatingDock.buildLensRRectForTest(bad), RRect.zero);
       }
 
       for (final rect in const <Rect>[
@@ -819,60 +797,87 @@ void main() {
         Rect.fromLTWH(20, 2.5, 111.6, 53.0),
         Rect.fromLTWH(0, 0, 30, 60),
       ]) {
-        final path = FloatingDock.buildLensPathForTest(rect);
-        final bounds = path.getBounds();
-        expect(bounds.left, closeTo(rect.left, 0.05));
-        expect(bounds.top, closeTo(rect.top, 0.05));
-        expect(bounds.right, closeTo(rect.right, 0.05));
-        expect(bounds.bottom, closeTo(rect.bottom, 0.05));
-
-        final metrics = path.computeMetrics().toList();
-        expect(metrics, hasLength(1));
-        expect(metrics.first.isClosed, isTrue);
-        expect(path.contains(rect.center), isTrue);
-        expect(path.contains(Offset(rect.center.dx, rect.top + 0.05)), isTrue);
+        final rrect = FloatingDock.buildLensRRectForTest(rect);
+        expect(rrect.outerRect, rect);
+        final expectedRadius = Radius.circular(rect.shortestSide / 2);
+        expect(rrect.tlRadius, expectedRadius);
+        expect(rrect.trRadius, expectedRadius);
+        expect(rrect.blRadius, expectedRadius);
+        expect(rrect.brRadius, expectedRadius);
+        expect(rrect.contains(rect.center), isTrue);
         expect(
-          path.contains(Offset(rect.center.dx, rect.bottom - 0.05)),
-          isTrue,
-        );
-        expect(path.contains(Offset(rect.left + 0.5, rect.top + 0.5)), isFalse);
-
-        final radius = rect.shortestSide / 2;
-        final expectedBorder = RoundedSuperellipseBorder(
-          borderRadius: BorderRadius.all(Radius.circular(radius)),
-        ).getOuterPath(rect);
-        expect(
-          Path.combine(
-            PathOperation.xor,
-            path,
-            expectedBorder,
-          ).computeMetrics(),
-          isEmpty,
+          rrect.contains(Offset(rect.left + 0.5, rect.top + 0.5)),
+          isFalse,
         );
       }
 
-      const rest = Rect.fromLTWH(0, 0, 74, 46);
-      final superellipsePath = FloatingDock.buildLensPathForTest(rest);
-      final rrectPath = Path()
-        ..addRRect(RRect.fromRectAndRadius(rest, const Radius.circular(23)));
-      expect(
-        Path.combine(
-          PathOperation.xor,
-          superellipsePath,
-          rrectPath,
-        ).computeMetrics(),
-        isNotEmpty,
+      const itemA = FloatingDockItem(
+        icon: Icons.grid_view_outlined,
+        activeIcon: Icons.grid_view_rounded,
+        label: '课表',
       );
+      const itemB = FloatingDockItem(
+        icon: Icons.grid_view_outlined,
+        activeIcon: Icons.grid_view_rounded,
+        label: '课表',
+      );
+      const itemC = FloatingDockItem(
+        icon: Icons.school_outlined,
+        activeIcon: Icons.school_rounded,
+        label: '学业',
+      );
+      expect(itemA, equals(itemB));
+      expect(itemA.hashCode, equals(itemB.hashCode));
+      expect(itemA, isNot(equals(itemC)));
+    });
 
-      const wideStretch = Rect.fromLTWH(-65, -2, 230, 62);
-      const stackSize = Size(200, 58);
-      final wideClip = FloatingDock.buildOutsideLensClipForTest(
-        wideStretch,
-        stackSize,
+    testWidgets('FloatingDock.occupiedHeightOf 响应式订阅高度变更且静止非当前页启用 Offstage', (
+      tester,
+    ) async {
+      final heightNotifier = ValueNotifier<double>(90.0);
+      addTearDown(heightNotifier.dispose);
+      final observed = <double>[];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: FloatingDockMetrics(
+            occupiedHeight: heightNotifier,
+            child: Builder(
+              builder: (context) {
+                final h = FloatingDock.occupiedHeightOf(context);
+                observed.add(h);
+                return Text('h=$h');
+              },
+            ),
+          ),
+        ),
       );
-      expect(wideClip.contains(const Offset(-50, 29)), isFalse);
-      expect(wideClip.contains(wideStretch.center), isFalse);
-      expect(wideClip.contains(const Offset(185, 29)), isTrue);
+      expect(observed, <double>[90.0]);
+      expect(find.text('h=90.0'), findsOneWidget);
+
+      heightNotifier.value = 108.0;
+      await tester.pump();
+      expect(observed, <double>[90.0, 108.0]);
+      expect(find.text('h=108.0'), findsOneWidget);
+
+      // 验证 HomeShell 静止期非当前页启用 Offstage 且零 SnapshotWidget。
+      final model = buildModel();
+      model.hydrateForTest(schedule: sparseSchedule(), week: 1);
+      await tester.pumpWidget(wrap(HomeShell(model: model)));
+      await tester.pumpAndSettle();
+      expect(find.byType(SnapshotWidget), findsNothing);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(FloatingDock),
+          matching: find.text('设置'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsPage), findsOneWidget);
+      // 静止在设置页时，课表页已进入 Offstage（不占布局/合成，skipOffstage: true 不可见但仍常驻保活）。
+      expect(find.byType(SchedulePage), findsNothing);
+      expect(find.byType(SchedulePage, skipOffstage: false), findsOneWidget);
     });
   });
 

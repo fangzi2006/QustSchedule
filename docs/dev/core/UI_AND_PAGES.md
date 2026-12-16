@@ -20,7 +20,8 @@
 | `lib/main.dart` | `main()`, `CourseApp`, `_AppShell`, `pageForStatus()` | 异步版本、经 `routeWrapper` 注入 `AppMenuScope`、Android 提醒/小组件挂载、`onShow` 强制同步、顶层状态路由 | `auth_and_shell_widget_test`, `rebuild_scope_test` |
 | `lib/theme/app_theme.dart` | `AppRadius`, `AppColors`, `RouteTransitionWrapper`, `buildLightTheme()`, `AppScrollBehavior`, `_SlideTransitionsBuilder`, `_ContinuousCurveAnimation`, `_EdgeShadowPainter`, `_RouteScrimPainter` | 5 级圆角、25 语义色、M3 浅色、全指针拖拽、260/240ms 全宽滑动转场（可注入 `routeWrapper`） | `page_transition_test`, `ui_components_widget_test` |
 | `lib/theme/course_palette.dart` | `CourseColor`, `CoursePalette` | 9 组浅/深色板；`indexOf(courseName)` 委托 `courseColorIndex()` (`stable_hash.dart`) 与原生小组件同构 | `schedule_grid_widget_test`, `widget_settings_page_test`, `stable_hash_test` |
-| `lib/widgets/floating_dock.dart` | `FloatingDockItem`, `FloatingDock`, `FloatingDockState` | 58dp 胶囊、`RSuperellipse` 液态透镜、过阻尼中心弹簧、速度拉伸振子、`_OutsideLensClipper`、`hitTestGlobalPosition` | `dock_transition_test`, `auth_and_shell_widget_test` |
+| `lib/widgets/interaction_scope.dart` | `DockHitRegion`, `DockRegionRegistry`, `DockRegionScope`, `MenuDragHandoff`, `MenuAnchorHandle`, `PageInteractionController`, `PageInteractionScope` | Dock/按钮/菜单跨三组件显式局部契约、零全局单例、单点路由活跃门控 | `interaction_scope_test`, `dock_transition_test` |
+| `lib/widgets/floating_dock.dart` | `FloatingDockItem`, `FloatingDockMetrics`, `FloatingDock`, `FloatingDockState` | 58dp 胶囊、单 `Ticker` 五通道物理引擎、Q1=A 全圆角 `RRect` 单层透镜、`InheritedNotifier` 高度订阅、`DockHitRegion` | `dock_transition_test`, `auth_and_shell_widget_test`, `rebuild_scope_test` |
 | `lib/widgets/tactile_button.dart` | `TactileSurfaceStyle`, `TactileSurfaceButton`, `TactileIconButton`, `TactileBackButton`, `TactileActionVariant`, `TactileActionButton`, `TactileSurfaceScope`, `TactileAppBar` | 按压放大、橡皮筋微拖、190ms 长按/下拉开菜单、四层合绘、`_TactileArenaRecognizer` | `ui_components_widget_test`, `dock_transition_test` |
 | `lib/widgets/app_menu.dart` | `AppMenuItem`, `AppMenuScopeController`, `AppMenuScope`, `showAppMenu()`, `RenderMenuMorphBox`, `activeAppMenuMorph`, `activeTactileDragStart`, `isRouteActiveForAppMenu()` | 双轴形变弹簧、`CompositedTransformTarget` 跟随、五重活跃门控、`_MenuBarrier` | `dock_transition_test`, `rebuild_scope_test`, `ui_components_widget_test`, `schedule_menu_and_appearance_widget_test` |
 | `lib/widgets/week_pager.dart` | `WeekPagerController`, `_WeekPagerPosition`, `_SkipJumpScrollActivity`, `_IgnoredHold`, `_DeferredDrag` | 锚点单页翻页、`1/3` 阈值、不冻结在途、零死区延迟拖、跨 4 周借位滑入 | `schedule_grid_widget_test` |
@@ -124,28 +125,29 @@
 
 ## 4. 核心自定义物理组件与渲染契约（`lib/widgets/*`）
 
-### 4.1 `HomeShell` + `FloatingDock` 单一运动源与液态透镜
+### 4.1 `HomeShell` + `FloatingDock` + `interaction_scope.dart`
 
-- **单一运动源 `_ShellPager`**（`Stack` + `Transform.translate`，无自身控制器）：
-  - `_positionNotifier`（`0.0` 课表 / `1.0` 学业 / `2.0` 设置）仅由 `FloatingDock.onPillProgress` 经 `followPill(progress)` 写入：`(progress * maxPage).clamp(0, maxPage)`。
-  - **按需首次挂载常驻**：首帧仅建 `_schedulePage`，其余为 `SizedBox.shrink()`（不在冷启动首秒定时抢帧预建离屏页）；触碰底栏经 `onTargetIndexHint` / `onIndexSelected` 按需建目标页，建后常驻保留滚动与状态。
-  - **抢跑解锁、离场锁死与快照加速**：每页包裹 `Transform.translate(key: ValueKey('shell-page-$index')) -> AppMenuScope(activeListenable: _pageActiveNotifiers[index]) -> IgnorePointer(ignoring: _interactionBlocked || index != widget.index) -> TickerMode(enabled: index == widget.index) -> RepaintBoundary -> SnapshotWidget(mode: permissive, autoresize: true)`。目标确定即切 `index` 解锁目标页、锁死离场页；按住 Dock 预览（`onPointerActiveChanged(true)`）时全页开快照并暂锁内容区，松手滑行期间对不可交互的离场页开快照、活跃目标页保持活树支持抢跑交互，落稳后全部切回活树。
-- **`FloatingDock` 几何与键盘免疫**：`height = 58.0`、`bottomMargin = 16.0`、`scrollBottomGap = 16.0`；静态胶囊底板与阴影（`blurRadius: 18`）以独立 `RepaintBoundary` 置于底层，避免透镜动画与微缩放逐帧重光栅化模糊阴影；`HomeShell` 在 `didChangeDependencies` 首次挂载前经 `FloatingDock.estimatedOccupiedHeight(context)` 按安全区同步预置 `FloatingDockMetrics`（`ValueListenable<double>`，消除冷启动 Frame 2 二次整表重建）并由实测回调持续同步，`occupiedHeightOf(context)` 优先取实测值并回退 `estimatedOccupiedHeight(context)`，`contentInset(context) = occupiedHeightOf(context) + scrollBottomGap`。理想项宽 `74.0`、间距 `10.0`、左右内边距 `6.0`，窄屏压缩下限缩放 `0.58` / 间距 `2.0`。切页目标按等分 `1/n`（`_indexAt(x)`）判定，静态落点 `_rects` 由 `GlobalKey` + `localToGlobal` 实测（差 `>0.5px` 更新）。`HomeShell` 的 `Scaffold` 固定 `resizeToAvoidBottomInset: false` 且 Dock 底部边距取 `max(padding.bottom, viewPadding.bottom)`，弹窗/二级页拉起软键盘时不顶起也不下沉抖动。
-- **五大物理通道**：
+- **跨三组件显式契约（`lib/widgets/interaction_scope.dart`）**：
+  - `DockHitRegion` / `DockRegionRegistry` / `DockRegionScope`：由 `HomeShell` 提供实例级注册表，供 `AppMenu` 遮罩判定 Dock 命中放行切页（已消灭静态 `FloatingDockState._activeInstances` 与 `FloatingDock.hitTestGlobalPosition`）。
+  - `MenuDragHandoff` / `MenuAnchorHandle`：封装触发器 `RenderBox`、点对点 `morphProgress` 通知与下拉指针交接载荷（供 Step 4.2/4.3 替换全局单例）。
+  - `PageInteractionController` / `PageInteractionScope`：集中承载页面 `LayerLink`、宿主 `RenderBox`、`ModalRoute` 与组合活跃信号 `activeListenable`（同路由嵌套 Scope 复用父级信号，避免重复 `ModalRoute.of` 订阅）。
+- **单一运动源 `_ShellPager`**（`Stack` + `Transform.translate`，零 `SnapshotWidget`、零交互锁整树 `setState`）：
+  - `_positionNotifier`（`0.0` 课表 / `1.0` 学业 / `2.0` 设置）仅由 `FloatingDock.onPillProgress` 经 `followPill(progress)` 写入；`_indexNotifier`（`ValueNotifier<int>`）仅局部驱动 `FloatingDock`，`HomeShell` 切页全程 0 整树重建；`_onUpdateFlowChanged` 改用 `peekModalRoute(context)` 消除 `_ModalScopeStatus` 订阅。
+  - **按需首次挂载并避让按下第 0 帧**：首帧仅建 `_schedulePage`；底栏预览提示（`onTargetIndexHint`）经 post-frame 延迟至帧末挂载学业/设置页避免与按下第 0 帧争抢，切页提交（`onIndexSelected` / `_switchToPage`）同步挂载确保立即可交互，建后常驻保活不丢状态。
+  - **静止期 `Offstage` 隔离与细粒度局部刷新**：每页包裹 `Transform.translate(key: ValueKey('shell-page-$index')) -> AppMenuScope(activeListenable: _pageActiveNotifiers[index]) -> Offstage(!onstage) -> IgnorePointer(!active) -> TickerMode(selected) -> RepaintBoundary`。三项状态各由独立 `ValueNotifier<bool>` 局部更新；静止期非当前页启用 `Offstage` 隔绝布局/语义/合成，过渡期仅激活 `i == _activeIndex || (moving && |i - pos| < 1.0)` 参与滑动的页面。
+- **`FloatingDock` 几何、单 `Ticker` 引擎与键盘免疫**：`height = 58.0`、`bottomMargin = 16.0`、`scrollBottomGap = 16.0`；`LayoutBuilder` 内采用确定性等宽分段几何（零 `GlobalKey` 测量、零 post-frame `localToGlobal`、零交互期 `setState`）。静态胶囊底板与 `blurRadius: 18` 阴影独立置于 `Transform.scale` 外部的 `RepaintBoundary` 缓存；`FloatingDockMetrics` 改继承 `InheritedNotifier<ValueListenable<double>>`，`occupiedHeightOf(context, {listen: true})` 与 `contentInset(context, {listen: true})` 自动订阅高度变更（事件回调如 `AppSnackBar` 传 `listen: false`），`HomeShell.didChangeDependencies` 预置同源安全区估算高度消除冷启动 Frame 2 二次整表重建；`HomeShell` 固定 `resizeToAvoidBottomInset: false` 且底边距取 `max(padding.bottom, viewPadding.bottom)` 免疫软键盘；`FloatingDockItem` 实现值相等性并与 `_LensGlyphEntry` 共享 `DefaultTextStyle`（含 Windows `fontFamilyFallback`）。
+- **单 `Ticker` 五大物理通道（`_DockPhysicsEngine`）**：
 
 | 通道 | 参数 | 契约 |
 | :--- | :--- | :--- |
-| `_slide`（中心滑动） | `SpringDescription(1, 1150, 68)`（过阻尼 $\zeta\approx 1.002$），`_slideTolerance(2e-3, 4e-2)` | 同向续速上限 `_maxMonotonicSlideVelocity = 31.5`（$< |r_1| \approx 31.55$）保证严格单调零过冲；反向折返初速归零无反冲 |
+| `_slideSim`（中心滑动） | `SpringDescription(1, 1150, 68)`（过阻尼 $\zeta\approx 1.002$），`_slideTolerance(2e-3, 4e-2)` | 同向续速上限 `_maxMonotonicSlideVelocity = 31.5`（$< |r_1| \approx 31.55$）保证严格单调零过冲；反向折返初速归零无反冲 |
 | `_followX`（拖随） | `_followRate = 28.0`（`k = 1 - exp(-28*dt)`） | 帧率无关指数追随 `_dragX`，差 `<0.05px` 对齐 |
-| `_lift`（鼓起） | 上 `(1, 520, 22)` / 下 `(1, 420, 36)` | 常态 `0`、悬停 `0.25`、按下/拖动 `1.0`；宽 `+16%`、高 `+34%`（`46 -> ~62dp`，`Stack` `Clip.none`），整条 Dock 微放大 `1 + 0.015*t` |
-| `_stretch`（速度拉伸） | 二阶欠阻尼 `_stretchK = 340, _stretchC = 15`（$\zeta\approx 0.4$），`_fullStretchSpeed = 1500 px/s` | `target = (v/1500).clamp(-1,1)`；`w *= 1+0.30*|s|`、`h *= 1-0.14*|s|`、前缘偏移 `s*w*0.08`；纯视觉不影响 `_livePillRect.center.dx` |
-| `_edge`（橡皮筋） | `(1, 420, 18)` | 拖出边界位移 `_rubber(over, 10) = sign * 10 * (1 - exp(-|over|/60))` |
+| `_liftSim`（鼓起） | 上 `(1, 520, 22)` / 下 `(1, 420, 36)` | 常态 `0`、悬停 `0.25`、按下/拖动 `1.0`；宽 `+16%`、高 `+34%`（`46 -> ~62dp`），仅内部内容微呼吸 `1 + 0.015*t`（不击穿外层静态阴影 `RepaintBoundary`） |
+| `_stretch`（速度拉伸） | 二阶欠阻尼 `_stretchK = 340, _stretchC = 15`（$\zeta\approx 0.4$，子步积分稳定），`_fullStretchSpeed = 1500 px/s` | `target = (v/1500).clamp(-1,1)`；`w *= 1+0.30*|s|`、`h *= 1-0.14*|s|`、前缘偏移 `s*w*0.08`；纯视觉不影响 `livePillRect.center.dx` |
+| `_edgeSim`（橡皮筋） | `(1, 420, 18)` | 拖出边界位移 `sign * 10 * (1 - exp(-|over|/60))` |
 
-- **三层液态透镜合成**（`RSuperellipse.fromRectAndRadius(rect, min(w,h)/2)`）：
-  1. `_LensBackdropPainter`：`restColor`（`primary 11%` 混 `surfaceContainerLowest`）与 `lensColor`（`primary 4%` 混白取 `92%` alpha）按 `easeOut(lift)` 插值。
-  2. `_OutsideLensClipper`：`PathFillType.evenOdd`（`bounds.expandToInclude(rect).inflate(40)` 减 `lensPath`）掏空底层灰图标/字。
-  3. `_LensForegroundPainter`：`lensPath` 内绘制预排版 `_LensGlyphEntry`（主色 `activeIcon` + `w600`），每项绕自身 `itemRect.center` 原地放大 `zoom = 1 + 0.28*elev`，外描边 `0.9 + 0.2*elev`。
-- **后台停帧收敛**：`TickerMode` 变 `false` 时 post-frame 调用 `_settleImmediatelyForDisabledTickers()` 停动画并收敛（未松手回 `widget.index`，已提交直达 `_preview`）。
+- **Q1=A 单层全圆角 `RRect` 透镜（`_LensPainter(repaint: _engine)`）**：彻底移除非凸 `evenOdd` 超椭圆 `ClipPath`；底层静态灰按钮 `Row` 零裁剪、零动画重建；上层单一 `_LensPainter` 由 `_DockPhysicsEngine` 直驱重绘（水平滑动期 0 Widget rebuild），按凸全圆角 `RRect.fromRectAndRadius(rect, shortestSide/2)` 先绘胶囊底色（常态不透明 `restColor` 完全覆盖底层灰标，鼓起态微透白透镜 `alpha: 0.95`），再经 `canvas.clipRRect` 原地放大绘制预排版主色字形（`zoom = 1 + 0.28*elev`）并叠加细描边。
+- **后台停帧收敛**：`TickerMode` 变 `false` 时 post-frame 调用 `_settleImmediatelyForDisabledTickers()` 停单 `Ticker` 并收敛（未松手回 `widget.index`，已提交直达 `_preview`）。
 
 ### 4.2 `TactileButton`、`TactileAppBar` 四层合绘与 `_ZOrderedRow`
 
@@ -179,7 +181,7 @@
 - **交互契约**：
   - `handoffClosingSession`：收起中途重点同按钮，直接继承 `_widthMorph`/`_heightMorph` 当前值与速度反向展开。
   - 短菜单（`!_isScrollable`）：一指滑选、跨分割线按中线吸附 `_nearestSelectable`、滑出边界取消高亮（松手保持打开并复位）；长菜单（`_isScrollable`）：交给 `SingleChildScrollView`，按住 `_MenuTile` 内部绘同源胶囊。
-  - `_MenuBarrier`：`_RenderMenuBarrier.hitTest` 调 `FloatingDock.hitTestGlobalPosition(pos, route: modalRoute)`——落在 Dock 内返回 `false` 放行切页，同时 `_handleGlobalPointer` 同步收起菜单；其余菜单外区域全部拦截并 `onDismiss()`。
+  - `_MenuBarrier`：`_RenderMenuBarrier.hitTest` 调 `DockRegionRegistry.hitTest(pos, route: modalRoute)`（经 `DockRegionScope` 注入）——落在 Dock 内返回 `false` 放行切页，同时 `_handleGlobalPointer` 同步收起菜单；其余菜单外区域全部拦截并 `onDismiss()`。
 
 ### 4.4 `WeekPager` 与邻近周预热
 
