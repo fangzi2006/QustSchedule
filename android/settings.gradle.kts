@@ -12,8 +12,11 @@ pluginManagement {
 
     repositories {
         google()
-        mavenCentral()
         gradlePluginPortal()
+        if (System.getenv("CI") == "true") {
+            maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }
+        }
+        mavenCentral()
     }
 }
 
