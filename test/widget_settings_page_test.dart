@@ -40,7 +40,14 @@ class _CountingWidgetService extends DesktopWidgetService {
     super.now,
   }) : super(debounce: const Duration(milliseconds: 5));
 
+  int captureInputCalls = 0;
   int buildSnapshotCalls = 0;
+
+  @override
+  WidgetSnapshotInput? captureSnapshotInput() {
+    captureInputCalls++;
+    return super.captureSnapshotInput();
+  }
 
   @override
   WidgetSnapshot? buildSnapshot() {
@@ -694,9 +701,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 初始同步完成快照缓存（<1ms），零骨架直出并展示简短引导。
-      final initialBuilds = service.buildSnapshotCalls;
-      expect(initialBuilds, 1);
+      // 初始通过后台计算完成快照缓存（0 次主线程同步 buildSnapshot），零骨架直出并展示简短引导。
+      expect(service.buildSnapshotCalls, 0);
+      expect(service.captureInputCalls, 1);
       expect(find.textContaining('预览仅供参考'), findsOneWidget);
       expect(find.textContaining('小窗或分屏'), findsOneWidget);
 
@@ -1632,18 +1639,22 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 60));
 
-      // 首帧即直出完整预览舞台（零骨架、零写死 260ms 等待）。
+      // 首帧即直出预览舞台（零骨架、零主线程同步 buildSnapshot），并在后台启动 1 次快照计算。
       expect(find.byType(PreviewSettingsTransitionPlaceholder), findsNothing);
-      expect(widgetService.syncBuildCalls, 1);
+      expect(widgetService.syncBuildCalls, 0);
+      expect(widgetService.captureInputCalls, 1);
 
-      // 中途更新课表源数据后立即刷新真实快照并自动切换为「实时课表」。
+      // 中途更新课表源数据不抢占入场滑行帧，落稳后自动在后台补齐最新快照并切换为「实时课表」。
       model.hydrateForTest(
         schedule: sampleSchedule(),
         termStart: DateTime(2026, 9, 7),
         week: 1,
       );
+      expect(widgetService.syncBuildCalls, 0);
+      expect(widgetService.captureInputCalls, 1);
       await tester.pumpAndSettle();
-      expect(widgetService.syncBuildCalls, greaterThanOrEqualTo(2));
+      expect(widgetService.syncBuildCalls, 0);
+      expect(widgetService.captureInputCalls, greaterThanOrEqualTo(2));
       expect(find.text('实时课表'), findsOneWidget);
 
       // 先卸载页面并释放 10s 防抖定时器，避免触发测试框架 pending timer 断言。

@@ -75,7 +75,6 @@ ReminderPlan plan({
   int horizonDays = 14,
   int maxEvents = reminderMaxEvents,
   ReminderStyle style = ReminderStyle.banner,
-  bool fluidUntilEnd = false,
 }) => planCourseReminders(
   entries: entries,
   overlay: overlay,
@@ -88,7 +87,6 @@ ReminderPlan plan({
   horizonDays: horizonDays,
   maxEvents: maxEvents,
   style: style,
-  fluidUntilEnd: fluidUntilEnd,
 );
 
 void main() {
@@ -402,8 +400,7 @@ void main() {
       expect(decoded['v'], reminderPayloadVersion);
       expect(decoded['leadMinutes'], 10);
       expect(decoded['style'], 'banner');
-      // 默认不显示到下课：上课时刻即收起。
-      expect(decoded['fluidUntilEnd'], isFalse);
+      expect(decoded.containsKey('fluidUntilEnd'), isFalse);
       expect(decoded['generatedAtMs'], result.generatedAtMs);
       expect(decoded['fingerprint'], result.fingerprint);
 

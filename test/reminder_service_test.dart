@@ -223,7 +223,7 @@ void main() {
     test('测试提醒与预览提醒按当前形态和提前量派发', () async {
       final rig = buildRig(lead: 25);
       await rig.service.previewReminder();
-      expect(rig.gateway.previewRequests, <String>['banner|25|false']);
+      expect(rig.gateway.previewRequests, <String>['banner|25']);
       expect(rig.gateway.testRequests, isEmpty);
       expect(rig.gateway.syncedPayloads, isEmpty);
 
@@ -617,7 +617,6 @@ void main() {
         final previewed = await gw.previewReminder(
           style: 'fluid',
           leadMinutes: 10,
-          untilEnd: true,
         );
         expect(previewed, isTrue);
 
@@ -628,7 +627,6 @@ void main() {
         expect(calls[1].arguments, <String, Object?>{
           'style': 'fluid',
           'leadMinutes': 10,
-          'untilEnd': true,
         });
         expect(calls[2].method, 'toast');
         expect(calls[2].arguments, <String, Object?>{

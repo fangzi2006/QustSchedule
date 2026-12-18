@@ -264,7 +264,6 @@ class PreferencesController {
   bool get reminderEnabled => _preferences.reminderEnabled;
   int get reminderLeadMinutes => _preferences.reminderLeadMinutes;
   ReminderStyle get reminderStyle => _preferences.reminderStyle;
-  bool get reminderFluidUntilEnd => _preferences.reminderFluidUntilEnd;
 
   Future<void> setReminderEnabled(bool value) async {
     if (_preferences.reminderEnabled == value) return;
@@ -280,11 +279,6 @@ class PreferencesController {
   Future<void> setReminderStyle(ReminderStyle value) async {
     if (_preferences.reminderStyle == value) return;
     await _commitPref(() => _preferences.setReminderStyle(value));
-  }
-
-  Future<void> setReminderFluidUntilEnd(bool value) async {
-    if (_preferences.reminderFluidUntilEnd == value) return;
-    await _commitPref(() => _preferences.setReminderFluidUntilEnd(value));
   }
 
   // ---------------------------------------------------------------------------

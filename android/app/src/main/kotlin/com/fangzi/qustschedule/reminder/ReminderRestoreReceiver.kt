@@ -26,20 +26,20 @@ class ReminderRestoreReceiver : BroadcastReceiver() {
             when (action) {
                 Intent.ACTION_BOOT_COMPLETED,
                 Intent.ACTION_MY_PACKAGE_REPLACED -> {
-                    val outcome = ReminderScheduler(context).rescheduleFromStore()
+                    val outcome = ReminderScheduler(context).rescheduleFromStore(forceRearm = true)
                     Log.i(TAG, "restore($action) scheduled=${outcome?.scheduled}")
                 }
 
                 Intent.ACTION_TIME_CHANGED,
                 Intent.ACTION_TIMEZONE_CHANGED -> {
                     store.markDirty()
-                    val outcome = ReminderScheduler(context).rescheduleFromStore()
+                    val outcome = ReminderScheduler(context).rescheduleFromStore(forceRearm = true)
                     Log.i(TAG, "restore($action) scheduled=${outcome?.scheduled}")
                 }
 
                 AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> {
                     // 用户刚把精确闹钟权限打开：把降级过的排程整体升回精确。
-                    val outcome = ReminderScheduler(context).rescheduleFromStore()
+                    val outcome = ReminderScheduler(context).rescheduleFromStore(forceRearm = true)
                     Log.i(TAG, "exact alarm granted, rescheduled=${outcome?.scheduled}")
                 }
             }

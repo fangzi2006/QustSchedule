@@ -186,41 +186,34 @@ object ReminderPermissions {
     fun hasAutostartSettings(context: Context): Boolean {
         val cached = autostartPageFound
         if (cached != null) return cached
-        val matched = autostartCandidates(context).firstOrNull { candidate ->
-            isCandidateLaunchable(context, candidate)
-        }
-        cachedAutostartIntent = matched
-        val found = matched != null
-        autostartPageFound = found
-        return found
+        val matched = resolveAutostartCandidates(context).firstOrNull()
+        return matched != null
     }
 
     /**
-     * 打开自启动设置。
+     * 在后台线程探测全部厂商自启动候选页（将至多 15 次 `PackageManager.resolveActivity`
+     * Binder IPC 隔离在 `ReminderWorker`，避免阻塞主线程）。
+     */
+    fun resolveAutostartCandidates(context: Context): List<Intent> {
+        if (autostartPageFound == false) return emptyList()
+        val cached = cachedAutostartCandidates
+        if (cached != null) return cached
+        val launchable = autostartCandidates(context).filter { candidate ->
+            isCandidateLaunchable(context, candidate)
+        }
+        cachedAutostartCandidates = launchable
+        autostartPageFound = launchable.isNotEmpty()
+        return launchable
+    }
+
+    /**
+     * 在主线程使用预探测好的候选列表跳转自启动页（零 `resolveActivity` Binder IPC）。
      *
      * @return true = 真的跳到了厂商自启动页；false = 无法直达，已退回系统设置主页。
      */
-    fun openAutostartSettings(context: Context): Boolean {
-        if (autostartPageFound == false) {
-            Log.i(TAG, "no usable autostart page (cached), fall back to system settings")
-            if (!tryStart(context, Intent(Settings.ACTION_SETTINGS))) {
-                openAppDetailsFallback(context)
-            }
-            return false
-        }
-        val cachedIntent = cachedAutostartIntent
-        if (cachedIntent != null && tryStart(context, Intent(cachedIntent))) {
-            Log.i(
-                TAG,
-                "autostart page opened (cached): ${cachedIntent.component?.flattenToShortString() ?: cachedIntent.action}",
-            )
-            return true
-        }
-        for (candidate in autostartCandidates(context)) {
-            if (!isCandidateLaunchable(context, candidate)) continue
+    fun launchAutostartSettings(context: Context, candidates: List<Intent>): Boolean {
+        for (candidate in candidates) {
             if (tryStart(context, Intent(candidate))) {
-                cachedAutostartIntent = candidate
-                autostartPageFound = true
                 Log.i(
                     TAG,
                     "autostart page opened: ${candidate.component?.flattenToShortString() ?: candidate.action}",
@@ -228,8 +221,11 @@ object ReminderPermissions {
                 return true
             }
         }
-        autostartPageFound = false
-        cachedAutostartIntent = null
+        if (candidates.isNotEmpty()) {
+            // 候选页全部实际拉起失败（例如 OEM 禁止外部启动），缓存为不可用避免下次重复失败。
+            autostartPageFound = false
+            cachedAutostartCandidates = emptyList()
+        }
         Log.i(TAG, "no usable autostart page, fall back to system settings")
         if (!tryStart(context, Intent(Settings.ACTION_SETTINGS))) {
             openAppDetailsFallback(context)
@@ -237,12 +233,20 @@ object ReminderPermissions {
         return false
     }
 
+    /**
+     * 打开自启动设置（同步便捷入口：先探测再拉起）。
+     *
+     * @return true = 真的跳到了厂商自启动页；false = 无法直达，已退回系统设置主页。
+     */
+    fun openAutostartSettings(context: Context): Boolean =
+        launchAutostartSettings(context, resolveAutostartCandidates(context))
+
     /** 设备能力不会变，查一次就够；避免每次 status()/open() 都做十余次 Binder resolve。 */
     @Volatile
     private var autostartPageFound: Boolean? = null
 
     @Volatile
-    private var cachedAutostartIntent: Intent? = null
+    private var cachedAutostartCandidates: List<Intent>? = null
 
     private fun appDetailsIntent(context: Context) = Intent(
         Settings.ACTION_APPLICATION_DETAILS_SETTINGS,

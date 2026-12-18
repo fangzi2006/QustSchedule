@@ -10,7 +10,7 @@
         android:layout_height="match_parent"
         android:contentDescription="@string/widget_next_label"
         android:scaleType="fitXY"
-        android:src="@drawable/widget_preview_card" />
+        android:src="@drawable/widget_week_card_r20" />
 
     <LinearLayout
         android:id="@+id/widget_next_content"

@@ -268,7 +268,6 @@ class ReminderService {
       overlay: model.scheduleOverlay.overlay,
       termId: schedule.termId,
       style: model.prefs.reminderStyle,
-      fluidUntilEnd: model.prefs.reminderFluidUntilEnd,
     );
   }
 
@@ -389,7 +388,6 @@ class ReminderService {
     return _gateway.previewReminder(
       style: model.prefs.reminderStyle.wireName,
       leadMinutes: model.prefs.reminderLeadMinutes,
-      untilEnd: model.prefs.reminderFluidUntilEnd,
     );
   }
 
@@ -439,7 +437,6 @@ class _ReminderPlanInput {
     required this.overlay,
     required this.termId,
     required this.style,
-    required this.fluidUntilEnd,
   });
 
   final List<ScheduleEntry> entries;
@@ -452,7 +449,6 @@ class _ReminderPlanInput {
   final ScheduleOverlay overlay;
   final String termId;
   final ReminderStyle style;
-  final bool fluidUntilEnd;
 
   ReminderPlan compute() => planCourseReminders(
     entries: entries,
@@ -465,7 +461,6 @@ class _ReminderPlanInput {
     overlay: overlay,
     termId: termId,
     style: style,
-    fluidUntilEnd: fluidUntilEnd,
   );
 }
 

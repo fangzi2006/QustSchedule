@@ -24,7 +24,7 @@
 | [`WidgetStore.kt`](../../../android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetStore.kt) | `WidgetStore`, `WidgetSnapshotModel`, `WidgetStyleData`, `TimelineItemData`, `DayPlanData`, `UpcomingExamData`, `WeekBlockData`, `WeekPlanData` | `SharedPreferences` (`qust_desktop_widget_v1`) + 内存缓存；`KIND_TODAY`/`KIND_WEEK`/`KIND_NEXT`, `kindSignature()`, `saveSnapshot()`, `loadSnapshot()`, `saveTodayHeaderSig()`, `saveTodayWidthDp()`, `bumpTodayRevision()`, `saveLastWeekRenderDateIso()`, `clear()` |
 | [`WidgetContentResolver.kt`](../../../android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetContentResolver.kt) | `WidgetContentResolver`, `TodayWidgetViewModel`, `NextWidgetViewModel`, `WeekWidgetViewModel`, `NextStatusKind`, `WidgetRefreshPlan` | `UPCOMING_EXAM_WINDOW_DAYS = 7`, `resolveToday()`, `resolveNext()`, `resolveWeek()`, `computeNextRefreshPlan()`, `formatTimeRange()`, `calendarDayDiff()` |
 | [`WidgetThemeResolver.kt`](../../../android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetThemeResolver.kt) | `WidgetThemeResolver`, `ResolvedWidgetTheme`, `CourseChipColor`, `WidgetPillTone` | 主题/动态取色/`<35%` 提对比/9 色板/API 24–30 兼容：`LIGHT_COURSE_COLORS`, `DARK_COURSE_COLORS`, `resolve()`, `applyPill()`, `applyRoundedBackground()`, `clearBackground()`, `applyVerticalBar()` |
-| [`WidgetBackgroundRenderer.kt`](../../../android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetBackgroundRenderer.kt) | `WidgetBackgroundRenderer` | `MAX_BG_DIMENSION_PX = 1080`, `resolveSizeDp()`, `cornerClearanceDp()`, `render()`, `toImmutableAshmemFriendly()` (`asShared()` + `prepareToDraw()`) |
+| [`WidgetBackgroundRenderer.kt`](../../../android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetBackgroundRenderer.kt) | `WidgetBackgroundRenderer` | 纯矢量零位图背景工具：`resolveSizeDp()`, `cornerClearanceDp()`, `cardShapeDrawableRes()`（6 档 `<shape>`）, `applyCardBackground()`（`setColorFilter`/`setImageAlpha`） |
 | [`WidgetCoordinator.kt`](../../../android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetCoordinator.kt) | `WidgetCoordinator`, `ActiveWidgetFlags` | 差量重绘、实例统计、`PendingIntent` 工厂：`RC_LAUNCH_IMMUTABLE=3101`, `RC_LAUNCH_TEMPLATE=3102`, `RC_PIN_CALLBACK=3103`, `refreshChangedWidgets()`, `refreshAllWidgets()`, `refreshForScheduledAlarm()`, `syncAlarmState()`, `getPinnedCounts()` |
 | [`WidgetRefreshScheduler.kt`](../../../android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetRefreshScheduler.kt) | `WidgetRefreshScheduler` | 单条 `RTC_WAKEUP` 闹钟：`ACTION_REFRESH_WIDGETS`, `ACTION_WIDGET_PINNED`, `EXTRA_INCLUDE_WEEK="include_week"`, `RC_WIDGET_REFRESH=3001`, `scheduleNext()`, `cancel()` |
 | [`WidgetRefreshReceiver.kt`](../../../android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetRefreshReceiver.kt) | `WidgetRefreshReceiver` | `onReceive()` 处理闹钟、Pin 回调、开机、覆盖安装、时间/时区/日期与精确闹钟权限广播 |
@@ -123,7 +123,7 @@
   - **排序**：`startMs` ↑ → `startPeriod` ↑ → `id` ↑。
 - **30 天未结束考试 `upcomingExams`**：`exam.startTime != null && endMs > nowMs` 且 UTC 日差 `diffDays <= 30`；`week > safeMaxWeek` 记 `0`；按 `startMs` ↑ → `courseName` ↑。
 - **2~3 周网格 `weeks`**：`currentWeek = today.isBefore(mondayStart) ? 1 : weekOf(termStart, today).clamp(1, safeMaxWeek)`，`horizonEnd = today + (daysCount - 1)`，`horizonEndWeek` 同理，`targetEndWeek = min(safeMaxWeek, max(currentWeek + 1, horizonEndWeek))`，生成 `currentWeek..targetEndWeek`（周一同步 2 周，周二至周日跨入第 3 周则 3 周，避免第 8 天提前过期）。每周调用 `conflictLayout(view.entries)` 得 `(conflictIndex, conflictTotal)`，`maxSection = max(sections.length, maxEntryPeriod)`，`dayLabels` 格式 `'M/D'`。
-- **FNV-1a 32 位指纹**：对 `_canonicalBody()`（排除 `generatedAtMs`、`fingerprint`）调用 `fnv1a32Hex()`（`stable_hash.dart`：UTF-8 字节、初值 `0x811C9DC5`、乘数 `0x01000193`、`& 0xFFFFFFFF`、8 位小写 hex），对 `now` 幂等。
+- **FNV-1a 32 位指纹与确定性载荷**：对 `_canonicalBody()`（排除 `generatedAtMs`、`fingerprint`）调用 `fnv1a32Hex()`（`stable_hash.dart`：UTF-8 字节、初值 `0x811C9DC5`、乘数 `0x01000193`、`& 0xFFFFFFFF`、8 位小写 hex），对 `now` 幂等；`toPayloadJson()` 与 `toJson()` 同步剥离易变 `generatedAtMs`（仅保留 Dart 内存元数据），确保同内容/同样式跨时刻载荷逐字节一致。
 
 ---
 
@@ -144,7 +144,7 @@
 ```json
 {
   "v": 1, "signedIn": true, "termId": "2026-2027-1", "termStartIso": "2026-09-07",
-  "maxWeek": 18, "generatedAtMs": 1757210400000, "fingerprint": "a1b2c3d4",
+  "maxWeek": 18, "fingerprint": "a1b2c3d4",
   "days": [{
     "dateIso": "2026-09-07", "week": 1, "weekday": 1,
     "items": [{
@@ -200,7 +200,7 @@
 ### 8.2 `WidgetStore.kt`
 
 - `PREF_NAME = "qust_desktop_widget_v1"`，写盘同步 `.commit()`。
-- **内存缓存与零冗余写盘**：单原子不可变 `@Volatile snapshotCache: SnapshotCache?`（合并 `rawJson` 与 `model` 防多线程竞态）；`loadSnapshot()` 命中缓存 O(1) 返回；`saveSnapshot()` 在原文一致或解析模型 `(fingerprint, data)` 与已存一致时直接跳过 `.commit()`，`saveTodayHeaderSig()`/`saveTodayWidthDp()`/`saveLastWeekRenderDateIso()` 同值跳过 `.commit()`（且 API 31+ `TodayWidgetProvider` 跳过今日 meta 写盘）；`clear()` 同步清缓存并调 `WeekGridWidgetProvider.clearRenderCache()`。
+- **内存缓存与零冗余写盘**：单原子不可变 `@Volatile snapshotCache: SnapshotCache?`（合并 `rawJson` 与 `model` 防多线程竞态）；`loadSnapshot()` 命中缓存 O(1) 返回；`saveSnapshot()` 先判内存 `rawJson` 相等（0 解析 0 写盘），冷启动未命中内存缓存时再比对磁盘 `storedRaw == payloadJson`（单次解析补热缓存、0 `.commit()`），仅内容变更或字段有差异时落盘；`saveTodayHeaderSig()`/`saveTodayWidthDp()`/`saveLastWeekRenderDateIso()` 同值跳过 `.commit()`（且 API 31+ `TodayWidgetProvider` 跳过今日 meta 写盘）；`clear()` 同步清缓存并调 `WeekGridWidgetProvider.clearRenderCache()`。
 
 | Key | 类型 | 用途 |
 |---|---|---|
@@ -214,7 +214,7 @@
 
 - **`kindSignature(kind)` 差量**：`KIND_WEEK` 仅哈希 `(version, signedIn, termId, termStartIso, maxWeek, weeks, styleOf(KIND_WEEK))`；`KIND_TODAY`/`KIND_NEXT` 哈希 `(version, signedIn, termId, termStartIso, maxWeek, days, upcomingExams, styleOf(kind))`。改单类样式仅重绘该类。
 - **`forceTimeWidgets` 兜底**：三类签名均未变且 `weekDateStale == false`（如回前台 600ms 后的 `syncNow(force: true)`）时，仅置 `forceTimeWidgets = true` 重绘今日/下一节，**不重绘周位图**。
-- **启动与返回衔接**：显式指向 `MainActivity`，`ACTION_MAIN` + `CATEGORY_LAUNCHER` + `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`；保持默认 `RenderMode.surface` 并在 `MainActivity.onFlutterSurfaceViewCreated()` 中调用 `setZOrderOnTop(true)`（避免 `SurfaceView` 在 `DecorView` 打洞导致小组件交叉淡入内容从暗变亮），配合浅色 `LaunchTheme`/`NormalTheme` 与 `MainActivity.popSystemNavigator()` 根栈 `moveTaskToBack(true)`，兼顾零闪变与反复切换流畅度。
+- **启动与返回衔接**：显式指向 `MainActivity`，`ACTION_MAIN` + `CATEGORY_LAUNCHER` + `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`；按 **Q5=A** 保持默认 `RenderMode.surface` 并在 `MainActivity.onFlutterSurfaceViewCreated()` 中调用 `setZOrderOnTop(true)`（硬边界：仅在 `MainActivity` 无原生 `PlatformView`/`WebView`/原生子浮层时安全，若未来引入必须先移除），配合统一 `#FFF6F7F9` 底色的 `launch_background.xml`（`@color/launch_background`）/`LaunchTheme`/`NormalTheme` 与 `MainActivity.popSystemNavigator()` 根栈 `moveTaskToBack(true)`，兼顾零闪变与反复切换流畅度。
 - **RequestCode 分配（严禁与 `reminder/` 的 `2000~2003` 冲突）**：
 
 | RC | 常量 | 类型 | Flag | 用途 |
@@ -301,13 +301,13 @@
 
 - `WidgetThemeResolver.LIGHT_COURSE_COLORS` / `DARK_COURSE_COLORS` 与 `CoursePalette.colors` / `darkColors`（含 FNV-1a 哈希算法）保持 1:1 同步；完整 9 组色值与公式见唯一真源 [`UI_AND_TESTING.md`](../core/UI_AND_PAGES.md) §3.3。
 
-### 10.3 API 24–30 兼容与背景位图 (`WidgetBackgroundRenderer.kt`)
+### 10.3 API 24–30 兼容与零位图矢量背景 (`WidgetBackgroundRenderer.kt`)
 
 - `applyRoundedBackground`：API 31+ 用 `setBackgroundResource(base)` + `setColorStateList(..., "setBackgroundTintList", ...)`；API 24–30 用 `setBackgroundResource(fallbackDrawableRes)`（含 `widget_pill_exam_*_dim` / `widget_pill_reschedule_*_dim`），严禁 `setBackgroundColor`。
 - `applyVerticalBar`：对 `widget_bar_pill` 传不透明 `setColorFilter(color or 0xFF000000.toInt())` + `setImageAlpha(105 | 255)`，防 `SRC_ATOP` 叠白泛白。
 - `resolveSizeDp`：竖屏 `(MIN_WIDTH, MAX_HEIGHT)`、横屏 `(MAX_WIDTH, MIN_HEIGHT)`，0 互退，默认今日 `260×140` / 下一节 `150×140` / 本周 `300×280`。
 - `cornerClearanceDp`：`opacity <= 0.01f ? 0f : cornerRadius * 0.30f`。
-- `render` / `toImmutableAshmemFriendly`：`MAX_BG_DIMENSION_PX = 1080`；API 31+ 调 `mutable.asShared()`、API 24–30 调 `mutable.copy(ARGB_8888, false)` 转不可变 Ashmem Bitmap，回收 `mutable` 并调 `prepareToDraw()`。
+- `applyCardBackground` / `cardShapeDrawableRes`：三类小组件（今日/下一节/本周）统一走纯矢量 6 档 `<shape>`（`widget_week_card_r{8,12,16,20,24,28}`）+ `setColorFilter(surfaceColor or 0xFF000000)` + `setImageAlpha(Color.alpha(surfaceColor))`，`opacity <= 0.01f` 隐藏并清图；彻底零 `Bitmap` 分配与传输（根除 API 24–30 1MB Binder 超限风险）。
 
 ---
 
@@ -353,7 +353,7 @@
 
 ## 13. 配置页与同构预览 (`WidgetSettingsPage` / `DesktopWidgetPreview`)
 
-- **路由过渡与 Isolate 预计算**：混入 `RouteSettledStateMixin`，260ms 动画未落稳或 `!_snapshotsInitialized` 时显 `PreviewSettingsTransitionPlaceholder`；`didChangeDependencies` 调 `runInBackground(() => computeWidgetSettingsSnapshots(clock, realInput))`；动画中变更暂存 `_pendingRealSnapshotRefresh`/`_pendingPinnedCounts`，落稳后挂载。`_applyInitialSampleToggle`：已登录且今日/本周非空默认「实时课表」，否则「示例课表」。
+- **路由过渡与 Isolate 预计算**：混入 `RouteSettledStateMixin`，Frame 0 直接 O(1) 复用 `widgetService.lastSnapshot` 渲染预览舞台（零骨架、零主线程同步 `buildSnapshot()`），并在 `initState` 立即启动 `runInBackground(() => computeWidgetSettingsSnapshots(clock, realInput))`；260ms 滑入未落稳时暂存 `_pendingSnapshots` 与 `_dirtyWhileUnsettled`，待 `onRouteSettled()` 统一提交并触发置顶数查询。首次就绪且用户未手动切换时：已登录且今日/本周非空默认「实时课表」，否则「示例课表」。
 - **缓存与 60s 冷却**：`_cachedRealSnapshot` 仅在 `_computeSourceDataKey` (`preferencesLoaded, schedule, termStart, maxWeek, loadedAcademicTerm, scheduleOverlay.revision, timetables, exams, sectionCounts`) 变化，或 `AppLifecycleState.resumed` 跨天 / 距上次已满 **60 秒** (`_resumeSnapshotCooldown`) 时重建；切 Tab/尺寸/数据源、滚动、拖滑块时 `buildSnapshot()` 调用严格为 0。
 - **滑块交互**：`onChanged` 仅改 `_opacityDraft`/`_radiusDraft`/`_fontScaleDraft`（过默认值触 `maybeSliderDefaultHaptic`），`onChangeEnd` 调 `_commitStyle` 落盘并 `syncNow()`。共享 `TickedSliderTrackShape` 轨道高 `10dp`，默认值绘空心圆环 (`r=3.0dp`, 线宽 `1.6dp`)，其余实心点 (`r=1.4dp`)。
 - **`_ZOrderedRow`**：`_KindSegmentedHeader` 与 `_PresetStrip` (`Clip.none`) 用 `_RenderZOrderedFlex`/`_RenderZOrderedItem`，`PointerDown/Enter/Hover` 置 `elevatedChild` 最后绘制、最先命中，防 `TactileSurfaceButton` 缩放被裁剪。
@@ -411,5 +411,5 @@ flutter test test/widget_style_test.dart test/widget_planner_test.dart test/widg
 - **字体单位**：RemoteViews 用 `COMPLEX_UNIT_DIP`（XML 用 `dp`），Canvas 用 `density * fontScale`，Flutter 预览包 `TextScaler.noScaling`。
 - **透明与对比**：`<35%` 用 `lowOpacityFactor` 纯色插值（无文字阴影），两端同构；`0%` 隐背景、跳 `clipPath` 与 `cornerClearanceDp`。
 - **API 24–30 兼容**：圆角背景用 `applyRoundedBackground` 切 drawable（禁 `setBackgroundColor`）；竖条用 `applyVerticalBar` 不透明 RGB + `setImageAlpha`。
-- **周课表轻量化**：上下课闹钟 `includeWeek=false`；本周课表全量走纯原生 `RemoteViews` + 矢量 `<shape>`（零 `Bitmap` 分配），`addView` 前必先 `removeAllViews` 防重复叠加；非 `@RemoteView` 类（如裸 `<View>`）严禁进小组件 XML。
+- **三类小组件全量零位图**：上下课闹钟 `includeWeek=false`；今日/下一节/本周三类小组件统一走纯原生 `RemoteViews` + 6 档矢量 `<shape>`（零 `Bitmap` 分配），`addView` 前必先 `removeAllViews` 防重复叠加；非 `@RemoteView` 类（如裸 `<View>`）严禁进小组件 XML。
 - **滑块与预设**：`onChanged` 仅改草稿，`onChangeEnd` 才持久化并 `syncNow()`；预设不覆盖 `density`/`fontScale`/内容开关。

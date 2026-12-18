@@ -121,9 +121,8 @@ class FakeReminderGateway implements ReminderGateway {
   Future<bool> previewReminder({
     required String style,
     required int leadMinutes,
-    bool untilEnd = false,
   }) async {
-    previewRequests.add('$style|$leadMinutes|$untilEnd');
+    previewRequests.add('$style|$leadMinutes');
     return true;
   }
 

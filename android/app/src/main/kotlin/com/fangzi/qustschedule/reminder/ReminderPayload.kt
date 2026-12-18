@@ -33,8 +33,6 @@ data class ReminderPayload(
     val leadMinutes: Int,
     val fingerprint: String,
     val style: String,
-    /** 保留兼容字段，默认 false 即上课准时收起。 */
-    val fluidUntilEnd: Boolean,
     val events: List<ReminderEvent>,
 ) {
     companion object {
@@ -105,7 +103,6 @@ data class ReminderPayload(
                 leadMinutes = leadMinutes,
                 fingerprint = fingerprint,
                 style = style,
-                fluidUntilEnd = root.optBoolean("fluidUntilEnd", false),
                 events = events,
             )
         }

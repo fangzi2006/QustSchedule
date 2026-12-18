@@ -353,8 +353,16 @@ internal object WidgetStore {
         if (current != null && payloadJson == current.rawJson) {
             return current.model
         }
+        val prefs = context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val storedRaw = prefs.getString(KEY_SNAPSHOT, null)
+        if (storedRaw != null && payloadJson == storedRaw) {
+            val parsed = WidgetSnapshotModel.parse(payloadJson) ?: return null
+            snapshotCache = SnapshotCache(payloadJson, parsed)
+            return parsed
+        }
         val parsed = WidgetSnapshotModel.parse(payloadJson) ?: return null
-        val existing = current?.model ?: loadSnapshot(context)
+        val existing = current?.model ?: storedRaw?.let { WidgetSnapshotModel.parse(it) }
         if (existing != null &&
             parsed.fingerprint.isNotEmpty() &&
             existing.fingerprint == parsed.fingerprint &&
@@ -363,13 +371,9 @@ internal object WidgetStore {
             snapshotCache = SnapshotCache(payloadJson, existing)
             return existing
         }
-        val prefs = context.applicationContext
-            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        if (prefs.getString(KEY_SNAPSHOT, null) != payloadJson) {
-            prefs.edit()
-                .putString(KEY_SNAPSHOT, payloadJson)
-                .commit()
-        }
+        prefs.edit()
+            .putString(KEY_SNAPSHOT, payloadJson)
+            .commit()
         snapshotCache = SnapshotCache(payloadJson, parsed)
         return parsed
     }

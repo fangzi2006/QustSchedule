@@ -606,7 +606,7 @@ void main() {
       await tester.tap(find.text('立即显示通知'));
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 3));
-      expect(rig.gateway.previewRequests, <String>['banner|10|false']);
+      expect(rig.gateway.previewRequests, <String>['banner|10']);
 
       await tester.tap(find.text('5 秒后测试提醒'));
       await tester.pumpAndSettle();

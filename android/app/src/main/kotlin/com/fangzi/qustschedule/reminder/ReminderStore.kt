@@ -35,6 +35,39 @@ class ReminderStore(context: Context) {
             .commit()
     }
 
+    /**
+     * 将单次 sync 的 payload、闹钟账本、精确闹钟快照与脏标记合并为一次原子 `commit()`，
+     * 避免 3 次独立同步写盘造成的多余磁盘 fsync 与中间不一致窗口。
+     */
+    fun commitSyncState(
+        json: String,
+        payload: ReminderPayload,
+        alarmCodes: Collection<Int>,
+        clearDirty: Boolean,
+        exactAllowed: Boolean,
+        legacyDismissCleaned: Boolean = true,
+    ) {
+        val editor = prefs.edit()
+            .putString(KEY_PAYLOAD_JSON, json)
+            .putString(KEY_FINGERPRINT, payload.fingerprint)
+            .putLong(KEY_PAYLOAD_AT_MS, System.currentTimeMillis())
+            .putInt(KEY_LEAD_MINUTES, payload.leadMinutes)
+            .putString(KEY_STYLE, payload.style)
+            .putString(KEY_ALARM_CODES, alarmCodes.distinct().joinToString(","))
+            .putBoolean(KEY_EXACT_ALLOWED, exactAllowed)
+            .putBoolean(KEY_LEGACY_DISMISS_CLEANED, legacyDismissCleaned)
+        if (clearDirty) {
+            editor.putBoolean(KEY_DIRTY, false)
+        }
+        editor.commit()
+    }
+
+    fun lastExactAllowed(): Boolean? =
+        if (prefs.contains(KEY_EXACT_ALLOWED)) prefs.getBoolean(KEY_EXACT_ALLOWED, false) else null
+
+    fun isLegacyDismissCleaned(): Boolean =
+        prefs.getBoolean(KEY_LEGACY_DISMISS_CLEANED, false)
+
     fun loadPayloadJson(): String? = prefs.getString(KEY_PAYLOAD_JSON, null)
 
     /** 解析失败返回 null（保留原文，避免脏数据把旧 payload 覆盖掉）。 */
@@ -112,6 +145,7 @@ class ReminderStore(context: Context) {
             .remove(KEY_STYLE)
             .remove(KEY_ALARM_CODES)
             .remove(KEY_DIRTY)
+            .remove(KEY_EXACT_ALLOWED)
             .commit()
     }
 
@@ -126,5 +160,7 @@ class ReminderStore(context: Context) {
         const val KEY_STYLE = "style"
         const val KEY_ALARM_CODES = "alarm_codes"
         const val KEY_DIRTY = "dirty"
+        const val KEY_EXACT_ALLOWED = "exact_allowed"
+        const val KEY_LEGACY_DISMISS_CLEANED = "legacy_dismiss_cleaned"
     }
 }

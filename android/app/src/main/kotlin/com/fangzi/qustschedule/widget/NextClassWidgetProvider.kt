@@ -95,13 +95,12 @@ class NextClassWidgetProvider : AppWidgetProvider() {
 
             val layoutId = if (isStrip) R.layout.widget_next_wide else R.layout.widget_next
             val views = RemoteViews(context.packageName, layoutId)
-            if (style.backgroundOpacity <= 0.01f) {
-                views.setViewVisibility(R.id.widget_next_bg, View.GONE)
-            } else {
-                views.setViewVisibility(R.id.widget_next_bg, View.VISIBLE)
-                val bgBitmap = WidgetBackgroundRenderer.render(context, style, theme, wDp, hDp)
-                views.setImageViewBitmap(R.id.widget_next_bg, bgBitmap)
-            }
+            WidgetBackgroundRenderer.applyCardBackground(
+                views = views,
+                viewId = R.id.widget_next_bg,
+                style = style,
+                theme = theme,
+            )
 
             val density = context.resources.displayMetrics.density
             fun dpPx(v: Float): Int = (v * density).roundToInt()

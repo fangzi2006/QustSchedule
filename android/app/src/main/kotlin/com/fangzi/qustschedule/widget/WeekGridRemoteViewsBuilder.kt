@@ -1,7 +1,6 @@
 package com.fangzi.qustschedule.widget
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.Layout
@@ -75,15 +74,12 @@ internal object WeekGridRemoteViewsBuilder {
         fun dpPx(v: Float): Int = (v * density).roundToInt()
 
         val hasVisibleCard = style.backgroundOpacity > 0.01f
-        if (hasVisibleCard) {
-            views.setViewVisibility(android.R.id.background, View.VISIBLE)
-            views.setImageViewResource(android.R.id.background, cardShapeDrawableRes(style.cornerRadius))
-            views.setInt(android.R.id.background, "setColorFilter", theme.surfaceColor or 0xFF000000.toInt())
-            views.setInt(android.R.id.background, "setImageAlpha", Color.alpha(theme.surfaceColor))
-        } else {
-            views.setViewVisibility(android.R.id.background, View.GONE)
-            views.setImageViewResource(android.R.id.background, 0)
-        }
+        WidgetBackgroundRenderer.applyCardBackground(
+            views = views,
+            viewId = android.R.id.background,
+            style = style,
+            theme = theme,
+        )
 
         val compact = style.density == "compact"
         val clearance = WidgetBackgroundRenderer.cornerClearanceDp(style)
@@ -655,18 +651,6 @@ internal object WeekGridRemoteViewsBuilder {
         4 -> R.layout.widget_week_cluster_w4
         5 -> R.layout.widget_week_cluster_w5
         else -> R.layout.widget_week_cluster_w6
-    }
-
-    private fun cardShapeDrawableRes(cornerRadiusDp: Float): Int {
-        val bucket = ((cornerRadiusDp - 8f) / 4f).roundToInt().coerceIn(0, 5)
-        return when (bucket) {
-            0 -> R.drawable.widget_week_card_r8
-            1 -> R.drawable.widget_week_card_r12
-            2 -> R.drawable.widget_week_card_r16
-            3 -> R.drawable.widget_week_card_r20
-            4 -> R.drawable.widget_week_card_r24
-            else -> R.drawable.widget_week_card_r28
-        }
     }
 
     private data class BlockPlan(

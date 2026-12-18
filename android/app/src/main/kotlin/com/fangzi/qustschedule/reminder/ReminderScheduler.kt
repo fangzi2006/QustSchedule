@@ -48,15 +48,16 @@ class ReminderScheduler(context: Context) {
      * @param fromFlutter true = Dart 按当前时钟重新规划的结果，可清 dirty；
      *   false = 开机/每日自愈恢复旧 payload，用户的时钟可能已变，dirty 留给
      *   下次 App 打开处理。
+     * @param forceRearm true = 强制原地重挂窗口内全部事件（用于重启/覆盖安装/
+     *   改时间时区/精确闹钟权限变化/过时闹钟自愈）；false = 启用事件差分跳过已完整挂载的未变事件。
      */
     fun sync(
         payload: ReminderPayload,
         rawJson: String,
         fromFlutter: Boolean,
+        forceRearm: Boolean = false,
     ): ReminderSyncOutcome = synchronized(LOCK) {
         ReminderNotifier.ensureAllChannels(appContext)
-        store.savePayload(rawJson, payload)
-        if (fromFlutter) store.clearDirty()
 
         // 形态切回横幅，或 payload 里已没有正在上的课：流体云立刻收摊。
         if (payload.style != ReminderPayload.STYLE_FLUID) {
@@ -64,27 +65,70 @@ class ReminderScheduler(context: Context) {
         }
 
         val now = System.currentTimeMillis()
-        val armUntilMs = now + SYSTEM_ALARM_WINDOW_MS
-        val previous = store.alarmCodes().toSet()
-        val desired = LinkedHashMap<Int, ReminderEvent>()
-        val windowCodes = HashSet<Int>()
-        for (event in payload.events) {
-            val code = requestCodeFor(event.id)
-            windowCodes.add(code)
-            if (event.remindAtMs > now + MIN_LEAD_MS && event.remindAtMs <= armUntilMs) {
-                desired[code] = event
+        val manager = appContext.getSystemService(AlarmManager::class.java)
+        var exactAllowed = ReminderPermissions.canScheduleExactAlarms(appContext)
+        val previousPayload = store.loadPayload()
+        val previousCodes = store.alarmCodes().toSet()
+        val previousExact = store.lastExactAllowed()
+        val wasDirty = store.isDirty()
+        val cleanLegacyDismiss = !store.isLegacyDismissCleaned()
+
+        val plan = computeSyncPlan(
+            payload = payload,
+            nowMs = now,
+            previousPayload = previousPayload,
+            previousCodes = previousCodes,
+            previousExact = previousExact,
+            currentExact = exactAllowed,
+            wasDirty = wasDirty,
+            forceRearm = forceRearm,
+        )
+
+        // 账本差分：上次排过但这次不需要的（含换表/删课/窗口外残留）全部撤掉。
+        if (manager != null) {
+            for (code in plan.toCancel) {
+                cancel(manager, code, cleanLegacyDismiss = cleanLegacyDismiss)
             }
         }
 
-        // 账本差分：上次排过但这次不需要的（含换表/删课/窗口外残留）全部撤掉。
-        for (code in (previous + windowCodes) - desired.keys) cancel(code)
-
-        val armed = LinkedHashSet<Int>()
+        val armed = LinkedHashSet<Int>(plan.desired.size)
         var scheduled = 0
         var nextTriggerMs: Long? = null
         var coverageEndMs: Long? = null
-        for ((code, event) in desired) {
-            if (!arm(code, event, payload.fingerprint)) {
+        var reusedCount = 0
+        val contentIntent = if (manager != null && exactAllowed) {
+            ReminderNotifier.contentIntent(appContext)
+        } else {
+            null
+        }
+
+        for ((code, event) in plan.desired) {
+            val canReuse = code in plan.keptCandidates &&
+                manager != null &&
+                hasReminderOperation(code)
+            if (canReuse) {
+                armed.add(code)
+                scheduled++
+                reusedCount++
+                if (nextTriggerMs == null) nextTriggerMs = event.remindAtMs
+                coverageEndMs = event.startMs
+                continue
+            }
+            val armResult = if (manager != null) {
+                arm(
+                    manager = manager,
+                    code = code,
+                    event = event,
+                    fingerprint = payload.fingerprint,
+                    exactAllowed = exactAllowed,
+                    contentIntent = contentIntent,
+                    cleanLegacyDismiss = cleanLegacyDismiss,
+                )
+            } else {
+                ArmResult(armed = false, exactUsed = exactAllowed)
+            }
+            exactAllowed = armResult.exactUsed
+            if (!armResult.armed) {
                 Log.e(TAG, "drop event ${event.id}: cannot schedule")
                 continue
             }
@@ -93,13 +137,23 @@ class ReminderScheduler(context: Context) {
             if (nextTriggerMs == null) nextTriggerMs = event.remindAtMs
             coverageEndMs = event.startMs
         }
-        store.setAlarmCodes(armed)
-        armDailyResync()
 
-        val exactAllowed = ReminderPermissions.canScheduleExactAlarms(appContext)
+        // 单次原子 commit：同时写入 payload、账本、精确闹钟状态、遗留清理标记与（可选）清 dirty。
+        store.commitSyncState(
+            json = rawJson,
+            payload = payload,
+            alarmCodes = armed,
+            clearDirty = fromFlutter,
+            exactAllowed = exactAllowed,
+            legacyDismissCleaned = true,
+        )
+        if (manager != null) {
+            armDailyResync(manager, exactAllowed)
+        }
+
         Log.i(
             TAG,
-            "sync scheduled=$scheduled/${payload.events.size} " +
+            "sync scheduled=$scheduled/${payload.events.size} reused=$reusedCount " +
                 "style=${payload.style} exact=$exactAllowed " +
                 "lead=${payload.leadMinutes} fp=${payload.fingerprint}",
         )
@@ -115,9 +169,14 @@ class ReminderScheduler(context: Context) {
     /** 取消全部（关闭提醒 / 退出登录）：闹钟、账本、通知/卡片、payload 一起清。 */
     fun cancelAll() {
         synchronized(LOCK) {
-            for (code in store.alarmCodes()) cancel(code)
-            store.clearAlarmCodes()
-            cancelDailyResync()
+            val manager = appContext.getSystemService(AlarmManager::class.java)
+            if (manager != null) {
+                val cleanLegacy = !store.isLegacyDismissCleaned()
+                for (code in store.alarmCodes()) {
+                    cancel(manager, code, cleanLegacyDismiss = cleanLegacy)
+                }
+                cancelDailyResync(manager)
+            }
             ReminderNotifier.cancelBanner(appContext)
             ReminderFluidService.stop(appContext)
             store.clear()
@@ -126,7 +185,7 @@ class ReminderScheduler(context: Context) {
     }
 
     /** 只用已保存的 payload 重排（开机、覆盖安装、每日 00:05 自愈）。 */
-    fun rescheduleFromStore(): ReminderSyncOutcome? = synchronized(LOCK) {
+    fun rescheduleFromStore(forceRearm: Boolean = false): ReminderSyncOutcome? = synchronized(LOCK) {
         val json = store.loadPayloadJson()
         if (json == null) {
             Log.i(TAG, "reschedule skipped: no payload")
@@ -137,7 +196,7 @@ class ReminderScheduler(context: Context) {
             Log.w(TAG, "reschedule skipped: payload invalid")
             return null
         }
-        return sync(payload, json, fromFlutter = false)
+        return sync(payload, json, fromFlutter = false, forceRearm = forceRearm)
     }
 
     /**
@@ -148,9 +207,13 @@ class ReminderScheduler(context: Context) {
      */
     fun topUpWindowFromStore(): Int = synchronized(LOCK) {
         val payload = store.loadPayload() ?: return 0
+        val manager = appContext.getSystemService(AlarmManager::class.java) ?: return 0
         val now = System.currentTimeMillis()
         val armUntilMs = now + SYSTEM_ALARM_WINDOW_MS
         val armed = store.alarmCodes().toMutableSet()
+        var exactAllowed = ReminderPermissions.canScheduleExactAlarms(appContext)
+        val contentIntent = if (exactAllowed) ReminderNotifier.contentIntent(appContext) else null
+        val cleanLegacy = !store.isLegacyDismissCleaned()
         var added = 0
         for (event in payload.events) {
             if (event.remindAtMs <= now + MIN_LEAD_MS || event.remindAtMs > armUntilMs) {
@@ -158,7 +221,17 @@ class ReminderScheduler(context: Context) {
             }
             val code = requestCodeFor(event.id)
             if (armed.contains(code)) continue
-            if (arm(code, event, payload.fingerprint)) {
+            val result = arm(
+                manager = manager,
+                code = code,
+                event = event,
+                fingerprint = payload.fingerprint,
+                exactAllowed = exactAllowed,
+                contentIntent = contentIntent,
+                cleanLegacyDismiss = cleanLegacy,
+            )
+            exactAllowed = result.exactUsed
+            if (result.armed) {
                 armed.add(code)
                 added++
             }
@@ -183,8 +256,21 @@ class ReminderScheduler(context: Context) {
     ): Boolean = synchronized(LOCK) {
         val now = System.currentTimeMillis()
         if (event.remindAtMs <= now + MIN_LEAD_MS) return false
+        val manager = appContext.getSystemService(AlarmManager::class.java) ?: return false
+        val exactAllowed = ReminderPermissions.canScheduleExactAlarms(appContext)
+        val contentIntent = if (exactAllowed) ReminderNotifier.contentIntent(appContext) else null
         val code = requestCodeFor(event.id)
-        if (!arm(code, event, fingerprint, earlyRearmCount = attempt)) {
+        val result = arm(
+            manager = manager,
+            code = code,
+            event = event,
+            fingerprint = fingerprint,
+            exactAllowed = exactAllowed,
+            contentIntent = contentIntent,
+            earlyRearmCount = attempt,
+            cleanLegacyDismiss = false,
+        )
+        if (!result.armed) {
             Log.e(TAG, "rearmEarly failed id=${event.id} attempt=$attempt")
             return false
         }
@@ -275,26 +361,33 @@ class ReminderScheduler(context: Context) {
     // 内部
     // -------------------------------------------------------------------------
 
+    private data class ArmResult(
+        val armed: Boolean,
+        val exactUsed: Boolean,
+    )
+
     private fun arm(
+        manager: AlarmManager,
         code: Int,
         event: ReminderEvent,
         fingerprint: String,
+        exactAllowed: Boolean,
+        contentIntent: PendingIntent?,
         earlyRearmCount: Int = 0,
-    ): Boolean {
-        val manager = appContext.getSystemService(AlarmManager::class.java)
-            ?: return false
+        cleanLegacyDismiss: Boolean = false,
+    ): ArmResult {
         // 修改提前量/课表重排同一槽位时，先撤销旧闹钟并作废旧 PendingIntent，
         // 避免部分国产 ROM 对同 requestCode 的 setAlarmClock 原地覆盖保留旧触发时间。
         cancelReminderOperation(manager, code)
         val operation = pendingIntent(code, event, fingerprint, earlyRearmCount)
-        var exact = ReminderPermissions.canScheduleExactAlarms(appContext)
+        var exact = exactAllowed
         var armed = false
         while (true) {
             try {
                 if (exact) {
                     val info = AlarmManager.AlarmClockInfo(
                         event.remindAtMs,
-                        ReminderNotifier.contentIntent(appContext),
+                        contentIntent ?: ReminderNotifier.contentIntent(appContext),
                     )
                     manager.setAlarmClock(info, operation)
                 } else {
@@ -309,7 +402,7 @@ class ReminderScheduler(context: Context) {
             } catch (error: SecurityException) {
                 if (!exact) {
                     Log.e(TAG, "arm denied code=$code", error)
-                    return false
+                    return ArmResult(armed = false, exactUsed = false)
                 }
                 // 权限刚被收回：降级重试一次，绝不崩溃。
                 Log.w(TAG, "exact denied, fallback to allow-while-idle")
@@ -317,19 +410,37 @@ class ReminderScheduler(context: Context) {
             }
         }
 
-        // 清理旧版本遗留的开课收起闹钟（新版本由系统 setTimeoutAfter / 流体云服务自停处理）。
-        cancelLegacyDismiss(manager, dismissCodeFor(event.id))
+        // 仅在首次升级尚未清理时清理旧版本遗留的开课收起闹钟，避免每次 sync 多打 N 次 IPC。
+        if (cleanLegacyDismiss) {
+            cancelLegacyDismiss(manager, dismissCodeFor(event.id))
+        }
 
-        return armed
+        return ArmResult(armed = armed, exactUsed = exact)
     }
 
-    private fun cancel(code: Int) {
-        val manager = appContext.getSystemService(AlarmManager::class.java)
-            ?: return
+    private fun cancel(
+        manager: AlarmManager,
+        code: Int,
+        cleanLegacyDismiss: Boolean,
+    ) {
         cancelReminderOperation(manager, code)
 
-        val dismissCode = (code and 0x3fffffff) or 0x40000000
-        cancelLegacyDismiss(manager, dismissCode)
+        if (cleanLegacyDismiss) {
+            val dismissCode = (code and 0x3fffffff) or 0x40000000
+            cancelLegacyDismiss(manager, dismissCode)
+        }
+    }
+
+    private fun hasReminderOperation(code: Int): Boolean {
+        val intent = Intent(appContext, ReminderReceiver::class.java).apply {
+            action = ReminderReceiver.ACTION_REMIND
+        }
+        return PendingIntent.getBroadcast(
+            appContext,
+            code,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        ) != null
     }
 
     private fun cancelReminderOperation(manager: AlarmManager, code: Int) {
@@ -368,10 +479,8 @@ class ReminderScheduler(context: Context) {
     }
 
     /** 每天 00:05 重挂一次自愈闹钟（一次性链，触发后再挂次日）。 */
-    private fun armDailyResync() {
-        val manager = appContext.getSystemService(AlarmManager::class.java)
-            ?: return
-        cancelDailyResync()
+    private fun armDailyResync(manager: AlarmManager, exactAllowed: Boolean) {
+        cancelDailyResync(manager)
         val target = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 5)
@@ -387,9 +496,8 @@ class ReminderScheduler(context: Context) {
             dailyResyncIntent(),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val exact = ReminderPermissions.canScheduleExactAlarms(appContext)
         try {
-            if (exact) {
+            if (exactAllowed) {
                 manager.setExactAndAllowWhileIdle(
                     AlarmManager.RTC_WAKEUP,
                     target.timeInMillis,
@@ -407,9 +515,7 @@ class ReminderScheduler(context: Context) {
         }
     }
 
-    private fun cancelDailyResync() {
-        val manager = appContext.getSystemService(AlarmManager::class.java)
-            ?: return
+    private fun cancelDailyResync(manager: AlarmManager) {
         cancelPendingAlarm(manager, RC_DAILY_RESYNC, dailyResyncIntent())
     }
 
@@ -466,6 +572,70 @@ class ReminderScheduler(context: Context) {
         internal fun requestCodeFor(eventId: String): Int {
             val raw = eventId.hashCode() and 0x3fffffff
             return if (raw < MIN_EVENT_REQUEST_CODE) raw + MIN_EVENT_REQUEST_CODE else raw
+        }
+
+        internal data class AlarmSyncPlan(
+            val desired: LinkedHashMap<Int, ReminderEvent>,
+            val toCancel: Set<Int>,
+            val keptCandidates: Set<Int>,
+        )
+
+        /**
+         * 纯函数计算本次 sync 的账本差分与可复用槽位：
+         * - 仅当 `!forceRearm && !wasDirty` 且指纹与精确闹钟权限均未变时，已在账本中且
+         *   `remindAtMs` 一致的事件才进入 [AlarmSyncPlan.keptCandidates]，运行时校验
+         *   `PendingIntent(FLAG_NO_CREATE)` 仍存活即可零 IPC 跳过重挂。
+         */
+        internal fun computeSyncPlan(
+            payload: ReminderPayload,
+            nowMs: Long,
+            previousPayload: ReminderPayload?,
+            previousCodes: Set<Int>,
+            previousExact: Boolean?,
+            currentExact: Boolean,
+            wasDirty: Boolean,
+            forceRearm: Boolean,
+        ): AlarmSyncPlan {
+            val armUntilMs = nowMs + SYSTEM_ALARM_WINDOW_MS
+            val desired = LinkedHashMap<Int, ReminderEvent>()
+            val windowCodes = HashSet<Int>(payload.events.size)
+            for (event in payload.events) {
+                val code = requestCodeFor(event.id)
+                windowCodes.add(code)
+                if (event.remindAtMs > nowMs + MIN_LEAD_MS && event.remindAtMs <= armUntilMs) {
+                    desired[code] = event
+                }
+            }
+            val toCancel = (previousCodes + windowCodes) - desired.keys
+
+            val canDiffReuse = !forceRearm &&
+                !wasDirty &&
+                previousPayload != null &&
+                previousPayload.fingerprint == payload.fingerprint &&
+                previousExact != null &&
+                previousExact == currentExact
+            val keptCandidates = if (canDiffReuse) {
+                val prevById = HashMap<String, ReminderEvent>(previousPayload.events.size)
+                for (prev in previousPayload.events) {
+                    prevById[prev.id] = prev
+                }
+                val kept = HashSet<Int>(desired.size)
+                for ((code, event) in desired) {
+                    val prev = prevById[event.id]
+                    if (code in previousCodes && prev != null && prev.remindAtMs == event.remindAtMs) {
+                        kept.add(code)
+                    }
+                }
+                kept
+            } else {
+                emptySet()
+            }
+
+            return AlarmSyncPlan(
+                desired = desired,
+                toCancel = toCancel,
+                keptCandidates = keptCandidates,
+            )
         }
 
         private const val RC_DAILY_RESYNC = 2001

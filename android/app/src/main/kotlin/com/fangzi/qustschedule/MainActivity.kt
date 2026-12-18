@@ -17,9 +17,13 @@ class MainActivity : FlutterActivity() {
     private var widgetBridge: WidgetBridge? = null
 
     /**
-     * 保持默认 RenderMode.surface（硬件直通 SurfaceView），同时将其置于 DecorView 之上，
-     * 避免默认 z=-2 在 DecorView 上打透明洞（Punch-Hole），导致从桌面小组件点开做交叉淡入时
-     * 浅色窗口底色被挖空、呈现内容「从暗变亮」的闪变。本应用无原生 PlatformView 浮层，安全可用。
+     * 按架构红线 Q5=A 保留默认 `RenderMode.surface`（硬件直通 SurfaceView）并调用 `setZOrderOnTop(true)`：
+     * - **收益**：避免默认 `z=-2` 在 `DecorView` 上打透明洞（Punch-Hole），消除从桌面小组件点开做
+     *   交叉淡入时浅色窗口底色被挖空、呈现内容「从暗变亮」的闪变。
+     * - **硬性边界**：仅在 `MainActivity` 内不存在任何原生 `PlatformView`、`WebView` 或叠加于 Flutter
+     *   之上的原生子 `View` 时安全（当前应用全量 UI 与预览均由纯 Flutter 渲染）；未来若在 `MainActivity`
+     *   引入任何原生 `PlatformView`/`WebView` 浮层，必须先移除此调用再切换兼容方案，否则 Flutter Surface
+     *   会遮挡原生子视图。
      */
     override fun onFlutterSurfaceViewCreated(flutterSurfaceView: FlutterSurfaceView) {
         super.onFlutterSurfaceViewCreated(flutterSurfaceView)

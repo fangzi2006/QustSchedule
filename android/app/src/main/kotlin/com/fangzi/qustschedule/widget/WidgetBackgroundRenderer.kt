@@ -3,21 +3,19 @@ package com.fangzi.qustschedule.widget
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.RectF
-import android.os.Build
+import android.graphics.Color
 import android.os.Bundle
+import android.view.View
+import android.widget.RemoteViews
+import com.fangzi.qustschedule.R
 import kotlin.math.roundToInt
 
 /**
- * 为 RemoteViews 类小组件绘制支持任意圆角与任意不透明度的动态背景图，
- * 同时提供与当前屏幕方向一致的真实尺寸解析（竖屏高取 MAX_HEIGHT、横屏宽取 MAX_WIDTH）。
+ * 为 RemoteViews 类小组件提供纯矢量零位图卡片背景绑定（6 档圆角 `<shape>` +
+ * `setColorFilter`/`setImageAlpha`，根除 API 24–30 1MB Binder 超限风险），
+ * 以及与当前屏幕方向一致的真实尺寸解析（竖屏高取 MAX_HEIGHT、横屏宽取 MAX_WIDTH）。
  */
 internal object WidgetBackgroundRenderer {
-
-    private const val MAX_BG_DIMENSION_PX = 1080
 
     fun resolveSizeDp(
         context: Context,
@@ -53,64 +51,36 @@ internal object WidgetBackgroundRenderer {
     fun cornerClearanceDp(style: WidgetStyleData): Float =
         if (style.backgroundOpacity <= 0.01f) 0f else style.cornerRadius * 0.30f
 
-    fun render(
-        context: Context,
-        style: WidgetStyleData,
-        theme: ResolvedWidgetTheme,
-        widthDp: Int,
-        heightDp: Int,
-    ): Bitmap {
-        val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
-        val rawW = (widthDp.coerceAtLeast(60) * density).roundToInt()
-        val rawH = (heightDp.coerceAtLeast(48) * density).roundToInt()
-        val maxEdge = maxOf(rawW, rawH)
-        val scale = if (maxEdge > MAX_BG_DIMENSION_PX) {
-            MAX_BG_DIMENSION_PX.toFloat() / maxEdge.toFloat()
-        } else {
-            1f
+    /** 将 `[8, 28]dp` 圆角量化至 6 档纯矢量 `<shape>`（8/12/16/20/24/28dp）。 */
+    internal fun cardShapeDrawableRes(cornerRadiusDp: Float): Int {
+        val bucket = ((cornerRadiusDp - 8f) / 4f).roundToInt().coerceIn(0, 5)
+        return when (bucket) {
+            0 -> R.drawable.widget_week_card_r8
+            1 -> R.drawable.widget_week_card_r12
+            2 -> R.drawable.widget_week_card_r16
+            3 -> R.drawable.widget_week_card_r20
+            4 -> R.drawable.widget_week_card_r24
+            else -> R.drawable.widget_week_card_r28
         }
-        val pxW = (rawW * scale).roundToInt().coerceAtLeast(48)
-        val pxH = (rawH * scale).roundToInt().coerceAtLeast(40)
-        val effectiveDensity = density * scale
-
-        val mutable = Bitmap.createBitmap(pxW, pxH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(mutable)
-        if (style.backgroundOpacity > 0.01f) {
-            val radiusPx = minOf(style.cornerRadius * effectiveDensity, minOf(pxW, pxH) * 0.5f)
-            val strokePx = (1f * effectiveDensity).coerceAtLeast(1f)
-            val halfStroke = strokePx * 0.5f
-            val rect = RectF(halfStroke, halfStroke, pxW - halfStroke, pxH - halfStroke)
-
-            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                this.style = Paint.Style.FILL
-                color = theme.surfaceColor
-            }
-            canvas.drawRoundRect(rect, radiusPx, radiusPx, fillPaint)
-
-            if (theme.borderColor != 0) {
-                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    this.style = Paint.Style.STROKE
-                    strokeWidth = strokePx
-                    color = theme.borderColor
-                }
-                canvas.drawRoundRect(rect, radiusPx, radiusPx, borderPaint)
-            }
-        }
-        return toImmutableAshmemFriendly(mutable)
     }
 
-    internal fun toImmutableAshmemFriendly(mutable: Bitmap): Bitmap {
-        val immutable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            mutable.asShared()
+    /**
+     * 为任意小组件底卡 ImageView 绑定纯矢量 `<shape>` + 主题着色与不透明度（零 Bitmap 分配）。
+     */
+    fun applyCardBackground(
+        views: RemoteViews,
+        viewId: Int,
+        style: WidgetStyleData,
+        theme: ResolvedWidgetTheme,
+    ) {
+        if (style.backgroundOpacity > 0.01f) {
+            views.setViewVisibility(viewId, View.VISIBLE)
+            views.setImageViewResource(viewId, cardShapeDrawableRes(style.cornerRadius))
+            views.setInt(viewId, "setColorFilter", theme.surfaceColor or 0xFF000000.toInt())
+            views.setInt(viewId, "setImageAlpha", Color.alpha(theme.surfaceColor))
         } else {
-            mutable.copy(Bitmap.Config.ARGB_8888, false)
+            views.setViewVisibility(viewId, View.GONE)
+            views.setImageViewResource(viewId, 0)
         }
-        if (immutable != null && immutable !== mutable) {
-            mutable.recycle()
-            immutable.prepareToDraw()
-            return immutable
-        }
-        mutable.prepareToDraw()
-        return mutable
     }
 }

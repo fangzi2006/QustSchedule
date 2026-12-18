@@ -54,21 +54,26 @@ class WidgetSettingsPage extends StatefulWidget {
 }
 
 class _WidgetSettingsPageState extends State<WidgetSettingsPage>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, RouteSettledStateMixin {
   late DesktopWidgetKind _selectedKind = widget.initialKind;
   PreviewWallpaper _wallpaper = PreviewWallpaper.softLight;
   bool _todayNarrow = false;
   bool _nextWide = false;
   bool _useSampleData = true;
+  bool _userToggledSample = false;
 
-  // 缓存真实快照与黄金示例快照（已优化至 <1ms），在 initState 一次性算完，
-  // 第 0 帧直接构建完整预览舞台并缓存在路由 RepaintBoundary 中，
-  // 260ms 滑入全程 0 骨架、0 写死等待、0 整页 setState。
-  bool _snapshotsInitialized = false;
+  // 真实快照与黄金示例快照经后台 Isolate（computeWidgetSettingsSnapshots）异步计算，
+  // 第 0 帧直接复用已有 lastSnapshot 渲染预览舞台（零骨架、零 UI 线程同步投影），
+  // 入场滑行中途产生的计算结果与源数据变更统一延后至路由落稳后提交。
+  bool _snapshotsReady = false;
   WidgetSnapshot? _cachedRealSnapshot;
   WidgetSnapshot? _cachedSampleSnapshot;
   DateTime? _sampleClock;
   Object? _lastDataKey;
+  int _snapshotEpoch = 0;
+  bool _dirtyWhileUnsettled = false;
+  ({WidgetSnapshot sample, WidgetSnapshot? real, DateTime sampleClock})?
+  _pendingSnapshots;
 
   // 滑块局部草稿，拖动期间不触发写盘和跨通道同步。
   double? _opacityDraft;
@@ -77,7 +82,6 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
 
   bool _pinning = false;
   int _pinnedEpoch = 0;
-  RouteSettledHandle? _settledHandle;
   bool _pinnedInitScheduled = false;
   final ValueNotifier<Map<DesktopWidgetKind, int>> _pinnedCounts =
       ValueNotifier<Map<DesktopWidgetKind, int>>(
@@ -105,24 +109,48 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
     _sourceDataListenable.addListener(_onSourceDataChanged);
     widget.widgetService.livePinnedCounts.addListener(_onLivePinnedCounts);
 
-    _ensureSnapshotsInitializedSync();
+    // O(1) 复用服务层已有缓存作为首帧种子，完整快照在后台 Isolate 计算。
+    _cachedRealSnapshot = widget.widgetService.lastSnapshot;
+    _useSampleData = !_hasRealSnapshotContent(_cachedRealSnapshot);
+    unawaited(_loadSnapshotsInBackground(force: true));
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (!_pinnedInitScheduled && isRouteSettled) {
+      _pinnedInitScheduled = true;
+      scheduleMicrotask(() {
+        if (!mounted) return;
+        unawaited(widget.widgetService.ensureLivePinnedUpdates());
+        unawaited(_refreshPinnedCounts());
+      });
+    }
+  }
+
+  @override
+  void onRouteSettled() {
     if (!_pinnedInitScheduled) {
       _pinnedInitScheduled = true;
-      // 仅将异步原生 MethodChannel 查询延后到路由落稳后执行，避免滑入中途触发重建；
-      // 页面主体与预览舞台在 Frame 0 直接渲染，无骨架等待。
-      _settledHandle = scheduleAfterRouteSettled(
-        context: context,
-        isMounted: () => mounted,
-        task: () {
-          unawaited(widget.widgetService.ensureLivePinnedUpdates());
-          unawaited(_refreshPinnedCounts());
-        },
-      );
+      unawaited(widget.widgetService.ensureLivePinnedUpdates());
+      unawaited(_refreshPinnedCounts());
+    }
+    final pending = _pendingSnapshots;
+    if (pending != null) {
+      _pendingSnapshots = null;
+      if (mounted) {
+        setState(() {
+          _applyComputedSnapshots(
+            sample: pending.sample,
+            real: pending.real,
+            sampleClock: pending.sampleClock,
+          );
+        });
+      }
+    }
+    if (_dirtyWhileUnsettled) {
+      _dirtyWhileUnsettled = false;
+      unawaited(_loadSnapshotsInBackground(force: true));
     }
   }
 
@@ -150,7 +178,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      if (_snapshotsInitialized) {
+      if (_snapshotsReady) {
         final now = DateTime.now();
         final last = _lastRealSnapshotAt;
         final dataChanged = _computeSourceDataKey() != _lastDataKey;
@@ -161,8 +189,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
             last.day != now.day ||
             now.difference(last) >= _resumeSnapshotCooldown;
         if (dataChanged || cooldownExpired) {
-          _refreshRealSnapshotCache(force: true);
-          if (mounted) setState(() {});
+          unawaited(_loadSnapshotsInBackground(force: true));
         }
       }
       unawaited(_refreshPinnedCounts());
@@ -171,8 +198,8 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
 
   @override
   void dispose() {
-    _settledHandle?.cancel();
-    _settledHandle = null;
+    _snapshotEpoch++;
+    _pendingSnapshots = null;
     _sourceDataListenable.removeListener(_onSourceDataChanged);
     widget.widgetService.livePinnedCounts.removeListener(_onLivePinnedCounts);
     WidgetsBinding.instance.removeObserver(this);
@@ -187,26 +214,53 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
       snap.weeks.isNotEmpty &&
       (snap.days.first.items.isNotEmpty || snap.weeks.first.blocks.isNotEmpty);
 
-  void _applyInitialSampleToggle() {
-    _useSampleData = !_hasRealSnapshotContent(_cachedRealSnapshot);
-  }
-
-  void _ensureSampleSnapshot() {
-    if (_cachedSampleSnapshot != null) return;
-    final clock = samplePreviewClock();
-    _sampleClock = clock;
-    _cachedSampleSnapshot = buildSampleWidgetSnapshot(reference: clock);
-  }
-
-  void _ensureSnapshotsInitializedSync() {
-    if (_snapshotsInitialized) return;
-    _snapshotsInitialized = true;
-    _refreshRealSnapshotCache(force: true);
-    _applyInitialSampleToggle();
-    // 首帧仅构建实际展示的那份快照；已登录有课表时示例快照延后至用户切换时按需生成。
-    if (_useSampleData) {
-      _ensureSampleSnapshot();
+  void _applyComputedSnapshots({
+    required WidgetSnapshot sample,
+    required WidgetSnapshot? real,
+    required DateTime sampleClock,
+  }) {
+    final hadReal = _hasRealSnapshotContent(_cachedRealSnapshot);
+    _sampleClock = sampleClock;
+    _cachedSampleSnapshot = sample;
+    _cachedRealSnapshot = real;
+    _lastRealSnapshotAt = DateTime.now();
+    final hasReal = _hasRealSnapshotContent(real);
+    if (!_snapshotsReady) {
+      _snapshotsReady = true;
+      if (!_userToggledSample) {
+        _useSampleData = !hasReal;
+      }
+    } else if (!hadReal && hasReal) {
+      _useSampleData = false;
     }
+  }
+
+  Future<void> _loadSnapshotsInBackground({bool force = false}) async {
+    final key = _computeSourceDataKey();
+    if (!force && key == _lastDataKey && _cachedSampleSnapshot != null) return;
+    _lastDataKey = key;
+    final epoch = ++_snapshotEpoch;
+    final clock = _sampleClock ?? samplePreviewClock();
+    final realInput = widget.widgetService.captureSnapshotInput();
+    final result = await runInBackground(
+      () => computeWidgetSettingsSnapshots(clock, realInput),
+    );
+    if (!mounted || epoch != _snapshotEpoch) return;
+    if (!isRouteSettled) {
+      _pendingSnapshots = (
+        sample: result.sample,
+        real: result.real,
+        sampleClock: clock,
+      );
+      return;
+    }
+    setState(() {
+      _applyComputedSnapshots(
+        sample: result.sample,
+        real: result.real,
+        sampleClock: clock,
+      );
+    });
   }
 
   Object _computeSourceDataKey() {
@@ -227,25 +281,12 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
     );
   }
 
-  void _refreshRealSnapshotCache({bool force = false}) {
-    final key = _computeSourceDataKey();
-    if (!force && key == _lastDataKey) return;
-    _lastDataKey = key;
-    _cachedRealSnapshot = widget.widgetService.buildSnapshot();
-    _lastRealSnapshotAt = DateTime.now();
-  }
-
   void _onSourceDataChanged() {
-    if (!_snapshotsInitialized) return;
-    final prevKey = _lastDataKey;
-    final hadReal = _hasRealSnapshotContent(_cachedRealSnapshot);
-    _refreshRealSnapshotCache();
-    if (!hadReal && _hasRealSnapshotContent(_cachedRealSnapshot)) {
-      _useSampleData = false;
+    if (!isRouteSettled) {
+      _dirtyWhileUnsettled = true;
+      return;
     }
-    if (mounted && prevKey != _lastDataKey) {
-      setState(() {});
-    }
+    unawaited(_loadSnapshotsInBackground());
   }
 
   void _commitOrQueuePinnedCounts(Map<DesktopWidgetKind, int> counts) {
@@ -405,9 +446,6 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
       listenable: widget.model.prefs.prefsNotifier,
       builder: (context, _) {
         final style = _effectiveStyle();
-        if (_useSampleData) {
-          _ensureSampleSnapshot();
-        }
         final previewSnapshot = _useSampleData
             ? _cachedSampleSnapshot
             : _cachedRealSnapshot;
@@ -478,8 +516,10 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
                 todayNarrow: _todayNarrow,
                 nextWide: _nextWide,
                 pinnedCounts: _pinnedCounts,
-                onToggleSampleData: (sample) =>
-                    setState(() => _useSampleData = sample),
+                onToggleSampleData: (sample) => setState(() {
+                  _userToggledSample = true;
+                  _useSampleData = sample;
+                }),
                 onSelectWallpaper: (wp) => setState(() => _wallpaper = wp),
                 onToggleTodayNarrow: (narrow) =>
                     setState(() => _todayNarrow = narrow),

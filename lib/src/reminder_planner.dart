@@ -77,9 +77,6 @@ enum ReminderStyle {
 /// 默认形态：横幅。开启流体云要额外消费一个前台服务，必须由用户显式选择。
 const ReminderStyle defaultReminderStyle = ReminderStyle.banner;
 
-/// 流体云卡片是否显示到下课（保留字段兼容，默认 false 即上课时刻准时收起）。
-const bool defaultReminderFluidUntilEnd = false;
-
 /// 一条待提醒的课程实例（某一天、某个节次）。
 ///
 /// 字段全部是原生能直接消费的原始类型：毫秒时间戳 + 展示用文本。
@@ -143,7 +140,6 @@ class ReminderPlan {
     required this.events,
     required this.leadMinutes,
     required this.style,
-    required this.fluidUntilEnd,
     required this.generatedAtMs,
     required this.fingerprint,
     required this.coverageEndMs,
@@ -155,7 +151,6 @@ class ReminderPlan {
     : events = const <CourseReminderEvent>[],
       leadMinutes = defaultReminderLeadMinutes,
       style = defaultReminderStyle,
-      fluidUntilEnd = defaultReminderFluidUntilEnd,
       generatedAtMs = 0,
       fingerprint = '',
       coverageEndMs = null,
@@ -169,9 +164,6 @@ class ReminderPlan {
 
   /// 提醒形态（横幅 / 流体云）。
   final ReminderStyle style;
-
-  /// 流体云是否显示到下课（false = 上课即收起）。
-  final bool fluidUntilEnd;
 
   /// 规划时刻。**不参与指纹**，否则每次重算都会"看起来变了"。
   final int generatedAtMs;
@@ -199,7 +191,6 @@ class ReminderPlan {
     'generatedAtMs': generatedAtMs,
     'leadMinutes': leadMinutes,
     'style': style.wireName,
-    'fluidUntilEnd': fluidUntilEnd,
     'fingerprint': fingerprint,
     'events': <Object?>[for (final event in events) event.toJson()],
   });
@@ -228,7 +219,6 @@ ReminderPlan planCourseReminders({
   ScheduleOverlay? overlay,
   String termId = '',
   ReminderStyle style = defaultReminderStyle,
-  bool fluidUntilEnd = defaultReminderFluidUntilEnd,
   int horizonDays = reminderHorizonDays,
   int maxEvents = reminderMaxEvents,
 }) {
@@ -365,12 +355,10 @@ ReminderPlan planCourseReminders({
     events: List<CourseReminderEvent>.unmodifiable(kept),
     leadMinutes: lead,
     style: style,
-    fluidUntilEnd: fluidUntilEnd,
     generatedAtMs: now.millisecondsSinceEpoch,
     fingerprint: reminderFingerprint(
       leadMinutes: lead,
       style: style,
-      fluidUntilEnd: fluidUntilEnd,
       events: kept,
     ),
     coverageEndMs: coverage,
@@ -402,12 +390,10 @@ String reminderFingerprint({
   required int leadMinutes,
   required List<CourseReminderEvent> events,
   ReminderStyle style = defaultReminderStyle,
-  bool fluidUntilEnd = defaultReminderFluidUntilEnd,
 }) {
   final sorted = events.toList()..sort((a, b) => a.id.compareTo(b.id));
   final buffer = StringBuffer(
-    'v$reminderPayloadVersion|lead$leadMinutes|style${style.wireName}'
-    '|untilEnd$fluidUntilEnd',
+    'v$reminderPayloadVersion|lead$leadMinutes|style${style.wireName}',
   );
   for (final event in sorted) {
     buffer

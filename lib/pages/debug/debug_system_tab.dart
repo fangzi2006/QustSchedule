@@ -34,7 +34,6 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                 overlay: model.scheduleOverlay.overlay,
                 termId: schedule.termId,
                 style: model.prefs.reminderStyle,
-                fluidUntilEnd: model.prefs.reminderFluidUntilEnd,
               )
             : null);
 

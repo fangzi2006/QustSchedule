@@ -108,7 +108,6 @@ class Preferences {
     bool reminderEnabled = false,
     int reminderLeadMinutes = defaultReminderLeadMinutes,
     ReminderStyle reminderStyle = defaultReminderStyle,
-    bool reminderFluidUntilEnd = defaultReminderFluidUntilEnd,
     String selectedUpdateProxy = defaultUpdateProxyUrl,
     List<String>? customUpdateProxies,
     bool autoCheckUpdate = defaultAutoCheckUpdate,
@@ -141,7 +140,6 @@ class Preferences {
        _reminderEnabled = reminderEnabled,
        _reminderLeadMinutes = clampReminderLead(reminderLeadMinutes),
        _reminderStyle = reminderStyle,
-       _reminderFluidUntilEnd = reminderFluidUntilEnd,
        _selectedUpdateProxy = selectedUpdateProxy.trim(),
        _customUpdateProxies = customUpdateProxies != null
            ? List<String>.from(customUpdateProxies)
@@ -222,9 +220,6 @@ class Preferences {
 
   /// 提醒形态：横幅 or 流体云（schema 10）。
   ReminderStyle _reminderStyle;
-
-  /// 流体云是否显示到下课（schema 11，默认 false = 上课即收起）。
-  bool _reminderFluidUntilEnd;
   String _selectedUpdateProxy;
   List<String> _customUpdateProxies;
   bool _autoCheckUpdate;
@@ -256,7 +251,6 @@ class Preferences {
     bool reminderEnabled = false,
     int reminderLeadMinutes = defaultReminderLeadMinutes,
     ReminderStyle reminderStyle = defaultReminderStyle,
-    bool reminderFluidUntilEnd = defaultReminderFluidUntilEnd,
     String selectedUpdateProxy = defaultUpdateProxyUrl,
     List<String>? customUpdateProxies,
     bool autoCheckUpdate = defaultAutoCheckUpdate,
@@ -283,7 +277,6 @@ class Preferences {
     reminderEnabled: reminderEnabled,
     reminderLeadMinutes: reminderLeadMinutes,
     reminderStyle: reminderStyle,
-    reminderFluidUntilEnd: reminderFluidUntilEnd,
     selectedUpdateProxy: selectedUpdateProxy,
     customUpdateProxies: customUpdateProxies,
     autoCheckUpdate: autoCheckUpdate,
@@ -399,7 +392,6 @@ class Preferences {
     var reminderEnabled = false;
     var reminderLeadMinutes = defaultReminderLeadMinutes;
     var reminderStyle = defaultReminderStyle;
-    var reminderFluidUntilEnd = defaultReminderFluidUntilEnd;
     var selectedUpdateProxy = defaultUpdateProxyUrl;
     var customUpdateProxies = <String>[];
     var autoCheckUpdate = defaultAutoCheckUpdate;
@@ -524,9 +516,6 @@ class Preferences {
       if (rawLead != null) reminderLeadMinutes = clampReminderLead(rawLead);
       // schema 10：提醒形态。缺字段 / 脏值一律按横幅。
       reminderStyle = ReminderStyle.parse(decoded['reminderStyle'] as String?);
-      // schema 11：流体云是否显示到下课。缺字段 = 默认（上课即收起）。
-      final rawUntilEnd = decoded['reminderFluidUntilEnd'];
-      if (rawUntilEnd is bool) reminderFluidUntilEnd = rawUntilEnd;
       // schema 12：软件更新设置。
       final rawSelectedProxy = decoded['selectedUpdateProxy'];
       final rawUpdateProxy = rawSelectedProxy is String
@@ -573,7 +562,6 @@ class Preferences {
       reminderEnabled: reminderEnabled,
       reminderLeadMinutes: reminderLeadMinutes,
       reminderStyle: reminderStyle,
-      reminderFluidUntilEnd: reminderFluidUntilEnd,
       selectedUpdateProxy: selectedUpdateProxy,
       customUpdateProxies: customUpdateProxies,
       autoCheckUpdate: autoCheckUpdate,
@@ -949,15 +937,6 @@ class Preferences {
     await _flush();
   }
 
-  /// 流体云卡片是否显示到下课（false = 上课即收起）。
-  bool get reminderFluidUntilEnd => _reminderFluidUntilEnd;
-
-  Future<void> setReminderFluidUntilEnd(bool value) async {
-    if (_reminderFluidUntilEnd == value) return;
-    _reminderFluidUntilEnd = value;
-    await _flush();
-  }
-
   // ---------------------------------------------------------------------------
   // 内置作息表补齐
   // ---------------------------------------------------------------------------
@@ -1138,7 +1117,6 @@ class Preferences {
     'reminderEnabled': _reminderEnabled,
     'reminderLeadMinutes': _reminderLeadMinutes,
     'reminderStyle': _reminderStyle.wireName,
-    'reminderFluidUntilEnd': _reminderFluidUntilEnd,
     'selectedUpdateProxy': _selectedUpdateProxy,
     'customUpdateProxies': _customUpdateProxies,
     'autoCheckUpdate': _autoCheckUpdate,

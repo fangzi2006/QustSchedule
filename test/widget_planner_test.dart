@@ -144,6 +144,16 @@ void main() {
       now: DateTime(2026, 9, 7, 11, 30),
     );
     expect(a.fingerprint, b.fingerprint);
+    // toPayloadJson 刻意剥离易变的 generatedAtMs，确保不同时刻同内容载荷逐字节一致，
+    // 让原生 WidgetStore 可 O(1) 字符串判等命中缓存。
+    expect(a.generatedAtMs, isNot(b.generatedAtMs));
+    expect(a.toPayloadJson(), b.toPayloadJson());
+    expect(
+      (jsonDecode(a.toPayloadJson()) as Map<String, Object?>).containsKey(
+        'generatedAtMs',
+      ),
+      isFalse,
+    );
 
     final c = buildWidgetSnapshot(
       termId: '2026-2027-1',

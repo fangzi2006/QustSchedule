@@ -282,15 +282,17 @@ class WidgetSnapshot {
 
   Map<String, Object?> toJson() => <String, Object?>{
     ..._canonicalBody(),
-    'generatedAtMs': generatedAtMs,
     'fingerprint': fingerprint,
   };
 
+  /// 序列化为下发给原生端的稳定载荷 JSON。
+  ///
+  /// 刻意不写入易变的 `generatedAtMs`，确保同内容/同样式快照在任意时刻序列化均逐字节一致，
+  /// 使 Android `WidgetStore.saveSnapshot()` 可通过 O(1) 字符串判等直接命中缓存与跳过磁盘 `.commit()`。
   String toPayloadJson() {
     final cached = _canonicalJson;
     if (cached != null && cached.length >= 2 && cached.endsWith('}')) {
       return '${cached.substring(0, cached.length - 1)},'
-          '"generatedAtMs":$generatedAtMs,'
           '"fingerprint":${jsonEncode(fingerprint)}}';
     }
     return jsonEncode(toJson());

@@ -55,4 +55,109 @@ class ReminderLogicTest {
             ),
         )
     }
+
+    @Test
+    fun computeSyncPlan_reusesUnchangedAlarmsAndInvalidatesOnChange() {
+        val now = 1_700_000_000_000L
+        val e1 = ReminderEvent(
+            id = "e_1",
+            name = "高等数学",
+            teacher = "张老师",
+            location = "101",
+            startMs = now + 3_600_000L,
+            endMs = now + 7_200_000L,
+            remindAtMs = now + 3_000_000L,
+            startPeriod = 1,
+            endPeriod = 2,
+            week = 1,
+        )
+        val e2 = ReminderEvent(
+            id = "e_2",
+            name = "大学物理",
+            teacher = "王老师",
+            location = "202",
+            startMs = now + 86_400_000L,
+            endMs = now + 90_000_000L,
+            remindAtMs = now + 85_800_000L,
+            startPeriod = 3,
+            endPeriod = 4,
+            week = 1,
+        )
+        val payload = ReminderPayload(
+            version = 1,
+            generatedAtMs = now,
+            leadMinutes = 10,
+            fingerprint = "fp-same",
+            style = ReminderPayload.STYLE_BANNER,
+            events = listOf(e1, e2),
+        )
+        val c1 = ReminderScheduler.requestCodeFor(e1.id)
+        val c2 = ReminderScheduler.requestCodeFor(e2.id)
+        val staleCode = ReminderScheduler.requestCodeFor("e_removed")
+
+        // 同指纹、同精确权限且非脏态：e1 已在账本且时间一致应进入 keptCandidates，
+        // e2 不在旧账本需新挂，staleCode 进入 toCancel。
+        val diffPlan = ReminderScheduler.computeSyncPlan(
+            payload = payload,
+            nowMs = now,
+            previousPayload = payload,
+            previousCodes = setOf(c1, staleCode),
+            previousExact = true,
+            currentExact = true,
+            wasDirty = false,
+            forceRearm = false,
+        )
+        assertEquals(setOf(c1, c2), diffPlan.desired.keys)
+        assertEquals(setOf(staleCode), diffPlan.toCancel)
+        assertEquals(setOf(c1), diffPlan.keptCandidates)
+
+        // 指纹变更 / 精确闹钟权限变更 / dirty / forceRearm 时必须清零 keptCandidates 强制重挂。
+        val changedFp = ReminderScheduler.computeSyncPlan(
+            payload = payload.copy(fingerprint = "fp-new"),
+            nowMs = now,
+            previousPayload = payload,
+            previousCodes = setOf(c1, c2),
+            previousExact = true,
+            currentExact = true,
+            wasDirty = false,
+            forceRearm = false,
+        )
+        assertTrue(changedFp.keptCandidates.isEmpty())
+
+        val changedExact = ReminderScheduler.computeSyncPlan(
+            payload = payload,
+            nowMs = now,
+            previousPayload = payload,
+            previousCodes = setOf(c1, c2),
+            previousExact = false,
+            currentExact = true,
+            wasDirty = false,
+            forceRearm = false,
+        )
+        assertTrue(changedExact.keptCandidates.isEmpty())
+
+        val dirtyPlan = ReminderScheduler.computeSyncPlan(
+            payload = payload,
+            nowMs = now,
+            previousPayload = payload,
+            previousCodes = setOf(c1, c2),
+            previousExact = true,
+            currentExact = true,
+            wasDirty = true,
+            forceRearm = false,
+        )
+        assertTrue(dirtyPlan.keptCandidates.isEmpty())
+
+        val forcedPlan = ReminderScheduler.computeSyncPlan(
+            payload = payload,
+            nowMs = now,
+            previousPayload = payload,
+            previousCodes = setOf(c1, c2),
+            previousExact = true,
+            currentExact = true,
+            wasDirty = false,
+            forceRearm = true,
+        )
+        assertTrue(forcedPlan.keptCandidates.isEmpty())
+    }
 }

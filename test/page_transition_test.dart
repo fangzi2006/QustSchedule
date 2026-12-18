@@ -1572,7 +1572,7 @@ void main() {
     );
 
     testWidgets(
-      'WidgetSettingsPage 首帧直出同步快照预览（零写死等待），DebugPage 滑入期间切换 Tab 落稳一致',
+      'WidgetSettingsPage 首帧直出预览并走后台快照计算（零主线程同步建快照），DebugPage 滑入期间切换 Tab 落稳一致',
       (tester) async {
         final model = _buildTransitionTestModel();
         await model.boot();
@@ -1626,15 +1626,18 @@ void main() {
           ),
         );
 
-        // 1. 推入 WidgetSettingsPage：initState 同步生成首个快照（<1ms），Frame 0 直接展示预览舞台
+        // 1. 推入 WidgetSettingsPage：initState 走后台 computeWidgetSettingsSnapshots，
+        //    Frame 0 零主线程同步 buildSnapshot 且直接展示预览舞台
         await tester.tap(find.text('push-widget-bg'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 80));
-        expect(widgetService.syncBuildCalls, 1);
+        expect(widgetService.syncBuildCalls, 0);
+        expect(widgetService.captureInputCalls, 1);
         expect(find.byType(DesktopWidgetPreview), findsOneWidget);
 
         await tester.pumpAndSettle();
-        expect(widgetService.syncBuildCalls, 1);
+        expect(widgetService.syncBuildCalls, 0);
+        expect(widgetService.captureInputCalls, 1);
         expect(find.byType(DesktopWidgetPreview), findsOneWidget);
 
         Navigator.of(tester.element(find.byType(WidgetSettingsPage))).pop();
