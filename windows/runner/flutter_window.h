@@ -24,7 +24,9 @@ class FlutterWindow : public Win32Window {
 
  private:
   void InitializeFlutter();
-  void RevealFlutterView();
+  void ArmRevealTimers(HWND hwnd);
+  void CancelRevealTimers(HWND hwnd);
+  void RevealFlutterView(bool triggered_by_fallback);
   void PaintSplash(HWND hwnd);
   void ResetSplashIcon();
 
@@ -36,6 +38,8 @@ class FlutterWindow : public Win32Window {
 
   bool flutter_initialized_ = false;
   bool flutter_revealed_ = false;
+  bool pending_reveal_on_restore_ = false;
+  std::shared_ptr<bool> callback_alive_ = std::make_shared<bool>(true);
   HICON splash_icon_ = nullptr;
   int splash_icon_size_ = 0;
 };

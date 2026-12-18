@@ -92,12 +92,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);
-  Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
   // Window title "QingKe KeBiaoTong" written with \u escapes: the MSVC project
   // compiles this file as the system ANSI code page (936 here) and treats
   // C4819 as an error, so raw non-ASCII bytes in this file break the build.
-  if (!window.Create(kAppWindowTitle, origin, size)) {
+  if (!window.Create(kAppWindowTitle, size, show_command)) {
     ::CoUninitialize();
     if (single_instance_mutex != nullptr) {
       ::ReleaseMutex(single_instance_mutex);

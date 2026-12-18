@@ -13,9 +13,9 @@
 class Win32Window {
  public:
   struct Point {
-    unsigned int x;
-    unsigned int y;
-    Point(unsigned int x, unsigned int y) : x(x), y(y) {}
+    int x;
+    int y;
+    Point(int x, int y) : x(x), y(y) {}
   };
 
   struct Size {
@@ -28,16 +28,23 @@ class Win32Window {
   Win32Window();
   virtual ~Win32Window();
 
-  // Creates a win32 window with |title| that is positioned and sized using
-  // |origin| and |size|. New windows are created on the default monitor. Window
-  // sizes are specified to the OS in physical pixels, hence to ensure a
-  // consistent size this function will scale the inputted width and height as
-  // as appropriate for the default monitor. The window is invisible until
-  // |Show| is called. Returns true if the window was created successfully.
-  bool Create(const std::wstring& title, const Point& origin, const Size& size);
+  // Creates a win32 window with |title| centered in the work area of the
+  // active monitor (under the cursor, falling back to the primary monitor).
+  // |size| is in logical pixels scaled by the target monitor DPI and clamped
+  // to the monitor work area so the window never overflows off-screen.
+  // |show_command| records the initial ShowWindow command (typically from
+  // wWinMain) used by |Show()|. The window remains invisible until |Show| is
+  // called. Returns true if the window was created successfully.
+  bool Create(const std::wstring& title,
+              const Size& size,
+              int show_command = SW_SHOWNORMAL);
 
-  // Show the current window. Returns true if the window was successfully shown.
+  // Show the current window using the initial |show_command| passed to
+  // |Create|. Returns true if the window was previously visible.
   bool Show();
+
+  // Show the current window with an explicit Win32 |show_command|.
+  bool Show(int show_command);
 
   // Release OS resources associated with window.
   void Destroy();
@@ -92,10 +99,12 @@ class Win32Window {
   // Retrieves a class instance pointer for |window|
   static Win32Window* GetThisFromHandle(HWND const window) noexcept;
 
-  // Update the window frame's theme to match the system theme.
-  static void UpdateTheme(HWND const window);
+  // Lock the window title bar to light mode matching #F6F7F9 (Q7=A), while
+  // respecting Windows High Contrast themes for accessibility.
+  static void ApplyLightTitleBar(HWND const window);
 
   bool quit_on_close_ = false;
+  int initial_show_command_ = SW_SHOWNORMAL;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

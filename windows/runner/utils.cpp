@@ -9,12 +9,18 @@
 
 void CreateAndAttachConsole() {
   if (::AllocConsole()) {
-    FILE *unused;
-    if (freopen_s(&unused, "CONOUT$", "w", stdout)) {
-      _dup2(_fileno(stdout), 1);
+    FILE* unused = nullptr;
+    if (freopen_s(&unused, "CONOUT$", "w", stdout) == 0) {
+      const int stdout_fd = _fileno(stdout);
+      if (stdout_fd >= 0) {
+        _dup2(stdout_fd, 1);
+      }
     }
-    if (freopen_s(&unused, "CONOUT$", "w", stderr)) {
-      _dup2(_fileno(stdout), 2);
+    if (freopen_s(&unused, "CONOUT$", "w", stderr) == 0) {
+      const int stderr_fd = _fileno(stderr);
+      if (stderr_fd >= 0) {
+        _dup2(stderr_fd, 2);
+      }
     }
     std::ios::sync_with_stdio();
     FlutterDesktopResyncOutputStreams();

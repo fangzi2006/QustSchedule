@@ -169,12 +169,12 @@
 ## 四、Windows 桌面壳 (`windows/`)
 | 文件 | 职责 |
 |---|---|
-| [`windows/runner/main.cpp`](../../windows/runner/main.cpp) | `SingleInstance` 互斥锁 + 旧窗口唤醒置顶（纯 ASCII，标题 `\uXXXX`） |
-| [`windows/runner/flutter_window.cpp`](../../windows/runner/flutter_window.cpp), [`windows/runner/flutter_window.h`](../../windows/runner/flutter_window.h), [`windows/runner/win32_window.cpp`](../../windows/runner/win32_window.cpp), [`windows/runner/win32_window.h`](../../windows/runner/win32_window.h) | Flutter 宿主、DPI 感知、最小 `360×520`、深色标题栏（纯 ASCII） |
-| [`windows/runner/utils.cpp`](../../windows/runner/utils.cpp), [`windows/runner/utils.h`](../../windows/runner/utils.h), [`windows/runner/resource.h`](../../windows/runner/resource.h) | UTF-16/UTF-8 转换、控制台重定向与 Win32 资源 ID（纯 ASCII） |
+| [`windows/runner/main.cpp`](../../windows/runner/main.cpp) | `SingleInstance` 互斥锁、旧窗口唤醒置顶与 `show_command` 透传（纯 ASCII，标题 `\uXXXX`） |
+| [`windows/runner/flutter_window.cpp`](../../windows/runner/flutter_window.cpp), [`windows/runner/flutter_window.h`](../../windows/runner/flutter_window.h), [`windows/runner/win32_window.cpp`](../../windows/runner/win32_window.cpp), [`windows/runner/win32_window.h`](../../windows/runner/win32_window.h) | Flutter 宿主、活动屏工作区居中、DPI 感知、最小 `360×520`、Q7=A 锁定 `#F6F7F9` 浅色标题栏与两段首帧防闪（纯 ASCII） |
+| [`windows/runner/utils.cpp`](../../windows/runner/utils.cpp), [`windows/runner/utils.h`](../../windows/runner/utils.h), [`windows/runner/resource.h`](../../windows/runner/resource.h) | UTF-16/UTF-8 转换、控制台 `stdout`/`stderr` 重定向与 Win32 资源 ID（纯 ASCII） |
 | [`windows/runner/Runner.rc`](../../windows/runner/Runner.rc) | 版本与图标资源（**无 BOM UTF-8 + `#pragma code_page(65001)`**） |
 | [`windows/runner/CMakeLists.txt`](../../windows/runner/CMakeLists.txt), [`windows/runner/runner.exe.manifest`](../../windows/runner/runner.exe.manifest), [`windows/runner/resources/app_icon.ico`](../../windows/runner/resources/app_icon.ico) | CMake 构建、DPI/OS 清单与图标 |
-| [`windows/packaging/setup.iss`](../../windows/packaging/setup.iss) | Inno Setup 6 脚本（**UTF-8 + BOM**，`/AUTOSTART=1`） |
+| [`windows/packaging/setup.iss`](../../windows/packaging/setup.iss) | Inno Setup 6 脚本（**UTF-8 + BOM**，`/AUTOSTART=1`，VC++ x64 `>= 14.40.33810` 校验） |
 
 ---
 

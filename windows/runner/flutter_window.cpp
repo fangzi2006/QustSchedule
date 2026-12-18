@@ -11,8 +11,14 @@
 namespace {
 
 constexpr UINT kInitFlutterMessage = WM_APP + 1;
-constexpr UINT_PTR kRevealFallbackTimerId = 1;
-constexpr UINT kRevealFallbackTimeoutMs = 1500;
+// Stage 1 (1500ms): silently nudge ForceRedraw without revealing an unrendered
+// surface (avoids black-box flash on slow AV-scanned or HDD cold startups).
+constexpr UINT_PTR kRevealNudgeTimerId = 1;
+constexpr UINT kRevealNudgeTimeoutMs = 1500;
+// Stage 2 (5000ms): last-resort safety reveal in case a driver drops
+// SetNextFrameCallback permanently, preventing a stuck splash canvas.
+constexpr UINT_PTR kRevealFallbackTimerId = 2;
+constexpr UINT kRevealFallbackTimeoutMs = 5000;
 constexpr int kSplashIconLogicalSize = 72;
 constexpr int kFallbackSurfaceWidth = 1280;
 constexpr int kFallbackSurfaceHeight = 720;
@@ -23,6 +29,9 @@ FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
 FlutterWindow::~FlutterWindow() {
+  if (callback_alive_) {
+    *callback_alive_ = false;
+  }
   ResetSplashIcon();
 }
 
@@ -70,27 +79,57 @@ void FlutterWindow::InitializeFlutter() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow(), false);
 
-  // Safety fallback in case a driver delays or drops the first-frame callback
-  // while the child surface is hidden, preventing a stuck splash canvas.
-  SetTimer(hwnd, kRevealFallbackTimerId, kRevealFallbackTimeoutMs, nullptr);
-
-  flutter_controller_->engine()->SetNextFrameCallback([this]() {
-    this->RevealFlutterView();
+  callback_alive_ = std::make_shared<bool>(true);
+  const std::shared_ptr<bool> alive = callback_alive_;
+  flutter_controller_->engine()->SetNextFrameCallback([this, alive]() {
+    if (!*alive) {
+      return;
+    }
+    this->RevealFlutterView(/*triggered_by_fallback=*/false);
   });
+
+  if (::IsIconic(hwnd)) {
+    // Launched minimized: do not arm fallback reveal while client area is 0x0;
+    // wait for the first frame or restore via WM_SIZE.
+    pending_reveal_on_restore_ = true;
+  } else {
+    pending_reveal_on_restore_ = false;
+    ArmRevealTimers(hwnd);
+  }
 
   // Flutter can complete the first frame before the callback is registered.
   // Force a redraw so the callback fires promptly; no-op if a frame is pending.
   flutter_controller_->ForceRedraw();
 }
 
-void FlutterWindow::RevealFlutterView() {
+void FlutterWindow::ArmRevealTimers(HWND hwnd) {
+  if (hwnd == nullptr || flutter_revealed_) {
+    return;
+  }
+  ::SetTimer(hwnd, kRevealNudgeTimerId, kRevealNudgeTimeoutMs, nullptr);
+  ::SetTimer(hwnd, kRevealFallbackTimerId, kRevealFallbackTimeoutMs, nullptr);
+}
+
+void FlutterWindow::CancelRevealTimers(HWND hwnd) {
+  if (hwnd == nullptr) {
+    return;
+  }
+  ::KillTimer(hwnd, kRevealNudgeTimerId);
+  ::KillTimer(hwnd, kRevealFallbackTimerId);
+}
+
+void FlutterWindow::RevealFlutterView(bool triggered_by_fallback) {
   HWND hwnd = GetHandle();
   if (flutter_revealed_ || hwnd == nullptr) {
     return;
   }
   flutter_revealed_ = true;
-  KillTimer(hwnd, kRevealFallbackTimerId);
+  pending_reveal_on_restore_ = false;
+  CancelRevealTimers(hwnd);
   RevealChildContent();
+  if (triggered_by_fallback && flutter_controller_) {
+    flutter_controller_->ForceRedraw();
+  }
   ResetSplashIcon();
 }
 
@@ -136,8 +175,11 @@ void FlutterWindow::ResetSplashIcon() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (callback_alive_) {
+    *callback_alive_ = false;
+  }
   if (HWND hwnd = GetHandle(); hwnd != nullptr) {
-    KillTimer(hwnd, kRevealFallbackTimerId);
+    CancelRevealTimers(hwnd);
   }
   ResetSplashIcon();
   if (flutter_controller_) {
@@ -145,6 +187,7 @@ void FlutterWindow::OnDestroy() {
   }
   flutter_initialized_ = false;
   flutter_revealed_ = false;
+  pending_reveal_on_restore_ = false;
 
   Win32Window::OnDestroy();
 }
@@ -158,8 +201,29 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     return 0;
   }
 
+  if (message == WM_TIMER && wparam == kRevealNudgeTimerId) {
+    ::KillTimer(hwnd, kRevealNudgeTimerId);
+    if (!flutter_revealed_) {
+      if (::IsIconic(hwnd)) {
+        CancelRevealTimers(hwnd);
+        pending_reveal_on_restore_ = true;
+      } else if (flutter_controller_) {
+        // Nudge the engine for a frame without flashing an unrendered surface.
+        flutter_controller_->ForceRedraw();
+      }
+    }
+    return 0;
+  }
+
   if (message == WM_TIMER && wparam == kRevealFallbackTimerId) {
-    RevealFlutterView();
+    CancelRevealTimers(hwnd);
+    if (!flutter_revealed_) {
+      if (::IsIconic(hwnd)) {
+        pending_reveal_on_restore_ = true;
+      } else {
+        RevealFlutterView(/*triggered_by_fallback=*/true);
+      }
+    }
     return 0;
   }
 
@@ -178,9 +242,27 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
+  if (message == WM_SIZE) {
+    const LRESULT result =
+        Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+    if (wparam != SIZE_MINIMIZED && flutter_initialized_ &&
+        !flutter_revealed_ && pending_reveal_on_restore_) {
+      const int width = LOWORD(lparam);
+      const int height = HIWORD(lparam);
+      if (width > 0 && height > 0) {
+        pending_reveal_on_restore_ = false;
+        ArmRevealTimers(hwnd);
+        if (flutter_controller_) {
+          flutter_controller_->ForceRedraw();
+        }
+      }
+    }
+    return result;
+  }
+
   switch (message) {
     case WM_DESTROY:
-      KillTimer(hwnd, kRevealFallbackTimerId);
+      CancelRevealTimers(hwnd);
       break;
     case WM_DPICHANGED:
       if (!flutter_revealed_) {

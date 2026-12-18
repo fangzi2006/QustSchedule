@@ -75,37 +75,63 @@ Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Fla
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent; Check: ShouldAutoStart
 
 [Code]
+const
+  // VS 2022 17.10 (14.40) 起 STL std::mutex ABI 变更，旧版运行库（如 14.38）会导致启动闪退
+  VCREDIST_REG_SUBKEY = 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64';
+  MIN_VCREDIST_MAJOR = 14;
+  MIN_VCREDIST_MINOR = 40;
+  MIN_VCREDIST_BLD = 33810;
+
 function ShouldAutoStart(): Boolean;
 begin
   Result := (ExpandConstant('{param:AUTOSTART|0}') = '1');
 end;
 
-// VC++ 2015-2022 x64 运行库检测：缺了它程序双击没反应，所以装完要提示
-function IsVCRedistInstalled(): Boolean;
+// 校验指定注册表视图下 VC++ x64 运行库是否已安装且满足 14.40.33810+ ABI 要求
+function IsVCRedistSatisfiedInRoot(RootKey: Integer): Boolean;
 var
-  Installed: Cardinal;
+  Installed, Major, Minor, Bld: Cardinal;
 begin
   Result := False;
-  // 先查 64 位注册表视图（VC++ 2015-2022 x64 通常注册在这里）
-  if RegQueryDWordValue(HKEY_LOCAL_MACHINE_64,
-       'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Installed', Installed) then
-    Result := (Installed = 1);
-  // 部分系统只注册在 32 位视图（WOW6432Node），补查一次
-  if not Result then
-    if RegQueryDWordValue(HKEY_LOCAL_MACHINE_32,
-         'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Installed', Installed) then
-      Result := (Installed = 1);
+  if not RegQueryDWordValue(RootKey, VCREDIST_REG_SUBKEY, 'Installed', Installed) then
+    Exit;
+  if Installed <> 1 then
+    Exit;
+  if not RegQueryDWordValue(RootKey, VCREDIST_REG_SUBKEY, 'Major', Major) then
+    Exit;
+  if not RegQueryDWordValue(RootKey, VCREDIST_REG_SUBKEY, 'Minor', Minor) then
+    Exit;
+  if not RegQueryDWordValue(RootKey, VCREDIST_REG_SUBKEY, 'Bld', Bld) then
+    Exit;
+
+  if Major > MIN_VCREDIST_MAJOR then
+    Result := True
+  else if Major = MIN_VCREDIST_MAJOR then
+  begin
+    if Minor > MIN_VCREDIST_MINOR then
+      Result := True
+    else if (Minor = MIN_VCREDIST_MINOR) and (Bld >= MIN_VCREDIST_BLD) then
+      Result := True;
+  end;
+end;
+
+// VC++ 2015-2022 x64 运行库检测：缺库或版本过旧（< 14.40.33810）时程序可能无法启动或闪退
+function IsVCRedistInstalled(): Boolean;
+begin
+  // 先查 64 位注册表视图，再补查 32 位视图（WOW6432Node）
+  Result := IsVCRedistSatisfiedInRoot(HKEY_LOCAL_MACHINE_64) or
+            IsVCRedistSatisfiedInRoot(HKEY_LOCAL_MACHINE_32);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ErrorCode: Integer;
 begin
-  // 装完再提示：不阻断安装，只提醒去装运行库（静默升级跳过交互弹窗）
+  // 装完再提示：不阻断安装，只提醒去装/升级运行库（静默升级跳过交互弹窗）
   if (CurStep = ssPostInstall) and (not WizardSilent()) and (not IsVCRedistInstalled()) then
   begin
-    if MsgBox('未检测到 VC++ 2015-2022 运行库（x64），青科课表通可能无法启动。' + #13#10 + #13#10 +
-              '是否现在打开微软官方下载页获取 vc_redist.x64.exe？',
+    if MsgBox('未检测到满足要求的 VC++ 2015-2022 运行库（x64，需 14.40+），青科课表通可能无法启动或闪退。' + #13#10 + #13#10 +
+              '是否现在打开微软官方下载页获取最新版 vc_redist.x64.exe？',
               mbConfirmation, MB_YESNO) = IDYES then
     begin
       ShellExec('open', 'https://aka.ms/vs/17/release/vc_redist.x64.exe', '', '',
