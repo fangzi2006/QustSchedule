@@ -7,7 +7,7 @@
 2. [应用入口与顶层路由（`main.dart`）](#2-应用入口与顶层路由maindart)
 3. [主题、圆角、配色与转场（`lib/theme/*`）](#3-主题圆角配色与转场libtheme)
 4. [核心自定义物理组件与渲染契约（`lib/widgets/*`）](#4-核心自定义物理组件与渲染契约libwidgets)
-5. [页面级 `Listenable` 订阅隔离与交互契约（`lib/pages/*` 18 页）](#5-页面级-listenable-订阅隔离与交互契约libpages-18-页)
+5. [页面级 `Listenable` 订阅隔离与交互契约（`lib/pages/*`）](#5-页面级-listenable-订阅隔离与交互契约libpages)
 
 ---
 
@@ -20,6 +20,7 @@
 | `lib/main.dart` | `main()`, `CourseApp`, `_AppShell`, `pageForStatus()` | 异步版本、经 `routeWrapper` 注入 `AppMenuScope`、Android 提醒/小组件挂载、`onShow` 强制同步、顶层状态路由 | `auth_and_shell_widget_test`, `rebuild_scope_test` |
 | `lib/theme/app_theme.dart` | `AppRadius`, `AppColors`, `RouteTransitionWrapper`, `buildLightTheme()`, `AppScrollBehavior`, `_SlideTransitionsBuilder`, `_ContinuousCurveAnimation`, `_EdgeShadowPainter`, `_RouteScrimPainter` | 5 级圆角、25 语义色、M3 浅色、全指针拖拽、260/240ms 全宽滑动转场（可注入 `routeWrapper`） | `page_transition_test`, `ui_components_widget_test` |
 | `lib/theme/course_palette.dart` | `CourseColor`, `CoursePalette` | 9 组浅/深色板；`indexOf(courseName)` 委托 `courseColorIndex()` (`stable_hash.dart`) 与原生小组件同构 | `schedule_grid_widget_test`, `widget_settings_page_test`, `stable_hash_test` |
+| `lib/theme/zh_localizations.dart` | `kZhLocalizationsDelegates`, `ZhMaterialLocalizations`, `ZhCupertinoLocalizations` | 轻量简体中文 Material/Cupertino 本地化代理（替代 `flutter_localizations`/`intl` 119 语种表，首帧 `SynchronousFuture` 同步） | `ui_components_widget_test`, `architecture_guard_test` |
 | `lib/widgets/interaction_scope.dart` | `DockHitRegion`, `DockRegionRegistry`, `DockRegionScope`, `MenuDragHandoff`, `MenuAnchorHandle`, `PageInteractionController`, `PageInteractionScope` | Dock/按钮/菜单跨三组件显式局部契约、零全局单例、单点路由活跃与覆盖 (`routeCoveredListenable`) 门控 | `interaction_scope_test`, `dock_transition_test` |
 | `lib/widgets/floating_dock.dart` | `FloatingDockItem`, `FloatingDockMetrics`, `FloatingDock`, `FloatingDockState` | 58dp 胶囊、单 `Ticker` 五通道物理引擎、Q1=A 全圆角 `RRect` 单层透镜、`InheritedNotifier` 高度订阅、`DockHitRegion` | `dock_transition_test`, `auth_and_shell_widget_test`, `rebuild_scope_test` |
 | `lib/widgets/tactile_button.dart` | `TactileSurfaceStyle`, `TactileSurfaceButton`, `TactileIconButton`, `TactileBackButton`, `TactileActionVariant`, `TactileActionButton`, `TactileAppBar`, `TactileOptionPill` | 单 `Ticker` 懒物理引擎、Q2=A `0.5dp` 描边零模糊静影、`MenuAnchorHandle` 点对点交互、轻量操作按钮、单一语义选项胶囊 | `ui_components_widget_test`, `dock_transition_test` |
@@ -32,21 +33,21 @@
 | `lib/widgets/status_popup.dart` | `StatusPopup` | 右上角非阻塞气泡、三作用域退避、重试/重登/调试栏 | `schedule_grid_widget_test`, `rebuild_scope_test` |
 | `lib/widgets/time_wheel_picker.dart` | `showTimeWheel()`, `showTimeRangeWheel()`, `showDurationWheel()`, `showMonthDayWheel()`, `showBigBreakWheel()`, `showSectionCountWheel()`, `showWeekCalibrationWheel()` | 7 类 `CupertinoPicker`、鼠标滚轮单格抢占、起止校验 | `settings_and_features_widget_test`, `schedule_menu_and_appearance_widget_test` |
 | `lib/widgets/desktop_widget_preview.dart` | `PreviewWallpaper`, `WidgetPreviewSpec`, `samplePreviewClock()`, `buildSampleWidgetSnapshot()`, `DesktopWidgetPreview` | 与原生小组件零漂移同构预览（6 档圆角零描边、零横网格线、贪心泳道与下一节全断点）、10:40 黄金快照、`TextScaler.noScaling` | `widget_settings_page_test` |
-| `lib/widgets/page_skeleton.dart` | `CardListTransitionPlaceholder`, `DocumentTransitionPlaceholder`, `PreviewSettingsTransitionPlaceholder` | 260ms 转场纯色骨架（零 Ticker/排版、`ExcludeSemantics`） | `page_transition_test`, `boost_idle_optimization_test` |
+| `lib/widgets/page_skeleton.dart` | `CardListTransitionPlaceholder`, `DocumentTransitionPlaceholder`, `PreviewSettingsTransitionPlaceholder` | 260ms 转场纯色骨架（零 Ticker/排版、`ExcludeSemantics`） | `page_transition_test` |
 | `lib/widgets/reminder_permission_tile.dart` | `ReminderPermissionTile`, `showReminderGuideToast()` | 权限项（`ok`: `true` 绿/`false` 红/`null` 橙）、跳系统设置 Toast/SnackBar 指路 | `settings_and_features_widget_test` |
 | `lib/widgets/section_title.dart` | `SectionTitle` | 分组标题（`12sp`、`w500`、`hintColor`、`letterSpacing: 0.3`） | `ui_components_widget_test` |
 | `lib/widgets/changelog_category_badge.dart` | `ChangelogCategoryBadge` | 新增/优化/修复/碎碎念徽章（`AppColors.category*`） | `formatted_text_span_test`, `updater_test` |
 | `lib/widgets/calibrate_sheet.dart` | `showCalibrateSheet()` | 学期周次校准底部抽屉（供 `SchedulePage` 与 `SettingsPage` 共享，避免页面互引） | `schedule_menu_and_appearance_widget_test`, `settings_and_features_widget_test` |
 | `lib/widgets/formatted_text_span.dart` | `buildTextSpanFromSegments()`, `buildFormattedTextSpan()` | 将 `formatted_text.dart` 分词结果拼装为 `TextSpan` | `formatted_text_span_test` |
 
-### 1.2 页面索引（`lib/pages/*` 18 页）
+### 1.2 页面索引（`lib/pages/*` 20 模块 + 4 调试 part）
 > 全量文件与导出见 [`FILE_MAP.md`](../FILE_MAP.md) §1.5；各页 `Listenable` 订阅与交互契约见下方 §5。
 
 ---
 
 ## 2. 应用入口与顶层路由（`main.dart`）
 
-- **启动**：`WidgetsFlutterBinding.ensureInitialized()` → `unawaited(loadAppVersion())`（禁 `await` 阻塞首帧，未就绪前 `appVersion == '-'`）→ `CourseApp`（缓存 `static final ThemeData _lightTheme = buildLightTheme(...)`、`scrollBehavior: AppScrollBehavior()`、`locale: Locale('zh', 'CN')`，`MaterialApp.builder` 外层包裹根级 `RepaintBoundary` 隔绝转场重绘，支持 `zh_CN`/`en`）。
+- **启动**：`WidgetsFlutterBinding.ensureInitialized()` → `unawaited(loadAppVersion())`（禁 `await` 阻塞首帧，未就绪前 `appVersion == '-'`）→ `CourseApp`（缓存 `static final ThemeData _lightTheme = buildLightTheme(...)`、`scrollBehavior: AppScrollBehavior()`、`locale: Locale('zh', 'CN')`、`supportedLocales: [Locale('zh', 'CN')]`、`localizationsDelegates: kZhLocalizationsDelegates`，`MaterialApp.builder` 外层包裹根级 `RepaintBoundary` 隔绝转场重绘）。
 - **`_AppShellState` 生命周期**：
   - `initState`（先挂监听再 `boot`）：① 仅 `TargetPlatform.android` 创建错峰防抖的 `ReminderService(debounce: 600ms)` 与 `DesktopWidgetService(debounce: 1100ms)`（桌面为 `null`），并初始化 `_lastForegroundForceSyncAt = DateTime.now()` 防止冷启动 `onResume` 重复强刷；② 订阅 `_model.hints` 与 `_model.routeNotifier` (`_onModelChanged`)；③ `_model.boot()`；④ `AppLifecycleListener(onShow: _onShown)`。
   - `_onShown()` / 生命周期：`onShow` 调 `await _model.onAppShown()`；`onResume`（或已处 `resumed`）且满足 60s 同日冷却（`_foregroundForceSyncCooldown`）或跨天后，经 `_foregroundSyncTimer` 延迟 `600ms` 触发 `_reminders?.syncNow(force: true)` 与 `_desktopWidgets?.syncNow(force: true)`；进入 `onInactive` / `onHide` 立即 `_cancelForegroundSyncTimer()` 取消未触发定时器，杜绝退回桌面动画中途强刷。
@@ -129,7 +130,7 @@
 
 - **跨三组件显式契约（`lib/widgets/interaction_scope.dart`）**：
   - `DockHitRegion` / `DockRegionRegistry` / `DockRegionScope`：由 `HomeShell` 提供实例级注册表，供 `AppMenu` 遮罩判定 Dock 命中放行切页（已消灭静态 `FloatingDockState._activeInstances` 与 `FloatingDock.hitTestGlobalPosition`）。
-  - `MenuDragHandoff` / `MenuAnchorHandle`：封装触发器 `RenderBox`、点对点 `morphProgress` 通知与下拉指针交接载荷（供 Step 4.2/4.3 替换全局单例）。
+  - `MenuDragHandoff` / `MenuAnchorHandle`：封装触发器 `RenderBox`、点对点 `morphProgress` 通知与下拉指针交接载荷，替代全局单例实现按钮形变隐退与下拉直选交接。
   - `PageInteractionController` / `PageInteractionScope`：集中承载页面 `LayerLink`、宿主 `RenderBox`、`ModalRoute` 与组合活跃信号 `activeListenable`（同路由嵌套 Scope 复用父级信号，避免重复 `ModalRoute.of` 订阅）。
 - **单一运动源 `_ShellPager`**（`Stack` + `Transform.translate`，零 `SnapshotWidget`、零交互锁整树 `setState`）：
   - `_positionNotifier`（`0.0` 课表 / `1.0` 学业 / `2.0` 设置）仅由 `FloatingDock.onPillProgress` 经 `followPill(progress)` 写入；`_indexNotifier`（`ValueNotifier<int>`）仅局部驱动 `FloatingDock`，`HomeShell` 切页全程 0 整树重建；`_onUpdateFlowChanged` 改用 `peekModalRoute(context)` 消除 `_ModalScopeStatus` 订阅。
@@ -194,7 +195,7 @@
   3. **`_DeferredDrag`**：静止时 `threshold = 0`（配 `DragStartBehavior.down` 零起拖死区）；在途时 `threshold = kTouchSlop`，达阈值一次性补回位移。
   4. **落页与借位**：手势落页 `_kSnapSpring = SpringDescription.withDurationAndBounce(170ms, bounce: 0)`；程序翻页 `_flipDuration = 180ms`（`Curves.easeOut`）；跨 4 周及以上（`absDelta > 3.0`）走 `animateToPageWithSkip(180ms, easeOut, frontPages: 2.0, backPages: 1.0)`（`_SkipJumpScrollActivity`）。
 - **双轨周次 + 相邻周预缓存 + 空闲预热**（`schedule_page.dart`）：
-  - `onPageChanged` 仅改 `_shownWeek`（局部刷新 `_WeekBar` & `_TodayFab`），停稳 `_settleToPage()` 才置 `_syncingFromPage = true` 写 `model.goToWeek(week)`。
+  - `onPageChanged` 仅改 `_shownWeek`（局部刷新 `_WeekBar` & `_TodayFab`），停稳 `_settleToPage()` 才置 `_syncingFromPage = true` 写 `model.scheduleState.goToWeek(week)`。
   - `_scheduleNeighborPrewarm`：`_WeekView` 采集 `CourseBlockLayoutSnapshot`，仅在 `TickerMode` 活跃且非外观拖动期静止 `90ms`（`_prewarmDelayTimer`）后按 `[+1, -1, +2, -2]` 每帧 post-frame 切片预热（`chunkSize = 3` 门或 `2ms` 即让出帧并 `ensureVisualUpdate()`）；渲染与预热共用 `_computeWeekBlockPlacements` + `CourseBlock.borderWidthFor`（同步冲突 `1.6` / 考试 `1.2` / 普通 `1.0`），透传 `isExam`/`hasSyncConflict`/`coveredTopInset`/`coveredBottomInset`/`overrideHeight` 保证 100% 命中缓存；`±1` 周预热完成后自动开启 `PageView.builder(allowImplicitScrolling: true)` 预缓存相邻 1 周（不增加冷启动首帧建周开销，消除后续翻周第 1 像素同步建周掉帧）；拖拽/翻页/外观滑块拖动或离屏立即 `_cancelNeighborPrewarm()`。
   - **单周槽位 `_WeekPageSlot`**：局部监听 `appearanceNotifier` 与 `appearanceDragging`，外观滑块拖动期仅重排可见周，离屏缓存邻周推迟至松手或切入时一次性对齐。
 
@@ -218,11 +219,11 @@
 
 ---
 
-## 5. 页面级 `Listenable` 订阅隔离与交互契约（`lib/pages/*` 18 页）
+## 5. 页面级 `Listenable` 订阅隔离与交互契约（`lib/pages/*`）
 
-> **铁律**：严禁盲目订阅根 `AppModel`，必须按最小职责订阅细分通道（`test/rebuild_scope_test.dart` 守护）。
+> **铁律**：`AppModel` 为纯容器（非 `ChangeNotifier`），所有页面必须按最小职责订阅细分控制器通道（`test/rebuild_scope_test.dart` 与 `test/architecture_guard_test.dart` 守护）。
 
-### 5.1 全量 18 页订阅隔离总表
+### 5.1 全量页面订阅隔离总表
 
 | 页面 / 区域 | 订阅的 `Listenable` | 触发重建事件 | 严格隔离（0 重建） |
 | :--- | :--- | :--- | :--- |
@@ -241,21 +242,21 @@
 | `LoginPage` / `CaptchaPage` | `LoginPage` 横幅 `routeNotifier`、气泡 `hints + routeNotifier`；`CaptchaPage` `routeNotifier` | 登录态/验证码/全局错误提示 | 偏好、切周、学业 |
 | `TimetableEditPage` / `ChangelogPage` / `DebugPage` | `TimetableEditPage` 本地 `_draft`；`ChangelogPage` 本地 `_releases`（`open()` 24ms 竞速直出 + 行级懒切片）；`DebugPage` `Listenable.merge`（`routeNotifier` + `scheduleState` + `academicNotifier` + `diagnostics` + `_refreshTick`） | 仅局部交互 / 零写死等待直出 / 调试闭环实时刷新 | 不订阅根 `AppModel` 通道 |
 | `ReminderPage` | 设置卡：`prefsNotifier + _statusNotifier`；权限/诊断卡：仅 `_statusNotifier` | 提前量拖动仅局部 `_leadDraft`；原生状态仅刷权限/诊断卡 | 三卡互不波及，不整页 rebuild |
-| `WidgetSettingsPage` | 主体：`prefsNotifier`（State 听 `model + academicNotifier` 仅源 key 变才刷新 `_cachedRealSnapshot`）；计数：`_pinnedCounts` | 滑块拖动仅改局部草稿（**0 次 `buildSnapshot()`**），`onChangeEnd` 持久化 | 滑块拖动不重算 14 天快照 |
+| `WidgetSettingsPage` | 主体：`prefsNotifier`（State 合并听 `scheduleState + scheduleOverlay + prefsNotifier + showExamsInScheduleNotifier + academic + currentTermExamsNotifier + routeNotifier` 仅源 key 变才后台重建 `_cachedRealSnapshot`）；计数：`_pinnedCounts` | 滑块拖动仅改局部草稿（**0 次 `buildSnapshot()`**），`onChangeEnd` 持久化 | 滑块拖动不重算 14 天快照 |
 
 ### 5.2 各页面核心交互与特例明细
 
-- **`SchedulePage`**：首帧 `model.checkAutoUpdate`（同会话一次），`dispose` 调 `cancelAutoUpdate()`；三点 `_MoreMenu` 含校准周次（调共享 `showCalibrateSheet`）/作息表/教务地址/分隔线/外观（双页签 `尺寸` | `显示` 复用 `SchedulePillSwitch` + 拖动滑块透视，仅触发 `appearanceNotifier`，按当前页签重置）/调课；周次条 `showWeekPicker(centerHorizontally: true, maxHeight: 340)`；表头 `_DayHeader` 当天 `primary 20%` 高亮、调休/放假微标点击弹 `_showDayBannerSheet`；网格订阅 `FloatingDockMetrics` 实测净空 `clearHeight = maxHeight - occupiedHeightOf`，开启 `autoFitCellHeight` 时按 `max(minCellHeight, floor(clearHeight / rows))` 动态铺满一屏，无备注且 `gridHeight <= clearHeight + 0.5` 时不追加底部滚动留白并锁死滚动（`NeverScrollableScrollPhysics`），超出净空或开启 `showScheduleRemarksSection` 时恢复滚动与底部呼吸留白。
+- **`SchedulePage`**：首帧 `model.checkAutoUpdate`（同会话一次），`dispose` 调 `model.updateFlow.cancelAutoUpdate()`；三点 `_MoreMenu` 含校准周次（调共享 `showCalibrateSheet`）/作息表/教务地址/分隔线/外观（双页签 `尺寸` | `显示` 复用 `SchedulePillSwitch` + 拖动滑块透视，仅触发 `appearanceNotifier`，按当前页签重置）/调课；周次条 `showWeekPicker(centerHorizontally: true, maxHeight: 340)`；表头 `_DayHeader` 当天 `primary 20%` 高亮、调休/放假微标点击弹 `_showDayBannerSheet`；网格订阅 `FloatingDockMetrics` 实测净空 `clearHeight = maxHeight - occupiedHeightOf`，开启 `autoFitCellHeight` 时按 `max(minCellHeight, floor(clearHeight / rows))` 动态铺满一屏，无备注且 `gridHeight <= clearHeight + 0.5` 时不追加底部滚动留白并锁死滚动（`NeverScrollableScrollPhysics`），超出净空或开启 `showScheduleRemarksSection` 时恢复滚动与底部呼吸留白。
 - **`AcademicPage`**：支持 `isActiveListenable`（`HomeShell` 单次实例化常驻缓存）并叠加 `TickerMode` 活跃门控，离屏或被二级页遮挡时立即取消考试跃迁 `Timer`，回到活跃态后恢复检查；`isActive && exams.isEmpty && grades.isEmpty && !academicLoading && !isNotEvaluated` 才 post-frame 调 `loadAcademicData()`。`sortAcademicExams(exams, now)` 三级排序：Tier 0（`!isExamPast && startTime != null`：日期 → 有 `\d{1,2}:\d{2}` 优先 → `startTime` → `endTime` → 课名，**首条提取为 `NextExamHeroCard` 不在列表重复**）、Tier 1（`startTime == null`，课名升序）、Tier 2（`isExamPast`，沉底标「已结束」，`startTime` 升序）。状态区间严格按半开切分：`isExamPast` 为 `!end.isAfter(now)`（`now >= effectiveEndTime`），`NextExamHeroCard`「正在进行」为 `!now.isBefore(start) && now.isBefore(effectiveEnd)`（`start <= now < effectiveEnd`）。页内挂单次跃迁 `Timer`（取未来最早 `startTime`/`effectiveEndTime`/次日零点，全结束或空态自动取消）并经 `AppLifecycleListener`（`onShow`/`onResume`）校验过期即刷新，杜绝同日回前台或停留跨点停留在「正在进行」。`formatExamTimeLabel(exam, currentTermStart)` 仅当前学期（`currentTermId == model.termId && loadedAcademicTerm == model.termId`）且不早于开学周一且原串无周次/星期时追加 `'·第X周 周X'`。`_LazyCardSegment` + `_CardSegmentShape` 在 `SliverList.builder` 实现整卡外观 + Sliver 懒建。
-- **`SettingsPage`**：按分组以 `ListView.builder(addAutomaticKeepAlives: false)` 懒构建；课表分组「自动同步课表与学业」（副标题「打开 App 时自动同步数据」）展开「最小同步间隔」`_IntervalStepper`（按小时 `minAutoRefreshIntervalMinutes` 60 .. `maxAutoRefreshIntervalMinutes` 1440），与关于区「自动检查新版本」语义区分；校准周次复用 `widgets/calibrate_sheet.dart`；`_ReminderAndWidgetCard` 仅 Android 渲染，初始化延迟至首次可见（`_isTabActive`）再查原生权限状态，且 `AppLifecycleState.resumed` 按可见态刷新；`_PasswordDialog` 先 `model.changePassword` 真登录验证通过再覆盖存储；`_confirmSignOut` 调 `signOut()` + `reminders?.cancelAll()` + `desktopWidgets?.syncNow()`。
+- **`SettingsPage`**：按分组以 `ListView.builder(addAutomaticKeepAlives: false)` 懒构建；课表分组「自动同步课表与学业」（副标题「打开 App 时自动同步数据」）展开「最小同步间隔」`_IntervalStepper`（按小时 `minAutoRefreshIntervalMinutes` 60 .. `maxAutoRefreshIntervalMinutes` 1440），与关于区「自动检查新版本」语义区分；校准周次复用 `widgets/calibrate_sheet.dart`；Android 专属设置区经 `if (qust.no_android_ui)` 条件导入 `android_settings_section.dart`（Windows 静态切 `android_settings_section_stub.dart`），其中 `_ReminderAndWidgetCard` 延迟至首次可见（`_isTabActive`）再查原生权限状态，且 `AppLifecycleState.resumed` 按可见态刷新；`_PasswordDialog` 先 `model.changePassword` 真登录验证通过再覆盖存储；`_confirmSignOut` 调 `signOut()` + `reminders?.cancelAll()` + `desktopWidgets?.syncNow()`。
 - **`AppearanceSheet`**：透视背景 `_SheetSurfacePainter` 与滑块标题底衬 `_GhostHeaderBackdropPainter` 走零 `saveLayer` `CustomPaint(repaint:)`、合并拖拽条与顶栏为单 `FadeTransition`、`_AutoFitChip` 改直调颜色 Alpha 去 `Opacity`；格子高度 `50..120`（2px 步进）与字号 `80%..140%`（量化 `0.05` 步进）、共享 `TickedSliderTrackShape` 默认值靶点与归位震动；滑块仅走 `appearanceNotifier` 并经 `onDraggingChanged` 通知 `SchedulePage` 暂停离屏邻周重排与预热，非自动铺满态忽略 `effectiveCellHeight` 回传防双重建，关闭 `flushAppearance()`。
 - **`ReschedulePage`**：以 `ListView.builder(addAutomaticKeepAlives: false)` 懒构建放假/整天调课、单课/整课补丁与自建课条目，入口关联 `showDayOverrideEditorSheet` / `showCustomCourseEditorSheet` / `showSyncConflictCenterSheet`。
 - **`TimetableListPage` & `TimetableEditPage`**：三段节数入口 `showSectionCountWheel`；多作息表上限 `maxTimetables = 20`，新建草稿不落盘直传 `initial`；编辑页 `PopScope(canPop: !_dirty)` 拦未保存改动、快捷生成 `buildSections` 预览确认、点对勾 `upsertTimetable`。
 - **`SchoolAddressPage`**：内置 `presetSchoolUrls` 与当前线路隐藏删除；`knownSchools` 快捷 Chip；`MediaQuery.removeViewInsets` 防软键盘挤压；切换地址 `popUntil(isFirst)` + `changeSchool`。
-- **`LoginPage` & `CaptchaPage`**：`LoginPage` 学号经 `model.loginPrefillUsername` 预填最近历史账号、可折叠高级教务地址面板（`changeSchool(address, relogin: false)` + `signIn`），并接受 `main.dart` 注入的 `onOpenDebug` 供报错气泡与高级面板直达调试页；`CaptchaPage` `_cachedImageBase64` 记忆化防重复 `base64Decode`、固定 `captchaSurface`、输入框派生淡化提示色并锁 `letterSpacing: 0`。
+- **`LoginPage` & `CaptchaPage`**：`LoginPage` 学号经 `model.session.loginPrefillUsername` 预填最近历史账号、可折叠高级教务地址面板（`changeSchool(address, relogin: false)` + `signIn`），并接受 `main.dart` 注入的 `onOpenDebug` 供报错气泡与高级面板直达调试页；`CaptchaPage` `_cachedImageBase64` 记忆化防重复 `base64Decode`、固定 `captchaSurface`、输入框派生淡化提示色并锁 `letterSpacing: 0`。
 - **`DebugPage`**：由 `collectDiagnosticSnapshot()` 单一快照驱动的四页签诊断中心（概览含体检状态徽章与行内修复动作 / 统一时间线按时间戳合流 HTTP 请求与诊断事件 / 课表与学业 / 提醒与小组件），`_LazyJsonTile` 展开懒格式化 JSON，顶栏一键导出脱敏 JSON 诊断包（复制/存文件）。按 **Q4=A** 经 `showDestructiveTools = kDebugMode` 在正式版隐藏高危破坏性按钮（清除学业数据 / 清除 Cookie / 强停流体云 / 清空原生快照）。`LoginPage` 报错与高级展开区可直达。
-- **`AboutPage` / `ChangelogPage` / `LicenseTextPage`**：`AboutPage` 经 `model.cleanOldUpdateFiles()`/`checkForUpdates()`/`openExternalUrl()` 查更与开链（用 `Theme.of(context).platform` 判平台，禁引 `dart:io`/`url_launcher`/`UpdateService()`，不做二级页预热）；`ChangelogPage.open()`（行级懒切片 `_ChangelogRow` + `_ChangelogSliceShape` + `ListView.builder`）与 `LicenseTextPage.open()`（按段 `ListView.builder`）推入路由前给予 24ms 极短竞速窗口（`< 64KB` 直接解析约 1~2ms 即就绪），命中时携带数据在 Frame 0 一次性构建并缓存进路由 `RepaintBoundary`（260ms 滑入全程 0 骨架、0 `setState`、0 写死等待、满帧滑入）；仅真正慢加载超 24ms 时才先推入骨架并在数据返回后 140ms 淡入。
+- **`AboutPage` / `ChangelogPage` / `LicenseTextPage`**：`AboutPage` 经 `model.updateFlow.cleanOldUpdateFiles()`/`model.checkForUpdates()`/`model.updateFlow.openExternalUrl()` 查更与开链（用 `Theme.of(context).platform` 判平台，禁引 `dart:io`/`url_launcher`/`UpdateService()`，不做二级页预热）；`ChangelogPage.open()`（行级懒切片 `_ChangelogRow` + `_ChangelogSliceShape` + `ListView.builder`）与 `LicenseTextPage.open()`（按段 `ListView.builder`）推入路由前给予 24ms 极短竞速窗口（`< 64KB` 直接解析约 1~2ms 即就绪），命中时携带数据在 Frame 0 一次性构建并缓存进路由 `RepaintBoundary`（260ms 滑入全程 0 骨架、0 `setState`、0 写死等待、满帧滑入）；仅真正慢加载超 24ms 时才先推入骨架并在数据返回后 140ms 淡入。
 - **`UpdateDialog`**：`barrierDismissible: false`；四阶段：`available`（清洗 CI 表 `_ReleaseNotesView`，Android 先检 `canInstallPackages()` 并在 `resumed` 调 `refreshInstallPermissionAndAutoInstall()`）→ `downloading`（后台下载仅收起、顶栏 `_UpdateStatusButton` 显进度；「取消下载」调 `cancelDownload()`）→ `readyToInstall`（Android「立即安装」/ Windows「立即重启更新」）→ `error`（经 `controller.openExternalUrl(fallbackDownloadUrl)` 浏览器下载 / 重试）。
-- **`UpdateProxyPage`**：经 `model.testUpdateProxy()` 并发测速，顶栏「测速全部节点」测速期间转圈禁用防连点并复用在途单节点测速任务，全部完成后恢复；预设节点源自 `update_models.dart`（延迟着色 + API 诊断 Chip）。
+- **`UpdateProxyPage`**：经 `model.updateFlow.testProxy()` 并发测速，顶栏「测速全部节点」测速期间转圈禁用防连点并复用在途单节点测速任务，全部完成后恢复；预设节点源自 `update_models.dart`（延迟着色 + API 诊断 Chip）。
 - **`ReminderPage`**：分组 `ListView.builder(addAutomaticKeepAlives: false)` 懒构建；提前量滑块 `_leadDraft` 松手提交 + `_queuedLeadMinutes` 串行合并、流体云开关、立即重排/预览/5s/60s 测试提醒；`AboutPage`/`LicenseTextPage`/`ChangelogPage`/`ReschedulePage`/`TimetableListPage`/`TimetableEditPage`/`SchoolAddressPage`/`UpdateProxyPage` 均直接采用 `ListView`/`ListView.builder(addAutomaticKeepAlives: false)`（已移除 `TransitionCacheExtentBuilder` 消除尾帧 `0→250dp` 突刺与 `_ModalScopeStatus` 订阅泄漏）。
-- **`WidgetSettingsPage`**：经 `widgetService.ensureLivePinnedUpdates()` 与 `widgetService.livePinnedCounts` 订阅置顶数（禁直接引 `MethodChannelDesktopWidgetGateway`）；首帧仅同步算当前展示的那份快照（`<1ms`）并直出吸顶 `SliverPersistentHeader` 预览舞台，异步置顶数查询延后至路由落稳（`scheduleAfterRouteSettled`，无 `_ModalScopeStatus` 订阅）；`_ZOrderedRow` 精选预设条、恢复默认支持撤销。
+- **`WidgetSettingsPage`**：混入 `RouteSettledStateMixin`，经 `widgetService.ensureLivePinnedUpdates()` 与 `widgetService.livePinnedCounts` 订阅置顶数（禁直接引 `MethodChannelDesktopWidgetGateway`）；Frame 0 O(1) 复用 `widgetService.lastSnapshot` 直出吸顶 `SliverPersistentHeader` 预览舞台（零主线程同步 `buildSnapshot()`），并在 `initState` 立即走 `runInBackground(() => computeWidgetSettingsSnapshots(...))`，待 `onRouteSettled()` 统一提交并触发置顶数查询；`_ZOrderedRow` 精选预设条、恢复默认支持撤销。

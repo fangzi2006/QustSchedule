@@ -269,7 +269,7 @@ class AppModel {
 | `autoRefreshIntervalMinutes` | `int` | `180` (`defaultAutoRefreshIntervalMinutes`) | `clampAutoRefreshIntervalMinutes`: `60..1440` | Schema 5：数据静默同步最小间隔（分） |
 | `reschedules` | `List<Map>` | 省略（迁移清空后不写出） | `LegacyRescheduleRule.fromJson` | Schema 5 历史只读字段：冷启动一次性无损迁移至分桶 `ScheduleOverlay` 后清空 |
 | `showScheduleRemarks` | `bool` | `false` (`defaultShowScheduleRemarks`) | `bool` | Schema 6：底部实践/其他备注（默认关闭） |
-| `showExamsInSchedule` | `bool` | `true` (`defaultShowExamsInSchedule`) | `bool` | Schema 17：周课表与本周桌面小组件显示考试（默认开启，变更同步 `prefsNotifier` + `appearanceNotifier`） |
+| `showExamsInSchedule` | `bool` | `true` (`defaultShowExamsInSchedule`) | `bool` | Schema 17：周课表与本周桌面小组件显示考试（默认开启，变更仅发单次 `appearanceNotifier` + `showExamsInScheduleNotifier`，不触发 `prefsNotifier`） |
 | `reminderEnabled` | `bool` | `false` | `bool` | Schema 9：课前提醒开关（默认关） |
 | `reminderLeadMinutes` | `int` | `10` (`defaultReminderLeadMinutes`) | `clampReminderLead`: `1..60` | Schema 9：提前提醒分钟 |
 | `reminderStyle` | `String` | `'banner'` (`ReminderStyle.banner`) | `ReminderStyle.parse`: `'banner'`\|`'fluid'` | Schema 10：横幅 / 流体云 |

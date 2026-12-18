@@ -1,6 +1,6 @@
 # 应用内更新、安装器与 Windows 原生壳 (docs/dev/subsystems/UPDATER_AND_WINDOWS.md)
 
-> 覆盖 lib/src/updater/*、ndroid/.../updater/AppUpdaterBridge.kt、windows/runner/*、windows/packaging/setup.iss。
+> 覆盖 `lib/src/updater/*`、`android/.../updater/AppUpdaterBridge.kt`、`windows/runner/*`、`windows/packaging/setup.iss`。
 ## 1. 应用内更新与跨平台安装器
 
 ### 1.1 `UpdateFlowController` (`lib/src/updater/update_flow_controller.dart`) & `UpdaterGateway`

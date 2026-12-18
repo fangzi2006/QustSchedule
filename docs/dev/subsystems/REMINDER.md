@@ -13,7 +13,7 @@
 | `lib/src/reminder_gateway.dart` | `ReminderGateway`, `MethodChannelReminderGateway`, `ReminderSyncResult`, `ReminderRuntimeStatus` | `MethodChannel('qustschedule/reminder')` 抽象（桌面静默吞 `MissingPluginException`）：`sync`, `cancel`, `status`（含 `dirty`、`unavailable()`、`==`/`hashCode`）, `requestNotificationPermission`, `openNotificationSettings`, `openExactAlarmSettings`, `openBatterySettings`, `openAutostartSettings`, `sendTestReminder`, `previewReminder`, `stopFluid`, `showToast` |
 | `lib/src/reminder_service.dart` | `ReminderService` | 监听 `scheduleState` + `routeNotifier` + `prefsNotifier` + `scheduleOverlay`（冷启动保护/300ms 防抖/指纹去重/单飞队列/生产后台 Isolate 规划）：`syncNow({force})`, `buildPlan()`, `cancelAll()`（串行等待 `_syncInFlight`）, `refreshStatus()`, `lastPlan`, `lastResult`, `lastStatus`, `_syncInFlight`, `_cancelInFlight`, `_queuedSyncCompleter`, `_postCancelSyncCompleter`, `_syncEpoch`, `_cancelled` |
 | `lib/pages/reminder_page.dart` | `ReminderPage`, `_ReminderSettingsCard`, `_PermissionsCard`, `_DiagnosticsCard` | 三卡隔离、`RouteSettledStateMixin` 并行状态查询、`_leadDraft` & `_queuedLeadMinutes`、复用 `TactileOptionPill`：`_statusNotifier`, `_statusEpoch`, `_pendingStatus`, `_toggleReminder()`, `_commitLead()`, `_toggleFluid()`, `_stopFluid()`, `_resync()`, `_preview()`, `_testIn5s()`, `_testInOneMinute()` |
-| `lib/pages/settings_page.dart` | `SettingsPage`, `_ReminderAndWidgetCard` | 「提醒与小组件」入口及电池优化/精确闹钟/自启动三项权限：`_openBattery()`, `_openExactAlarm()`, `_openAutostart()`, `_confirmSignOut()`（登出调 `reminders?.cancelAll()`） |
+| `lib/pages/android_settings_section.dart` | `buildAndroidSettingsSection()`, `_ReminderAndWidgetCard` | Android 专属设置卡片（由 `settings_page.dart` 条件导入）及电池优化/精确闹钟/自启动三项权限：`_openBattery()`, `_openExactAlarm()`, `_openAutostart()`；登出由 `settings_page.dart` `_confirmSignOut()` 调 `reminders?.cancelAll()` |
 | `lib/widgets/reminder_permission_tile.dart` | `ReminderPermissionTile`, `showReminderGuideToast` | 三态权限行（`ok: true/false/null`）与跨进程系统 Toast 引导 |
 | `lib/src/preferences_repository.dart` | `Preferences` | 偏好持久化（`preferencesSchema = 17`）：`reminderEnabled`(`false`), `reminderLeadMinutes`(`10`, `1..60`), `reminderStyle`(`banner`) |
 | `lib/main.dart` | `_AppShellState` | `boot()` 前挂 `ReminderService`；`AppLifecycleListener(onShow)` 经 60s 同日冷却 + 600ms 延迟调 `syncNow(force: true)`：`_reminders`, `_foregroundSyncTimer`, `_onShown()` |
@@ -47,7 +47,7 @@
 | 流体云文案/属性 | `ReminderFluidRenderer.kt` + `ReminderFluidService.kt` | 禁 `ProgressStyle`/`BigTextStyle`；保留 `FOREGROUND_SERVICE_IMMEDIATE` 与 `RC_FLUID_STOP=2003` | `reminder_service_test.dart` + 真机 5s 测试 |
 | 课表/调课/作息换算 | `reminder_planner.dart` (`planCourseReminders`) | 纯函数；按**当天**调 `activeTimetableAt`；`remindAtMs <= now` 跳过 | `reminder_planner_test.dart` |
 | MethodChannel 变更 | `reminder_gateway.dart` + `reminder_service.dart` + `ReminderBridge.kt` + `ReminderScheduler.kt` + `fake_reminder_gateway.dart` | 涉及 SP/`AlarmManager` 必须进 `ReminderWorker.execute` 并 `postReply` 回主线程；同步更新 `FakeReminderGateway` | `reminder_service_test.dart`, `settings_and_features_widget_test.dart` |
-| 权限/OEM 跳转 | `ReminderPermissions.kt` + `settings_page.dart` + `reminder_page.dart` + `AndroidManifest.xml` | 通知在 `ReminderPage`，电池/闹钟/自启动在 `SettingsPage`；新增自启动项须同步 `<queries>` | `reminder_service_test.dart`, `settings_and_features_widget_test.dart` |
+| 权限/OEM 跳转 | `ReminderPermissions.kt` + `android_settings_section.dart` + `reminder_page.dart` + `AndroidManifest.xml` | 通知在 `ReminderPage`，电池/闹钟/自启动在 `android_settings_section.dart`；新增自启动项须同步 `<queries>` | `reminder_service_test.dart`, `settings_and_features_widget_test.dart` |
 | 切页/滑块卡顿排查 | `reminder_page.dart` + `settings_page.dart` | 禁顶层 `ListenableBuilder`；滑块 `onChanged` 只改 `_leadDraft`；分组 `ListView.builder(addAutomaticKeepAlives: false)` | `settings_and_features_widget_test.dart` |
 
 ## 3. 分层架构与单向数据流
@@ -148,7 +148,7 @@ SettingsPage(_ReminderAndWidgetCard) -> ReminderPage(_ReminderSettingsCard / _Pe
 
 ### 6.1 `ReminderStore`（`SharedPreferences("reminder_store")`）
 
-> **同步落盘铁律**：所有写操作（`savePayload`/`setAlarmCodes`/`clearAlarmCodes`/`markDirty`/`clearDirty`/`clear`）一律 `.commit()`，禁 `.apply()`（防 `goAsync()` 结束或进程冻结导致 payload 与账本失一致）。
+> **同步落盘铁律**：所有写操作（`commitSyncState`/`savePayload`/`setAlarmCodes`/`clearAlarmCodes`/`markDirty`/`clearDirty`/`clear`）一律 `.commit()`，禁 `.apply()`（防 `goAsync()` 结束或进程冻结导致 payload 与账本失一致，`architecture_guard_test.dart` 守护）。
 
 - `KEY_PAYLOAD_JSON` (`"payload_json"`, `String?`)：完整 14 天 JSON 原文
 - `KEY_FINGERPRINT` (`"fingerprint"`, `String`, 默认 `""`)：8 位 FNV-1a 指纹
@@ -249,7 +249,7 @@ SettingsPage(_ReminderAndWidgetCard) -> ReminderPage(_ReminderSettingsCard / _Pe
 ### 10.1 页面分布与交互（共用 `ReminderPermissionTile`）
 
 - `ReminderPage` → `_PermissionsCard`：仅放**通知权限**。
-- `SettingsPage` → `_ReminderAndWidgetCard`：收拢**忽略电池优化 / 精确闹钟 / 自启动**（同时影响提醒与小组件）。
+- `SettingsPage`（`android_settings_section.dart`）→ `_ReminderAndWidgetCard`：收拢**忽略电池优化 / 精确闹钟 / 自启动**（同时影响提醒与小组件）。
 
 | 权限项 | `ok` 判定 | 副标题（`null` / `true` / `false`） | 按钮 | 点击动作与落点 |
 | --- | --- | --- | --- | --- |
@@ -281,21 +281,21 @@ SettingsPage(_ReminderAndWidgetCard) -> ReminderPage(_ReminderSettingsCard / _Pe
 ### 11.2 `ReminderService` 状态机
 
 ```
-_onModelChanged (监听 model 与 model.prefsNotifier) -> 重置 300ms _timer -> syncNow(force: false)
+_onModelChanged (监听 scheduleState / routeNotifier / prefs.prefsNotifier / scheduleOverlay) -> 重置 300ms _timer -> syncNow(force: false)
   ├── _cancelInFlight != null: 合并至 _postCancelSyncCompleter / _postCancelForce，取消完成后串行续跑
   ├── _syncInFlight != null: 合并至 _queuedSyncCompleter / _queuedForce，返回其 Future
   └── 空闲: _runSyncLoop 循环执行 _syncOnce 直到 !_queuedSyncCompleter（epoch/disposed/cancel 变更即中止）
 ```
 
-- **冷启动保护**：`if (!model.preferencesLoaded) return null;`（防 `Preferences.open()` 前以默认 `false` 误调 `cancel()`）。
+- **冷启动保护**：`if (!model.prefs.preferencesLoaded) return null;`（防 `Preferences.open()` 前以默认 `false` 误调 `cancel()`）。
 - **取消幂等与串行化**：无计划时仅 `!_cancelled` 调一次 `_gateway.cancel()` 并置 `_cancelled = true`。`cancelAll()` 递增 `_syncEpoch++`、清空 `_queuedSyncCompleter` 并在 `_runCancelAll()` 内先 `await _syncInFlight` 再调 `_gateway.cancel()`（避免在途同步覆盖已取消状态）。
 - **失败不记指纹**：仅 `result.ok == true` 写入 `_lastFingerprint`。
 
 ### 11.3 `ReminderPage` 三卡隔离与 `RouteSettledStateMixin`
 
-- **三卡自治**（禁顶层 `ListenableBuilder` / 整页 `setState`）：`_ReminderSettingsCard` 仅听 `model.prefsNotifier`（收起按钮局部听 `_statusNotifier`），滑块 `onChanged` 只改 `_leadDraft`，`onChangeEnd` 才落盘；`_PermissionsCard` 与 `_DiagnosticsCard` 仅听 `_statusNotifier`（形态行局部听 `prefsNotifier`），诊断条目一律用 `Text`（禁 `SelectableText`）。
+- **三卡自治**（禁顶层 `ListenableBuilder` / 整页 `setState`）：`_ReminderSettingsCard` 仅听 `model.prefs.prefsNotifier`（收起按钮局部听 `_statusNotifier`），滑块 `onChanged` 只改 `_leadDraft`，`onChangeEnd` 才落盘；`_PermissionsCard` 与 `_DiagnosticsCard` 仅听 `_statusNotifier`（形态行局部听 `prefsNotifier`），诊断条目一律用 `Text`（禁 `SelectableText`）。
 - **`_queuedLeadMinutes` 合并**：`_run` 用 `_running` 锁串行原生操作；在途期间新提前量写入 `_queuedLeadMinutes`，由 `while (_queuedLeadMinutes != null && mounted)` 循环合并落盘并 `syncNow(force: true)`。
-- **`RouteSettledStateMixin`**：`ReminderPage` 与 `_ReminderAndWidgetCard` 首帧用 `service.lastStatus` 同步渲染，`initState` 调 `unawaited(_refreshStatus(deferUntilSettled: true))` 与入场动画并行；若动画未完（`!isRouteSettled`）暂存 `_pendingStatus`/`_pendingStatusEpoch`，待 `onRouteSettled()` 调 `_flushPendingStatus()` 提交。
+- **`RouteSettledStateMixin`**：`ReminderPage` 首帧用 `service.lastStatus` 同步渲染，`initState` 调 `unawaited(_refreshStatus(deferUntilSettled: true))` 与入场动画并行；若动画未完（`!isRouteSettled`）暂存 `_pendingStatus`/`_pendingStatusEpoch`，待 `onRouteSettled()` 调 `_flushPendingStatus()` 提交。
 
 ## 12. 严禁模式速查表（Pitfalls & Forbidden Patterns）
 
@@ -304,7 +304,7 @@ _onModelChanged (监听 model 与 model.prefsNotifier) -> 重置 300ms _timer ->
 | `reminderEventId` | 拼入 `leadMinutes` 或 `style` | 仅用 `entryId\|yyyyMMdd\|startPeriod` | 改设置若变 `requestCode` 会残留旧闹钟双重响铃 / `reminder_planner_test.dart` |
 | `reminderFingerprint` | 含 `generatedAtMs` 或漏 `style` | 排除 `generatedAtMs`，含 `v`/`leadMinutes`/`style` + 排序事件 | 含时间则每次重排；漏 `style` 切换不重排 / `reminder_planner_test.dart` |
 | `clampReminderLead` | 非预设档位回退默认 `10` | `value.clamp(1, 60)` 保留任意整数 | 滑块支持任意整数 / `reminder_planner_test.dart`, `timetable_test.dart` |
-| 冷启动 `ReminderService` | 初始化未读盘就 `cancel()` | 先检 `model.preferencesLoaded` | 异步读盘前 `reminderEnabled==false` 会误清闹钟 / `reminder_service_test.dart` |
+| 冷启动 `ReminderService` | 初始化未读盘就 `cancel()` | 先检 `model.prefs.preferencesLoaded` | 异步读盘前 `reminderEnabled==false` 会误清闹钟 / `reminder_service_test.dart` |
 | `ReminderStore` | 用 `.apply()` | 全用 `.commit()` | 广播结束/进程冻结时 `apply()` 丢写盘致账本失一致 |
 | `ReminderScheduler.arm` | 直接 `setAlarmClock` 覆盖同 `requestCode` | 先 `cancelPendingAlarm`（`manager.cancel` + `op.cancel`）再重挂 | 部分国产 ROM 原地覆盖缓存旧触发时刻 |
 | 渠道注册 `ReminderNotifier` | 启动时无条件建渠道 | 须 `hasNotificationPermission()==true` 后建道 | ColorOS/HyperOS 未授权预建道会永久锁静默 |

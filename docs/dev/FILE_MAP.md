@@ -81,7 +81,7 @@
 | [`lib/src/schedule_engine/projection_engine.dart`](../../lib/src/schedule_engine/projection_engine.dart) | `ResolvedWeekView`, `ResolvedCourseItem`, `OverlapCluster`, `DayBannerInfo`, `DayPreviewSummary`, `ProjectedExam`, `LegacyRescheduleRule`, `projectScheduleWeek()`, `projectExamsForWeek()`, `summarizeDayFromWeekView()`, `projectDayPreview()`, `migrateLegacyReschedules()` | 纯 Dart 5 阶段统一课表/考试投影、叠卡聚类与旧调课一次性迁移引擎 |
 | [`lib/src/schedule_engine/schedule_overlay_store.dart`](../../lib/src/schedule_engine/schedule_overlay_store.dart) | `ScheduleOverlayStore`, `FileScheduleOverlayStore`, `InMemoryScheduleOverlayStore`, `LateScheduleOverlayStore` | 按 `(accountKey, termId)` 分桶的 `SafeJsonFile` 变更层仓库 |
 
-### 1.5 页面层 (`lib/pages/`，20 页)
+### 1.5 页面层 (`lib/pages/`，20 模块 + 4 调试 part)
 | 文件 | 核心组件 / 导出 | 职责 |
 |---|---|---|
 | [`lib/pages/home_shell.dart`](../../lib/pages/home_shell.dart) | `HomeShell` | 课表/学业/设置三页横向轨道外壳（零 `SnapshotWidget`、静止期非当前页 `Offstage`、`DockRegionScope` + `PageInteractionScope` + 页级 `AppMenuScope`） |

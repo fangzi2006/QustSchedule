@@ -676,6 +676,32 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         }
       },
     );
+
+    test('pubspec dependency slimming guards hold (no flutter_localizations/intl/pointycastle)', () {
+      final appPubspec = readRel('pubspec.yaml');
+      expect(
+        RegExp(
+          r'^\s*flutter_localizations\s*:',
+          multiLine: true,
+        ).hasMatch(appPubspec),
+        isFalse,
+        reason: 'pubspec.yaml must not re-add flutter_localizations (use lib/theme/zh_localizations.dart)',
+      );
+      expect(
+        RegExp(r'^\s*intl\s*:', multiLine: true).hasMatch(appPubspec),
+        isFalse,
+        reason: 'pubspec.yaml must not re-add intl 119-locale tables',
+      );
+
+      final zfPubspec = readRel('packages/zf_academic/pubspec.yaml');
+      expect(
+        RegExp(r'^\s*pointycastle\s*:', multiLine: true).hasMatch(zfPubspec),
+        isFalse,
+        reason:
+            'packages/zf_academic/pubspec.yaml must stay zero-pointycastle '
+            '(crypto.dart uses pure-Dart BigInt.modPow)',
+      );
+    });
   });
 
   group('2. Import DAG & pure-Dart planner boundaries', () {
@@ -817,6 +843,12 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
               exactForbidden.contains(baseName)) {
             violations.add('$rel imports forbidden $resolved');
           }
+          if (rel == 'lib/widgets/tactile_button.dart' &&
+              resolved == 'lib/widgets/app_menu.dart') {
+            violations.add(
+              '$rel must not import app_menu.dart (use interaction_scope.dart)',
+            );
+          }
         }
         final stripped = stripDartCommentsAndStrings(raw);
         if (RegExp(r'\bMethodChannel\b').hasMatch(stripped)) {
@@ -849,6 +881,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       };
       const leafPages = <String>{
         'lib/pages/academic_page.dart',
+        'lib/pages/android_settings_section_stub.dart',
         'lib/pages/appearance_sheet.dart',
         'lib/pages/captcha_page.dart',
         'lib/pages/changelog_page.dart',
@@ -973,6 +1006,32 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         expect(violations, isEmpty, reason: violations.join('\n'));
       },
     );
+
+    test('legacy reschedule.dart stays deleted & Schedule/Academic controllers are acyclic', () {
+      expect(
+        File('${root.path}/lib/src/reschedule.dart').existsSync(),
+        isFalse,
+        reason: 'lib/src/reschedule.dart was retired in Stage 2.2; use schedule_engine',
+      );
+
+      final scheduleImports = _extractDartDirectives(
+        readRel('lib/src/state/schedule_controller.dart'),
+      ).where((d) => d.kind == 'import').map((d) => d.uri).toList();
+      final academicImports = _extractDartDirectives(
+        readRel('lib/src/state/academic_controller.dart'),
+      ).where((d) => d.kind == 'import').map((d) => d.uri).toList();
+
+      expect(
+        scheduleImports.any((u) => u.contains('academic_controller.dart')),
+        isFalse,
+        reason: 'ScheduleController must not import AcademicController',
+      );
+      expect(
+        academicImports.any((u) => u.contains('schedule_controller.dart')),
+        isFalse,
+        reason: 'AcademicController must not import ScheduleController',
+      );
+    });
   });
 
   group('3. Shared test doubles consolidation', () {
@@ -986,7 +1045,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       expect(testFiles, isNotEmpty);
 
       final pattern = RegExp(
-        r'\bimplements\s+(?:[A-Za-z_]\w*\s*,\s*)*(DesktopWidgetGateway|ReminderGateway|UpdaterGateway)\b',
+        r'\bimplements\s+(?:[A-Za-z_]\w*\s*,\s*)*(DesktopWidgetGateway|ReminderGateway|UpdaterGateway|FileExportGateway)\b',
       );
       final violations = <String>[];
       for (final file in testFiles) {
@@ -1100,6 +1159,111 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         }
       },
     );
+
+    test('Android widget & reminder core contracts hold (zero Bitmap, no java.time, 1-14 layouts, sync commit, no fluidUntilEnd)', () {
+      final widgetKtDir = Directory(
+        '${root.path}/android/app/src/main/kotlin/com/fangzi/qustschedule/widget',
+      );
+      final widgetKtFiles = _listFiles(
+        widgetKtDir,
+        extension: '.kt',
+        root: root,
+      );
+      expect(widgetKtFiles, isNotEmpty);
+
+      final widgetViolations = <String>[];
+      for (final file in widgetKtFiles) {
+        final rel = _toPosixRelative(root, file);
+        final code = stripDartCommentsAndStrings(file.readAsStringSync());
+        if (RegExp(r'\bjava\.time\.').hasMatch(code)) {
+          widgetViolations.add('$rel uses java.time.* (minSdk 24 forbidden)');
+        }
+        if (RegExp(r'\bBitmap\.createBitmap\b').hasMatch(code)) {
+          widgetViolations.add(
+            '$rel allocates Bitmap (all 3 widgets must stay zero-Bitmap)',
+          );
+        }
+      }
+      expect(widgetViolations, isEmpty, reason: widgetViolations.join('\n'));
+
+      final bgRenderer = readRel(
+        'android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetBackgroundRenderer.kt',
+      );
+      for (final r in const <int>[8, 12, 16, 20, 24, 28]) {
+        expect(
+          bgRenderer,
+          contains('widget_week_card_r$r'),
+          reason: 'WidgetBackgroundRenderer.kt missing 6-step vector r$r',
+        );
+      }
+      for (int span = 1; span <= 14; span++) {
+        expect(
+          File(
+            '${root.path}/android/app/src/main/res/layout/widget_week_block_w$span.xml',
+          ).existsSync(),
+          isTrue,
+          reason: 'Missing widget_week_block_w$span.xml',
+        );
+        expect(
+          File(
+            '${root.path}/android/app/src/main/res/layout/widget_week_cluster_w$span.xml',
+          ).existsSync(),
+          isTrue,
+          reason: 'Missing widget_week_cluster_w$span.xml',
+        );
+      }
+
+      final schedulerKt = readRel(
+        'android/app/src/main/kotlin/com/fangzi/qustschedule/reminder/ReminderScheduler.kt',
+      );
+      expect(
+        RegExp(r'\bMIN_EVENT_REQUEST_CODE\s*=\s*10_000\b')
+            .hasMatch(schedulerKt),
+        isTrue,
+        reason: 'ReminderScheduler.MIN_EVENT_REQUEST_CODE must stay 10_000',
+      );
+
+      final reminderStoreKt = stripDartCommentsAndStrings(
+        readRel(
+          'android/app/src/main/kotlin/com/fangzi/qustschedule/reminder/ReminderStore.kt',
+        ),
+      );
+      expect(
+        RegExp(r'\.apply\s*\(\s*\)').hasMatch(reminderStoreKt),
+        isFalse,
+        reason:
+            'ReminderStore.kt must use synchronous .commit(), never .apply()',
+      );
+
+      final allSources = <File>[
+        ..._listFiles(
+          Directory('${root.path}/lib'),
+          extension: '.dart',
+          root: root,
+        ),
+        ..._listFiles(
+          Directory('${root.path}/android/app/src/main/kotlin'),
+          extension: '.kt',
+          root: root,
+        ),
+      ];
+      final legacyFluidHits = <String>[];
+      final legacyFluidPattern = RegExp(
+        r'\b(?:fluidUntilEnd|reminderFluidUntilEnd)\b',
+      );
+      for (final file in allSources) {
+        final code = stripDartCommentsAndStrings(file.readAsStringSync());
+        if (legacyFluidPattern.hasMatch(code)) {
+          legacyFluidHits.add(_toPosixRelative(root, file));
+        }
+      }
+      expect(
+        legacyFluidHits,
+        isEmpty,
+        reason:
+            'Retired fluidUntilEnd symbol found in:\n${legacyFluidHits.join('\n')}',
+      );
+    });
   });
 
   group('5. Windows encoding & C4819 contract', () {
@@ -1170,6 +1334,23 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       final text = utf8.decode(bytes, allowMalformed: false);
       expect(text, contains('#pragma code_page(65001)'));
     });
+
+    test('Windows packaging, Q7=A light title bar & dead dartjni.dll exclusion hold', () {
+      final issBytes = File('${root.path}/windows/packaging/setup.iss')
+          .readAsBytesSync();
+      final issText = utf8.decode(issBytes.sublist(3));
+      expect(issText, contains('MyAppExeName "qustschedule.exe"'));
+      expect(issText, contains('IsVCRedistInstalled'));
+      expect(issText, contains('33810'));
+
+      final cmake = readRel('windows/CMakeLists.txt');
+      expect(cmake, contains('EXCLUDE_FROM_ALL'));
+      expect(cmake, contains('dartjni'));
+
+      final win32WindowCpp = readRel('windows/runner/win32_window.cpp');
+      expect(win32WindowCpp, contains('ApplyLightTitleBar'));
+      expect(win32WindowCpp, contains('DWMWA_USE_IMMERSIVE_DARK_MODE'));
+    });
   });
 
   // 随步同步约定：任意步骤增删改 lib/、test/、tool/、packages/zf_academic/lib/
@@ -1200,7 +1381,17 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
           root: root,
         ).map((f) => _toPosixRelative(root, f)),
         ..._listFiles(
+          Directory('${root.path}/packages/zf_academic/test'),
+          extension: '.dart',
+          root: root,
+        ).map((f) => _toPosixRelative(root, f)),
+        ..._listFiles(
           Directory('${root.path}/android/app/src/main/kotlin'),
+          extension: '.kt',
+          root: root,
+        ).map((f) => _toPosixRelative(root, f)),
+        ..._listFiles(
+          Directory('${root.path}/android/app/src/test/kotlin'),
           extension: '.kt',
           root: root,
         ).map((f) => _toPosixRelative(root, f)),
@@ -1271,12 +1462,20 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
     });
 
     test(
-      'every Markdown relative link in AGENTS.md & docs/dev/INDEX.md exists',
+      'every Markdown relative link in AGENTS.md & docs/dev/**/*.md exists',
       () {
         final linkPattern = RegExp(r'\]\(([^)#\s]+)(?:#[^)]*)?\)');
+        final docFiles = <File>[
+          File('${root.path}/AGENTS.md'),
+          ..._listFiles(
+            Directory('${root.path}/docs/dev'),
+            extension: '.md',
+            root: root,
+          ),
+        ];
         final missing = <String>[];
-        for (final relDoc in const <String>['AGENTS.md', 'docs/dev/INDEX.md']) {
-          final docFile = File('${root.path}/$relDoc');
+        for (final docFile in docFiles) {
+          final relDoc = _toPosixRelative(root, docFile);
           expect(docFile.existsSync(), isTrue, reason: 'Missing $relDoc');
           final content = docFile.readAsStringSync();
           final docDir = docFile.parent;
@@ -1301,133 +1500,219 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
     );
   });
 
-  group(
-    '7. AppModel container contract, line endings & SDK/AGP upgrade audit',
-    () {
-      test('AppModel is a pure coordinator (no ChangeNotifier & zero 1:1 forwarders)', () {
-        final appModelCode = _scanDartSource(
-          readRel('lib/src/app_model.dart'),
-          stripStrings: true,
-        );
-        expect(
-          RegExp(
-            r'class\s+AppModel\b[^{]*(?:extends|with|implements)\s+[^{]*(?:ChangeNotifier|Listenable)\b',
-          ).hasMatch(appModelCode),
-          isFalse,
-          reason:
-              'AppModel must remain a pure container/coordinator and must not '
-              'extend/mix in ChangeNotifier or implement Listenable. Subscribe '
-              'to fine-grained controller notifiers instead.',
-        );
-        final forwarderPattern = RegExp(
-          r'^\s*(?:[\w<>,?\[\]\s]+?\s+)?(?:get\s+|set\s+)?[a-zA-Z_]\w*(?:\([^)]*\))?\s*=>\s*'
-          r'(?:prefs|session|scheduleState|academic|hints|updateFlow)\.[A-Za-z_]\w*(?:\([^)]*\))?;',
-          multiLine: true,
-        );
-        final count = forwarderPattern.allMatches(appModelCode).length;
-        expect(
-          count,
-          0,
-          reason:
-              'AppModel must not re-introduce 1:1 thin controller forwarders '
-              '(found $count). Consume model.prefs/session/scheduleState/'
-              'academic/hints/updateFlow directly.',
-        );
-      });
+  group('7. AppModel container contract, line endings & SDK/AGP upgrade audit', () {
+    test('AppModel is a pure coordinator (no ChangeNotifier & zero 1:1 forwarders)', () {
+      final appModelCode = _scanDartSource(
+        readRel('lib/src/app_model.dart'),
+        stripStrings: true,
+      );
+      expect(
+        RegExp(
+          r'class\s+AppModel\b[^{]*(?:extends|with|implements)\s+[^{]*(?:ChangeNotifier|Listenable)\b',
+        ).hasMatch(appModelCode),
+        isFalse,
+        reason:
+            'AppModel must remain a pure container/coordinator and must not '
+            'extend/mix in ChangeNotifier or implement Listenable. Subscribe '
+            'to fine-grained controller notifiers instead.',
+      );
+      final forwarderPattern = RegExp(
+        r'^\s*(?:[\w<>,?\[\]\s]+?\s+)?(?:get\s+|set\s+)?[a-zA-Z_]\w*(?:\([^)]*\))?\s*=>\s*'
+        r'(?:prefs|session|scheduleState|academic|hints|updateFlow)\.[A-Za-z_]\w*(?:\([^)]*\))?;',
+        multiLine: true,
+      );
+      final count = forwarderPattern.allMatches(appModelCode).length;
+      expect(
+        count,
+        0,
+        reason:
+            'AppModel must not re-introduce 1:1 thin controller forwarders '
+            '(found $count). Consume model.prefs/session/scheduleState/'
+            'academic/hints/updateFlow directly.',
+      );
+    });
 
-      test(
-        'zf_academic example/secure_storage_flutter.dart stays on v11 API',
-        () {
-          final example = _scanDartSource(
-            readRel('packages/zf_academic/example/secure_storage_flutter.dart'),
-            stripStrings: false,
-          );
-          expect(
-            example,
-            isNot(contains('encryptedSharedPreferences:')),
-            reason:
-                'example/secure_storage_flutter.dart must not regress to '
-                'removed flutter_secure_storage v9 encryptedSharedPreferences.',
-          );
-          for (final token in const <String>[
-            'FlutterSecureStorage',
-            'IOSOptions',
-            'KeychainAccessibility.first_unlock',
-            'implements CredentialStore',
-            'credentialStoreKey(',
-            'Future<Credentials?> get(',
-            'Future<void> save(',
-            'Future<void> remove(',
-            'Future<bool> has(',
-            'Future<void> clearAll(',
-          ]) {
-            expect(
-              example,
-              contains(token),
-              reason:
-                  'example/secure_storage_flutter.dart missing v11 contract '
-                  'token: $token',
-            );
-          }
-        },
+    test('zero global interaction singletons & Stage 3/4 rendering redlines hold', () {
+      const interactionFiles = <String>[
+        'lib/widgets/interaction_scope.dart',
+        'lib/widgets/floating_dock.dart',
+        'lib/widgets/tactile_button.dart',
+        'lib/widgets/app_menu.dart',
+        'lib/pages/home_shell.dart',
+      ];
+      final legacySingletonPattern = RegExp(
+        r'\b(?:_activeInstances|_activeSession|activeAppMenuMorph|activeTactileDragStart|handoffClosingSession|TactileSurfaceScope)\b',
       );
 
-      test('CI FLUTTER_VERSION and android/gradle.properties flags match docs/dev/INDEX.md', () {
-        final workflow = readRel('.github/workflows/build-release.yml');
-        final verMatch = RegExp(r"FLUTTER_VERSION:\s*'([^']+)'")
-            .firstMatch(workflow);
-        expect(
-          verMatch,
-          isNotNull,
-          reason: 'FLUTTER_VERSION missing in build-release.yml',
-        );
-        final flutterVersion = verMatch!.group(1)!;
-
-        final indexDoc = readRel('docs/dev/INDEX.md');
-        expect(
-          indexDoc,
-          contains(flutterVersion),
-          reason:
-              'CI FLUTTER_VERSION ($flutterVersion) changed: re-audit '
-              'android/gradle.properties compat flags & '
-              'packages/zf_academic/example/secure_storage_flutter.dart, '
-              'then sync docs/dev/INDEX.md.',
-        );
-
-        final gradleProps = readRel('android/gradle.properties');
-        for (final flag in const <String>[
-          'android.newDsl=false',
-          'android.builtInKotlin=false',
-        ]) {
-          if (gradleProps.contains(flag)) {
-            expect(
-              indexDoc,
-              contains(flag),
-              reason:
-                  'android/gradle.properties keeps $flag; document it in '
-                  'docs/dev/INDEX.md.',
-            );
-          }
+      final violations = <String>[];
+      for (final rel in interactionFiles) {
+        final code = stripDartCommentsAndStrings(readRel(rel));
+        final m = legacySingletonPattern.firstMatch(code);
+        if (m != null) {
+          violations.add('$rel re-introduced forbidden symbol ${m.group(0)}');
         }
-      });
+      }
 
-      test('.gitattributes enforces cross-platform LF/CRLF rules', () {
-        final attrs = readRel('.gitattributes');
-        for (final rule in const <String>[
-          '*.dart text eol=lf',
-          '*.kt text eol=lf',
-          '*.yml text eol=lf',
-          '*.cpp text eol=crlf',
-          '*.rc text eol=crlf',
-          '*.iss text eol=crlf',
-        ]) {
-          expect(
-            attrs,
-            contains(rule),
-            reason: '.gitattributes missing required line-ending rule: $rule',
+      final homeShellCode = stripDartCommentsAndStrings(
+        readRel('lib/pages/home_shell.dart'),
+      );
+      if (RegExp(r'\bSnapshotWidget\b').hasMatch(homeShellCode)) {
+        violations.add('home_shell.dart must not use SnapshotWidget (R01)');
+      }
+
+      final dockCode = stripDartCommentsAndStrings(
+        readRel('lib/widgets/floating_dock.dart'),
+      );
+      if (RegExp(r'\bPathFillType\.evenOdd\b').hasMatch(dockCode)) {
+        violations.add('floating_dock.dart must not use evenOdd clip (Q1=A)');
+      }
+
+      final menuCode = stripDartCommentsAndStrings(
+        readRel('lib/widgets/app_menu.dart'),
+      );
+      if (RegExp(r'\bMaskFilter\.blur\b').hasMatch(menuCode)) {
+        violations.add(
+          'app_menu.dart must not use per-frame MaskFilter.blur (Q3=A)',
+        );
+      }
+
+      for (final rel in const <String>[
+        'lib/widgets/tactile_button.dart',
+        'lib/widgets/app_menu.dart',
+        'lib/pages/home_shell.dart',
+      ]) {
+        final code = stripDartCommentsAndStrings(readRel(rel));
+        if (RegExp(r'\bModalRoute\.of\s*\(').hasMatch(code)) {
+          violations.add(
+            '$rel calls ModalRoute.of(...) directly (use PageInteractionScope or peekModalRoute)',
           );
         }
-      });
-    },
-  );
+      }
+
+      final routeSettledCode = stripDartCommentsAndStrings(
+        readRel('lib/src/route_settled.dart'),
+      );
+      final modalCalls = RegExp(r'\bModalRoute\.of\s*\([^)]*\)')
+          .allMatches(routeSettledCode)
+          .map((m) => m.group(0)!)
+          .toList();
+      for (final call in modalCalls) {
+        if (!call.contains('_NonSubscribingBuildContext')) {
+          violations.add(
+            'route_settled.dart has subscribing ModalRoute.of call: $call',
+          );
+        }
+      }
+
+      final libFiles = _listFiles(
+        Directory('${root.path}/lib'),
+        extension: '.dart',
+        root: root,
+      );
+      for (final file in libFiles) {
+        final code = stripDartCommentsAndStrings(file.readAsStringSync());
+        if (RegExp(r'\bTransitionCacheExtentBuilder\b').hasMatch(code)) {
+          violations.add(
+            '${_toPosixRelative(root, file)} re-introduced TransitionCacheExtentBuilder (R07)',
+          );
+        }
+      }
+
+      expect(violations, isEmpty, reason: violations.join('\n'));
+    });
+
+    test(
+      'zf_academic example/secure_storage_flutter.dart stays on v11 API',
+      () {
+        final example = _scanDartSource(
+          readRel('packages/zf_academic/example/secure_storage_flutter.dart'),
+          stripStrings: false,
+        );
+        expect(
+          example,
+          isNot(contains('encryptedSharedPreferences:')),
+          reason:
+              'example/secure_storage_flutter.dart must not regress to '
+              'removed flutter_secure_storage v9 encryptedSharedPreferences.',
+        );
+        for (final token in const <String>[
+          'FlutterSecureStorage',
+          'IOSOptions',
+          'KeychainAccessibility.first_unlock',
+          'implements CredentialStore',
+          'credentialStoreKey(',
+          'Future<Credentials?> get(',
+          'Future<void> save(',
+          'Future<void> remove(',
+          'Future<bool> has(',
+          'Future<void> clearAll(',
+        ]) {
+          expect(
+            example,
+            contains(token),
+            reason:
+                'example/secure_storage_flutter.dart missing v11 contract '
+                'token: $token',
+          );
+        }
+      },
+    );
+
+    test('CI FLUTTER_VERSION and android/gradle.properties flags match docs/dev/INDEX.md', () {
+      final workflow = readRel('.github/workflows/build-release.yml');
+      final verMatch = RegExp(r"FLUTTER_VERSION:\s*'([^']+)'")
+          .firstMatch(workflow);
+      expect(
+        verMatch,
+        isNotNull,
+        reason: 'FLUTTER_VERSION missing in build-release.yml',
+      );
+      final flutterVersion = verMatch!.group(1)!;
+
+      final indexDoc = readRel('docs/dev/INDEX.md');
+      expect(
+        indexDoc,
+        contains(flutterVersion),
+        reason:
+            'CI FLUTTER_VERSION ($flutterVersion) changed: re-audit '
+            'android/gradle.properties compat flags & '
+            'packages/zf_academic/example/secure_storage_flutter.dart, '
+            'then sync docs/dev/INDEX.md.',
+      );
+
+      final gradleProps = readRel('android/gradle.properties');
+      for (final flag in const <String>[
+        'android.newDsl=false',
+        'android.builtInKotlin=false',
+      ]) {
+        if (gradleProps.contains(flag)) {
+          expect(
+            indexDoc,
+            contains(flag),
+            reason:
+                'android/gradle.properties keeps $flag; document it in '
+                'docs/dev/INDEX.md.',
+          );
+        }
+      }
+    });
+
+    test('.gitattributes enforces cross-platform LF/CRLF rules', () {
+      final attrs = readRel('.gitattributes');
+      for (final rule in const <String>[
+        '*.dart text eol=lf',
+        '*.kt text eol=lf',
+        '*.yml text eol=lf',
+        '*.cpp text eol=crlf',
+        '*.rc text eol=crlf',
+        '*.iss text eol=crlf',
+      ]) {
+        expect(
+          attrs,
+          contains(rule),
+          reason: '.gitattributes missing required line-ending rule: $rule',
+        );
+      }
+    });
+  });
 }

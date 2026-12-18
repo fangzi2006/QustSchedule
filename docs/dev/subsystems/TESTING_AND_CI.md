@@ -8,7 +8,7 @@
 | 层级 | 内容 | 目录 / 命令 |
 | :---: | :--- | :--- |
 | **L0** | 静态门禁（`<15s`） | `dart run tool/verify.dart --lint-only`（涵盖主工程/`tool/`/`zf_academic` 及 `example` 格式与静态分析）；日常快检用 `dart run tool/verify.dart --quick`（额外跑 `architecture_guard_test.dart`，含 Windows C4819/BOM 校验） |
-| **L1** | 协议与纯算法单测 | `packages/zf_academic/test/*_test.dart`（9 文件）+ 主工程纯算法/静态守卫 11 文件 + Android Kotlin JVM 单测 3 文件（`dart run tool/verify.dart --tests-only`，默认按 CPU 自动并发，可用 `-j N` 覆盖） |
+| **L1** | 协议与纯算法单测 | `packages/zf_academic/test/*_test.dart`（9 文件）+ 主工程纯算法/静态守卫 12 文件 + Android Kotlin JVM 单测 3 文件（`dart run tool/verify.dart --tests-only`，默认按 CPU 自动并发，可用 `-j N` 覆盖） |
 | **L2** | 服务编排与状态机 | 注入 `FakeBackend` / `FakeReminderGateway` / `FakeDesktopWidgetGateway` / `FakeUpdaterGateway` 测单 flight 重登、熔断、`_authEpoch`、防抖与指纹去重 |
 | **L3** | UI、物理动效与重建隔离 | `flutter_test` 虚拟时钟帧进，断言弹簧单调、`RepaintBoundary` 0 重绘、`debugOnRebuildDirtyWidget` 0 重建、跨屏 0 溢出 |
 
@@ -23,7 +23,7 @@
 | `test/academic_service_test.dart` | L2 | `GradeStats.calculate` 加权 GPA 与扩展及格词表、`AcademicService` 拉取/缓存、`notEvaluated` 保留旧缓存、并发 `fetchExams`/`fetchGrades` 共享单次重登 |
 | `test/app_model_test.dart` | L2 | 冷启动恢复（单次目录查询、免重复 `credentials.has()`、并行恢复学业与身份补齐）、登录/退登清理、周次/校历/`gridSectionCount` 动态托底、`ScheduleController`/`AcademicController` 记忆化失效与 `runOverlayBatch` 单次合并通知、后台刷新与重登流转、改密、切校原地加载与回滚、静默间隔与串联学业、调课 overlay、`authEpoch`/`_academicLoadSeq` 防写脏与 `syncIdentityQuietly`/`refreshCaptcha`/静默切学期竞态、代理自动同步 `updateFlow` |
 | `test/app_version_test.dart` | L1 | `loadAppVersion()` 的 `appVersionFull`/`appVersion` 严格等于 `pubspec.yaml` `version` |
-| `test/architecture_guard_test.dart` | L1 | `zf_academic` 隔离与 43 符号桶、`lib/` Import DAG 与纯 Dart 边界、`test/support/fake_*.dart` 集中、`CoursePalette` 9 色与小组件 token/4 通道名跨端校验、Windows C4819/BOM、`docs/dev/FILE_MAP.md` 双向随步同步、`AppModel` 纯容器守卫（禁继承 `ChangeNotifier`/`Listenable` 且 0 条 1:1 透传）、`.gitattributes` 换行规则、SDK/AGP/`example` v11 对齐 |
+| `test/architecture_guard_test.dart` | L1 | `zf_academic` 隔离与 43 符号桶、零 `flutter_localizations`/`intl`/`pointycastle` 依赖瘦身、`lib/` Import DAG/纯 Dart 边界/`tactile_button` 零 `app_menu` 引用/禁回退 `reschedule.dart` 与控制器无环、`test/support/fake_*.dart` 全量网关替身集中、`CoursePalette` 9 色与小组件 token/4 通道名/Android 零 Bitmap/零 `java.time`/1–14 节布局/同步 `.commit()`/零 `fluidUntilEnd` 跨端契约、Windows C4819/BOM/安装包 VC++ 14.40+/Q7 浅色标题栏/剔除 `dartjni.dll`、`docs/dev/FILE_MAP.md` 全量双向同步与 `docs/dev/**/*.md` 断链校验、`AppModel` 纯容器守卫（禁 `ChangeNotifier`/`Listenable` 且 0 条 1:1 透传）、零全局交互单例与 Stage 3/4 渲染红线（禁 `SnapshotWidget`/`TactileSurfaceScope`/`MaskFilter.blur`/`evenOdd`/`TransitionCacheExtentBuilder` 与直调 `ModalRoute.of`）、`.gitattributes` 换行规则、SDK/AGP/`example` v11 对齐 |
 | `test/auth_and_shell_widget_test.dart` | L3 | 登录页、验证码页容错与 Base64 字节缓存、顶层状态路由、`HomeShell` 冷启动懒建与静止期 `Offstage`/零 `SnapshotWidget`、Dock Q1=A 全圆角 `RRect` 透镜与 `FloatingDockMetrics` 响应式订阅、调试页 |
 | `test/credentials_repository_test.dart` | L1/L2 | `SecureCredentialStore` `credentialStoreKey` 哈希键名、多账号隔离、`get` 双 Key 并发读取、`save`/`remove` 与异常降级 |
 | `test/diagnostics_test.dart` | L1/L2/L3 | 脱敏红线（密码/`mm`/Cookie/`csrftoken`/学号姓名）、`DiagnosticController` 250 条环形截断与跨会话轮转持久化、文件导出、`evaluateHealthChecks`、`ScheduleService.clearSessionCookiesForDebug` 与 `probeSchool`、`DebugPage` 原始行折叠态懒格式化与 Q4=A 正式版破坏性按钮隐藏 |
@@ -34,7 +34,8 @@
 | `test/rebuild_scope_test.dart` | L3 | 细分通道互不串联且断言 `AppModel` 非 `Listenable`；外观滑块与 `setShow*` 严格单次通知 `appearanceNotifier`（0 次 `prefsNotifier`）；`debugOnRebuildDirtyWidget` 证气泡/转圈/切周/菜单操作时 `HomeShell`/`SchedulePage`/`CourseBlock`/无关按钮 0 重建 |
 | `test/reminder_planner_test.dart` | L1 | `planCourseReminders`：1~60 分提前量、按日匹配夏冬表、超节跳过、单双周与调课覆盖、过期不补、`reminderMaxEvents` 截断、跨年、指纹与 payload、`reminderEventId` |
 | `test/reminder_service_test.dart` | L2 | `ReminderService`：指纹去重与 `force: true`、`prefsNotifier` 监听重同步、改提前量/形态重发、失败重试、`cancelAll()` 等在途同步并串行续跑、关开关/无课表幂等取消、`preferencesLoaded==false` 守卫、防抖、`ReminderRuntimeStatus.dirty`/`unavailable()`/`==`/`hashCode`、`MethodChannelReminderGateway` 往返与异常降级 |
-| `test/safe_json_file_test.dart` | L1 | `.tmp` 原子写 + `.bak` 轮转、`>16KB` 阈值 Isolate 解码与大 `.bak` 自愈、双坏 `hadUnrecoverableCorruption`、高并发 `updateJson` 排队、连续 `writeJson` 合并、`Preferences`/`FileScheduleCache` 抗损与写失败节流 |
+| `test/safe_json_file_test.dart` | L1 | `.tmp` 原子写 + `.bak` 轮转、`>=128KB` 阈值 Isolate 解码与大 `.bak` 自愈、双坏 `hadUnrecoverableCorruption`、高并发 `updateJson` 排队、连续 `writeJson` 合并、`Preferences`/`FileScheduleCache` 抗损与写失败节流 |
+| `test/schedule_engine_test.dart` | L1 | `ScheduleOverlay` 持久化与缓存 `unresolvedConflicts`、`evaluateDirtySync` 空表/骤降熔断、`reconcileScheduleSync` 三方合并（含 `CoursePatch` 删课/多时段匹配、`resolveConflictKeepUser` 不采纳远端未改字段与已解决冲突过期清理）、`projectScheduleWeek`/`projectExamsForWeek`/`migrateLegacyReschedules` |
 | `test/schedule_grid_widget_test.dart` | L3 | 周视图课表、冲突打点/抽屉、备注开关、`WeekPager` 全手势与借位、邻近周空闲帧预热（含轻滑取消回弹恢复与 `CourseBlock.debugBlockPlanSolveCountForTest` 缓存命中）、周次/内容通知分离、时间轴 `FittedBox`、`CourseBlock` M3/粗体预排版、右上角气泡与「今」按钮打断 |
 | `test/schedule_menu_and_appearance_widget_test.dart` | L3 | 课表页三点菜单（形变/滑选/Dock 直达/校准周次/作息/调课入口）与外观调节面板 |
 | `test/schedule_service_test.dart` | L2 | Cookie 优先免密/10s 超时/`bootstrap` 同源、`getSchedule(termId:)` 分桶单 flight、`_createClient` 与 `ensureIdentity` 跨 `await` 版本/释放校验、`SESSION_EXPIRED` 自动重登、跨接口单 flight、10 分钟 3 次达阈值即刻熔断与手动解除、失败回滚旧 Cookie、重登遇验证码、重登互斥阻塞新查询、中途 `signOut` 防复活、`buildAccountKey` 大小写与 `http↔https`/尾 `/` 回退 |
@@ -42,8 +43,8 @@
 | `test/stable_hash_test.dart` | L1 | `fnv1a32`/`fnv1a32Hex`/`courseColorIndex` 确定性、空串/越界防御与 9 色板边界 |
 | `test/term_calendar_test.dart` | L1 | `mondayOf`、`estimateTermStart`（秋 9/1、春 2/23 周一）、`weekOf`/`dateOf` 互逆、`termStartFromWeek`、`occursInWeek`/`entriesOfWeek`、`weekRangeLabel`、`compressWeeks`、`formatIsoDate` |
 | `test/term_selector_helper_test.dart` | L1 | `parseEnrollmentYear`（10 位学号前 2 位，修 `2021010101` 误判）、`estimateCurrentAcademicYear`、`filterTerms`（滤入学前/未来/第 3 小学期，保当前）、`formatTermPrimaryLabel` |
-| `test/timetable_test.dart` | L1 | `buildSections` 三段累加+大课间、月日生效与跨年回绕、`reconcileSections`、`roomOnly`、`Preferences` schema 1..15 迁移、边界夹取 |
-| `test/ui_components_widget_test.dart` | L3 | `AppSnackBar` 悬浮胶囊、触控按钮/长按菜单与 `TactileAppBar` 四层合绘、单层 `SelectionArea`、底部弹窗公用容器与 `kZhLocalizationsDelegates` 首帧同步中文文案 |
+| `test/timetable_test.dart` | L1 | `buildSections` 三段累加+大课间、月日生效与跨年回绕、`reconcileSections`、`roomOnly`、`Preferences` schema 1..17 迁移、边界夹取 |
+| `test/ui_components_widget_test.dart` | L3 | `AppSnackBar` 悬浮胶囊、触控按钮/长按菜单与 `TactileAppBar`（Q2=A `0.5dp` 描边+零模糊静影、零 `TactileSurfaceScope`）、单层 `SelectionArea`、底部弹窗公用容器与 `kZhLocalizationsDelegates` 首帧同步中文文案 |
 | `test/updater_test.dart` | L2/L3 | `isVersionNewer`/SemVer 2.0 预发布排序、`buildProxiedUrl`、`ReleaseInfo.cleanReleaseBody`、`cleanOldUpdateFiles`（含活跃 `.part` 保护）、`sanitizeAssetFileName`/`escapeWindowsCmdArg`、Win 安装/便携匹配、`UpdateFlowController`（`UpdaterGateway` 注入、Android 权限/安装/取消 `_downloadEpoch` 与 `_isTriggeringInstall` 防竞态、单次出口通知）单弹窗流转、顶栏更新图标与 SnackBar、`SHA256SUMS`、Win 便携 `robocopy /mir` + VBS、分片下载异常/取消即时中止清句柄 |
 | `test/widget_planner_test.dart` | L1 | `buildWidgetSnapshot` 14 天日程+双周网格、课/考混排、`rescheduled: true`、近期考试周次、指纹稳定、`conflictIndex/conflictTotal`、未登录空快照与异常节次防御 |
 | `test/widget_service_test.dart` | L2 | `DesktopWidgetService`：`preferencesLoaded==false` 守卫、指纹去重/`force: true`、改样式防抖、跨学期考试隔离、退登下发空快照、`clearAll` 等在途 `syncSnapshot` 防竞态回写 |
@@ -64,9 +65,10 @@
 | `http_client_test.dart` | `ZfHttpClient`：Cookie、表单空格 `+`、双 `name=mm`、302 POST→GET、`UNTRUSTED_URL`、统一认证归 `SESSION_EXPIRED`、同主机 http 升 https、`inspectResponse` 区分 200 下 `SERVER_ERROR`/`ACCESS_FORBIDDEN`/`PAGE_CHANGED`、读重试 1 次/写不重试 `RESULT_UNKNOWN`、GBK/latin1、可注入 `paceHosts`、真实 `dart:io`、`close()` 幂等与关闭后拦截、增强 `RequestLog`（耗时/重定向/大小与断网 `status=0`） |
 | `login_test.dart` | `ZhengfangClient`：URL 推导、`probe()`、表单 RSA 登录（`?time=`/双 `mm`/复用公钥/密码错优先）、验证码、Cookie 免登与 `0600`、`checkSession` 三态、`fetchTerms`/`lastTermsRawBody` 刷新/`fetchSchedule`（`kbList`+`sjkList`+`cxXsgrkb`）、`dispose()`/`close()` 取消在途请求、`httpStatus` 透传、`FileCookieStorage` 合并与容错 |
 
-### 1.4 测试替身与公共辅助（`test/support/*`，5 文件）
+### 1.4 测试替身与公共辅助（`test/support/*`，6 文件）
 
 - **`test/support/fake_backend.dart`**：样本 `sampleSchedule([termId])`（含 `'电力电子技术'`）、`snapshotOf(baseUrl, {value})`、`sampleExams([termId])`（2 门）、`sampleGrades([termId])`（2 门）；`FakeBackend implements ScheduleBackend`；`FakeSessionRepository` & `FakeScheduleCache`；快捷异常 `expired()`、`pageChanged()`、`badCredentials()`。
+- **`test/support/fake_file_export_gateway.dart`**：`FakeFileExportGateway implements FileExportGateway`（记录导出文件请求并可控返回结果，供诊断包导出单测注入）。
 - **`test/support/fake_reminder_gateway.dart`**：`FakeReminderGateway implements ReminderGateway`（记录 `syncedPayloads`/`testRequests`/`previewRequests`/`toasts`/权限打开计数；`Completer<void>? syncGate` 挂起 `sync()` 测在途并发合并）。
 - **`test/support/fake_updater_gateway.dart`**：`FakeUpdaterGateway implements UpdaterGateway`（可控 `canInstall`/`installError`/`externalUrlResult` 与调用计数，供 `UpdateFlowController` 与弹窗测试注入）。
 - **`test/support/fake_widget_gateway.dart`**：`FakeDesktopWidgetGateway implements DesktopWidgetGateway`（记录 `syncedPayloads`/`clearCount`/`pinRequests`、支持 `syncGate`/`livePinnedCounts` 实时推送）。
