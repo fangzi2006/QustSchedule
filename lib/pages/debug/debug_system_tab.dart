@@ -6,12 +6,14 @@ class _ReminderAndWidgetTab extends StatelessWidget {
     required this.reminders,
     required this.desktopWidgets,
     required this.onResample,
+    required this.showDestructiveTools,
   });
 
   final DiagnosticSnapshot snapshot;
   final ReminderService? reminders;
   final DesktopWidgetService? desktopWidgets;
   final Future<void> Function() onResample;
+  final bool showDestructiveTools;
 
   @override
   Widget build(BuildContext context) {
@@ -158,19 +160,20 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                             successMessage: '已安排 5 秒后测试提醒',
                           ),
                         ),
-                        TactileActionButton(
-                          variant: TactileActionVariant.outlined,
-                          label: const Text('强停流体云'),
-                          onPressed: () => _runDebugAction(
-                            context,
-                            model: model,
-                            category: DiagnosticCategory.reminder,
-                            event: 'debug_stop_fluid',
-                            action: reminders!.stopFluid,
-                            successMessage: '已发送停止流体云指令',
-                            onResample: onResample,
+                        if (showDestructiveTools)
+                          TactileActionButton(
+                            variant: TactileActionVariant.outlined,
+                            label: const Text('强停流体云'),
+                            onPressed: () => _runDebugAction(
+                              context,
+                              model: model,
+                              category: DiagnosticCategory.reminder,
+                              event: 'debug_stop_fluid',
+                              action: reminders!.stopFluid,
+                              successMessage: '已发送停止流体云指令',
+                              onResample: onResample,
+                            ),
                           ),
-                        ),
                       ],
                     ),
                   ),
@@ -257,19 +260,20 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                             onResample: onResample,
                           ),
                         ),
-                        TactileActionButton(
-                          variant: TactileActionVariant.outlined,
-                          label: const Text('清空原生快照'),
-                          onPressed: () => _runDebugAction(
-                            context,
-                            model: model,
-                            category: DiagnosticCategory.widget,
-                            event: 'debug_widget_clear',
-                            action: desktopWidgets!.clearAll,
-                            successMessage: '已清空原生小组件快照',
-                            onResample: onResample,
+                        if (showDestructiveTools)
+                          TactileActionButton(
+                            variant: TactileActionVariant.outlined,
+                            label: const Text('清空原生快照'),
+                            onPressed: () => _runDebugAction(
+                              context,
+                              model: model,
+                              category: DiagnosticCategory.widget,
+                              event: 'debug_widget_clear',
+                              action: desktopWidgets!.clearAll,
+                              successMessage: '已清空原生小组件快照',
+                              onResample: onResample,
+                            ),
                           ),
-                        ),
                       ],
                     ),
                   ),

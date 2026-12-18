@@ -31,6 +31,8 @@ import 'theme/zh_localizations.dart';
 import 'widgets/app_menu.dart' show AppMenuScope;
 import 'widgets/app_snack_bar.dart';
 
+const bool _disableAndroidUi = bool.fromEnvironment('qust.no_android_ui');
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   // 版本号从打包进来的 pubspec.yaml 读，界面不写死。
@@ -108,13 +110,15 @@ class _AppShellState extends State<_AppShell> {
     // 在 boot() 之前初始化并挂载监听，避免冷启动或首登完成时错过首次 ready 通知。
     // 提醒与桌面小组件错峰防抖（600ms / 1100ms），避免冷启动首秒同时派生两个后台 Isolate
     // 与双路 Binder IPC 抢占主线程与 CPU。
-    _reminders = defaultTargetPlatform == TargetPlatform.android
+    _reminders =
+        !_disableAndroidUi && defaultTargetPlatform == TargetPlatform.android
         ? ReminderService(
             model: _model,
             debounce: const Duration(milliseconds: 600),
           )
         : null;
-    _desktopWidgets = defaultTargetPlatform == TargetPlatform.android
+    _desktopWidgets =
+        !_disableAndroidUi && defaultTargetPlatform == TargetPlatform.android
         ? DesktopWidgetService(
             model: _model,
             debounce: const Duration(milliseconds: 1100),

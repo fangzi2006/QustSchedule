@@ -51,6 +51,12 @@ internal object WidgetBackgroundRenderer {
     fun cornerClearanceDp(style: WidgetStyleData): Float =
         if (style.backgroundOpacity <= 0.01f) 0f else style.cornerRadius * 0.30f
 
+    /** 将 `[8, 28]dp` 圆角量化至 6 档纯矢量圆角值（8/12/16/20/24/28dp），与 Dart 预览 1:1 对齐。 */
+    internal fun quantizedCornerRadiusDp(cornerRadiusDp: Float): Float {
+        val bucket = ((cornerRadiusDp - 8f) / 4f).roundToInt().coerceIn(0, 5)
+        return (8 + bucket * 4).toFloat()
+    }
+
     /** 将 `[8, 28]dp` 圆角量化至 6 档纯矢量 `<shape>`（8/12/16/20/24/28dp）。 */
     internal fun cardShapeDrawableRes(cornerRadiusDp: Float): Int {
         val bucket = ((cornerRadiusDp - 8f) / 4f).roundToInt().coerceIn(0, 5)

@@ -1752,6 +1752,203 @@ void main() {
       }
     });
   });
+
+  group('Q6=A Dart ↔ Kotlin 4 处漂移对齐回归', () {
+    test('6 档量化圆角、节次轴宽与贪心冲突分栏算法精确对齐 Kotlin', () {
+      expect(WidgetPreviewSpec.quantizeCardCornerRadius(8), 8);
+      expect(WidgetPreviewSpec.quantizeCardCornerRadius(10), 12);
+      expect(WidgetPreviewSpec.quantizeCardCornerRadius(14), 16);
+      expect(WidgetPreviewSpec.quantizeCardCornerRadius(20), 20);
+      expect(WidgetPreviewSpec.quantizeCardCornerRadius(25), 24);
+      expect(WidgetPreviewSpec.quantizeCardCornerRadius(28), 28);
+
+      expect(WidgetPreviewSpec.weekAxisWidth(false, 1.0), 0.0);
+      expect(WidgetPreviewSpec.weekAxisWidth(true, 1.0), 18.0);
+      expect(WidgetPreviewSpec.weekAxisWidth(true, 1.2), closeTo(18.4, 1e-6));
+
+      // 链式重叠 A(1-2)、B(2-3)、C(3-4) + 超长 >6 节 D(5-12)
+      const blocks = <WidgetWeekBlock>[
+        WidgetWeekBlock(
+          id: 'a',
+          name: 'A',
+          location: '',
+          teacher: '',
+          day: 1,
+          startPeriod: 1,
+          endPeriod: 2,
+          conflictIndex: 0,
+          conflictTotal: 2,
+          colorIndex: 0,
+        ),
+        WidgetWeekBlock(
+          id: 'b',
+          name: 'B',
+          location: '',
+          teacher: '',
+          day: 1,
+          startPeriod: 2,
+          endPeriod: 3,
+          conflictIndex: 1,
+          conflictTotal: 3,
+          colorIndex: 1,
+        ),
+        WidgetWeekBlock(
+          id: 'c',
+          name: 'C',
+          location: '',
+          teacher: '',
+          day: 1,
+          startPeriod: 3,
+          endPeriod: 4,
+          conflictIndex: 2,
+          conflictTotal: 2,
+          colorIndex: 2,
+        ),
+        WidgetWeekBlock(
+          id: 'd',
+          name: '全天实验',
+          location: '实验室',
+          teacher: '陈老师',
+          day: 1,
+          startPeriod: 5,
+          endPeriod: 12,
+          conflictIndex: 0,
+          conflictTotal: 1,
+          colorIndex: 3,
+        ),
+      ];
+      final clusters = WidgetPreviewSpec.buildWeekDayClusters(blocks, 12);
+      expect(clusters.length, 2);
+      expect(clusters[0].startPeriod, 1);
+      expect(clusters[0].endPeriod, 4);
+      final lanes = WidgetPreviewSpec.buildConflictLanes(
+        clusters[0].blocks,
+        12,
+      );
+      expect(lanes.length, 2);
+      expect(lanes[0].map((b) => b.id).toList(), <String>['a', 'c']);
+      expect(lanes[1].map((b) => b.id).toList(), <String>['b']);
+      expect(clusters[1].endPeriod - clusters[1].startPeriod + 1, 8);
+    });
+
+    testWidgets('卡片与周课表块零描边、无横网格线，且超长 8 节多栏课与超窄条下一节课精确渲染', (tester) async {
+      final snap = WidgetSnapshot(
+        signedIn: true,
+        termId: '2026-2027-1',
+        termStartIso: '2026-09-07',
+        maxWeek: 18,
+        generatedAtMs: DateTime(2026, 9, 7, 9, 0).millisecondsSinceEpoch,
+        fingerprint: 'fp-drift-test',
+        days: const <WidgetDayPlan>[],
+        upcomingExams: const <WidgetUpcomingExam>[],
+        weeks: const <WidgetWeekPlan>[
+          WidgetWeekPlan(
+            week: 1,
+            startDateIso: '2026-09-07',
+            dayLabels: <String>[
+              '9/7',
+              '9/8',
+              '9/9',
+              '9/10',
+              '9/11',
+              '9/12',
+              '9/13',
+            ],
+            maxSection: 10,
+            sectionStarts: <String>[],
+            sectionEnds: <String>[],
+            blocks: <WidgetWeekBlock>[
+              WidgetWeekBlock(
+                id: 'long_1',
+                name: '综合实训一',
+                location: '实训楼 101',
+                teacher: '张老师',
+                day: 1,
+                startPeriod: 1,
+                endPeriod: 8,
+                conflictIndex: 0,
+                conflictTotal: 2,
+                colorIndex: 0,
+              ),
+              WidgetWeekBlock(
+                id: 'long_2',
+                name: '综合实训二',
+                location: '实训楼 102',
+                teacher: '李老师',
+                day: 1,
+                startPeriod: 3,
+                endPeriod: 10,
+                conflictIndex: 1,
+                conflictTotal: 2,
+                colorIndex: 1,
+              ),
+            ],
+          ),
+        ],
+        styles: DesktopWidgetConfigSet.defaults(),
+      );
+
+      await tester.pumpWidget(
+        _wrapApp(
+          Scaffold(
+            body: Center(
+              child: DesktopWidgetPreview(
+                kind: DesktopWidgetKind.week,
+                style: const DesktopWidgetStyle(cornerRadius: 15),
+                snapshot: snap,
+                useSampleData: false,
+                now: DateTime(2026, 9, 7, 9, 0),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // 1) 卡片圆角量化为 16dp 且无外描边；课程块无描边；网格无 0.5dp 横线。
+      final containers = tester.widgetList<Container>(find.byType(Container));
+      var foundCard = false;
+      for (final c in containers) {
+        final dec = c.decoration;
+        if (dec is BoxDecoration) {
+          expect(dec.border, isNull);
+          if (dec.borderRadius == BorderRadius.circular(16)) {
+            foundCard = true;
+          }
+        }
+        expect(c.constraints?.maxHeight == 0.5, isFalse);
+      }
+      expect(foundCard, isTrue);
+
+      // 2) >6 节重叠簇双栏均渲染，不丢弃副泳道。
+      expect(find.text('综合实训一'), findsOneWidget);
+      expect(find.text('综合实训二'), findsOneWidget);
+
+      // 3) 下一节课超窄条（< 170dp）：启用 shortBadge 并裁去结束时间保留开始时间。
+      final sampleRef = DateTime(2026, 9, 9);
+      final sampleSnap = buildSampleWidgetSnapshot(reference: sampleRef);
+      await tester.pumpWidget(
+        _wrapApp(
+          Scaffold(
+            body: Center(
+              child: DesktopWidgetPreview(
+                kind: DesktopWidgetKind.next,
+                style: DesktopWidgetStyle.defaultsFor(DesktopWidgetKind.next),
+                snapshot: sampleSnap,
+                useSampleData: true,
+                previewWidth: 164,
+                previewHeight: 56,
+                now: samplePreviewClock(sampleRef),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('上课中'), findsOneWidget);
+      expect(find.text('10:25'), findsOneWidget);
+      expect(find.text('10:25-12:00'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  });
 }
 
 class _SpySnapshotWidgetService extends DesktopWidgetService {

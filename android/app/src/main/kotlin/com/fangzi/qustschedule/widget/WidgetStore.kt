@@ -1,6 +1,7 @@
 package com.fangzi.qustschedule.widget
 
 import android.content.Context
+import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -348,13 +349,24 @@ internal object WidgetStore {
     @Volatile
     private var snapshotCache: SnapshotCache? = null
 
-    fun saveSnapshot(context: Context, payloadJson: String): WidgetSnapshotModel? {
+    internal fun resetCacheForTest() {
+        snapshotCache = null
+    }
+
+    fun saveSnapshot(context: Context, payloadJson: String): WidgetSnapshotModel? =
+        saveSnapshotWithPrefs(
+            context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE),
+            payloadJson,
+        )
+
+    internal fun saveSnapshotWithPrefs(
+        prefs: SharedPreferences,
+        payloadJson: String,
+    ): WidgetSnapshotModel? {
         val current = snapshotCache
         if (current != null && payloadJson == current.rawJson) {
             return current.model
         }
-        val prefs = context.applicationContext
-            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val storedRaw = prefs.getString(KEY_SNAPSHOT, null)
         if (storedRaw != null && payloadJson == storedRaw) {
             val parsed = WidgetSnapshotModel.parse(payloadJson) ?: return null
@@ -378,10 +390,13 @@ internal object WidgetStore {
         return parsed
     }
 
-    fun loadSnapshot(context: Context): WidgetSnapshotModel? {
-        val raw = context.applicationContext
-            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_SNAPSHOT, null) ?: return null
+    fun loadSnapshot(context: Context): WidgetSnapshotModel? =
+        loadSnapshotWithPrefs(
+            context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE),
+        )
+
+    internal fun loadSnapshotWithPrefs(prefs: SharedPreferences): WidgetSnapshotModel? {
+        val raw = prefs.getString(KEY_SNAPSHOT, null) ?: return null
         val current = snapshotCache
         if (current != null && raw == current.rawJson) {
             return current.model
@@ -391,9 +406,18 @@ internal object WidgetStore {
         return parsed
     }
 
-    fun saveTodayHeaderSig(context: Context, appWidgetId: Int, sig: String) {
-        val prefs = context.applicationContext
-            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    fun saveTodayHeaderSig(context: Context, appWidgetId: Int, sig: String) =
+        saveTodayHeaderSigWithPrefs(
+            context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE),
+            appWidgetId,
+            sig,
+        )
+
+    internal fun saveTodayHeaderSigWithPrefs(
+        prefs: SharedPreferences,
+        appWidgetId: Int,
+        sig: String,
+    ) {
         val key = "$KEY_TODAY_SIG_PREFIX$appWidgetId"
         if (prefs.getString(key, null) == sig) return
         prefs.edit().putString(key, sig).commit()
@@ -404,9 +428,18 @@ internal object WidgetStore {
             .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .getString("$KEY_TODAY_SIG_PREFIX$appWidgetId", null)
 
-    fun saveTodayWidthDp(context: Context, appWidgetId: Int, widthDp: Int) {
-        val prefs = context.applicationContext
-            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    fun saveTodayWidthDp(context: Context, appWidgetId: Int, widthDp: Int) =
+        saveTodayWidthDpWithPrefs(
+            context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE),
+            appWidgetId,
+            widthDp,
+        )
+
+    internal fun saveTodayWidthDpWithPrefs(
+        prefs: SharedPreferences,
+        appWidgetId: Int,
+        widthDp: Int,
+    ) {
         val key = "$KEY_TODAY_WIDTH_PREFIX$appWidgetId"
         if (prefs.contains(key) && prefs.getInt(key, -1) == widthDp) return
         prefs.edit().putInt(key, widthDp).commit()
@@ -439,9 +472,16 @@ internal object WidgetStore {
             .commit()
     }
 
-    fun saveLastWeekRenderDateIso(context: Context, dateIso: String) {
-        val prefs = context.applicationContext
-            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    fun saveLastWeekRenderDateIso(context: Context, dateIso: String) =
+        saveLastWeekRenderDateIsoWithPrefs(
+            context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE),
+            dateIso,
+        )
+
+    internal fun saveLastWeekRenderDateIsoWithPrefs(
+        prefs: SharedPreferences,
+        dateIso: String,
+    ) {
         if (prefs.getString(KEY_LAST_WEEK_RENDER_DATE, null) == dateIso) return
         prefs.edit()
             .putString(KEY_LAST_WEEK_RENDER_DATE, dateIso)
@@ -454,11 +494,15 @@ internal object WidgetStore {
             .getString(KEY_LAST_WEEK_RENDER_DATE, null)
 
     fun clear(context: Context) {
+        clearWithPrefs(
+            context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE),
+        )
+    }
+
+    internal fun clearWithPrefs(prefs: SharedPreferences) {
         snapshotCache = null
         WeekGridWidgetProvider.clearRenderCache()
-        context.applicationContext
-            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .edit()
+        prefs.edit()
             .remove(KEY_SNAPSHOT)
             .remove(KEY_LAST_WEEK_RENDER_DATE)
             .commit()

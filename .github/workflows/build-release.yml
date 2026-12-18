@@ -359,7 +359,10 @@ jobs:
             Remove-Item -Recurse -Force "build/windows/x64/runner/Release"
           }
           $env:CMAKE_BUILD_PARALLEL_LEVEL = $env:NUMBER_OF_PROCESSORS
-          flutter build windows --release --obfuscate --split-debug-info=build/debug-info/windows
+          flutter build windows --release --dart-define=qust.no_android_ui=true --obfuscate --split-debug-info=build/debug-info/windows
+          if (Test-Path "build/windows/x64/runner/Release/dartjni.dll") {
+            throw "检测到冗余死库 dartjni.dll 仍被打入 Windows Release 目录"
+          }
 
       # 串行打包：ISCC (lzma2/max) 与 7z 均多线程吃满 CPU，并行会互相争抢反而翻倍耗时。
       - name: Package Windows Installer & Zip

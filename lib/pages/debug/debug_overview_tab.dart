@@ -5,11 +5,13 @@ class _OverviewTab extends StatefulWidget {
     required this.snapshot,
     required this.reminders,
     required this.onResample,
+    required this.showDestructiveTools,
   });
 
   final DiagnosticSnapshot snapshot;
   final ReminderService? reminders;
   final Future<void> Function() onResample;
+  final bool showDestructiveTools;
 
   @override
   State<_OverviewTab> createState() => _OverviewTabState();
@@ -415,40 +417,42 @@ class _OverviewTabState extends State<_OverviewTab> {
                           label: const Text('解除熔断'),
                           onPressed: _resetBreaker,
                         ),
-                      TactileActionButton(
-                        variant: TactileActionVariant.tonal,
-                        icon: const Icon(
-                          Icons.cleaning_services_rounded,
-                          size: 16,
-                        ),
-                        label: const Text('清除学业数据'),
-                        onPressed: () => _runDebugAction(
-                          context,
-                          model: model,
-                          category: DiagnosticCategory.academic,
-                          event: 'debug_clear_academic',
-                          action: model.academic.clearDataForDebug,
-                          successMessage: '已清除学业缓存与内存数据，更新学业数据可查看通知',
-                        ),
-                      ),
-                      TactileActionButton(
-                        variant: TactileActionVariant.outlined,
-                        icon: const Icon(Icons.cookie_outlined, size: 16),
-                        label: const Text('清除 Cookie 测重登'),
-                        onPressed: () => _runDebugAction(
-                          context,
-                          model: model,
-                          category: DiagnosticCategory.auth,
-                          event: 'debug_clear_cookies',
-                          action: session.clearCookiesForDebug,
-                          successMessage: '已清除会话 Cookie',
-                          onResample: widget.onResample,
-                          confirm: (
-                            '清除会话 Cookie？',
-                            '仅清空内存与磁盘 Cookie（保留已存账密），之后刷新课表可实测自动重登链路。',
+                      if (widget.showDestructiveTools) ...<Widget>[
+                        TactileActionButton(
+                          variant: TactileActionVariant.tonal,
+                          icon: const Icon(
+                            Icons.cleaning_services_rounded,
+                            size: 16,
+                          ),
+                          label: const Text('清除学业数据'),
+                          onPressed: () => _runDebugAction(
+                            context,
+                            model: model,
+                            category: DiagnosticCategory.academic,
+                            event: 'debug_clear_academic',
+                            action: model.academic.clearDataForDebug,
+                            successMessage: '已清除学业缓存与内存数据，更新学业数据可查看通知',
                           ),
                         ),
-                      ),
+                        TactileActionButton(
+                          variant: TactileActionVariant.outlined,
+                          icon: const Icon(Icons.cookie_outlined, size: 16),
+                          label: const Text('清除 Cookie 测重登'),
+                          onPressed: () => _runDebugAction(
+                            context,
+                            model: model,
+                            category: DiagnosticCategory.auth,
+                            event: 'debug_clear_cookies',
+                            action: session.clearCookiesForDebug,
+                            successMessage: '已清除会话 Cookie',
+                            onResample: widget.onResample,
+                            confirm: (
+                              '清除会话 Cookie？',
+                              '仅清空内存与磁盘 Cookie（保留已存账密），之后刷新课表可实测自动重登链路。',
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                   if (_sessionCheckResult != null) ...<Widget>[

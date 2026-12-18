@@ -101,6 +101,7 @@ dependencies {
     // setShortCriticalText 都在 androidx.core 1.17 才齐；不接 OPPO 幼苗 SDK 与 UPK。
     implementation("androidx.core:core-ktx:1.17.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
 
 flutter {

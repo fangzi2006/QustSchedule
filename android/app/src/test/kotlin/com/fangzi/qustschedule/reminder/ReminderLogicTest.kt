@@ -160,4 +160,95 @@ class ReminderLogicTest {
         )
         assertTrue(forcedPlan.keptCandidates.isEmpty())
     }
+
+    @Test
+    fun reminderPayloadParse_acceptsValidBannerAndFluidAndClampsEndMs() {
+        val validJson = """
+            {
+              "v": 1,
+              "generatedAtMs": 1700000000000,
+              "leadMinutes": 10,
+              "fingerprint": "abcdef12",
+              "style": "fluid",
+              "events": [
+                {
+                  "id": "ev_1",
+                  "name": "高等数学",
+                  "teacher": "张老师",
+                  "location": "M1-101",
+                  "startMs": 1700003600000,
+                  "endMs": 1700003000000,
+                  "remindAtMs": 1700003000000,
+                  "startPeriod": 1,
+                  "endPeriod": 2,
+                  "week": 3
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = ReminderPayload.parse(validJson)
+        assertEquals(1, parsed.version)
+        assertEquals(10, parsed.leadMinutes)
+        assertEquals("abcdef12", parsed.fingerprint)
+        assertEquals(ReminderPayload.STYLE_FLUID, parsed.style)
+        assertEquals(1, parsed.events.size)
+        val ev = parsed.events[0]
+        assertEquals("ev_1", ev.id)
+        // endMs < startMs 时安全夹紧至 startMs
+        assertEquals(ev.startMs, ev.endMs)
+
+        // 缺失 style 字段时默认回退 STYLE_BANNER
+        val defaultStyleJson = """
+            {
+              "v": 1,
+              "generatedAtMs": 1700000000000,
+              "leadMinutes": 15,
+              "fingerprint": "fp2",
+              "events": []
+            }
+        """.trimIndent()
+        assertEquals(ReminderPayload.STYLE_BANNER, ReminderPayload.parse(defaultStyleJson).style)
+    }
+
+    @Test
+    fun reminderPayloadParse_rejectsMalformedAndOutOfRangePayloads() {
+        val badPayloads = listOf(
+            "not-json",
+            """{"v":0,"generatedAtMs":1,"leadMinutes":10,"fingerprint":"a"}""",
+            """{"v":2,"generatedAtMs":1,"leadMinutes":10,"fingerprint":"a"}""",
+            """{"v":1,"generatedAtMs":0,"leadMinutes":10,"fingerprint":"a"}""",
+            """{"v":1,"generatedAtMs":1,"leadMinutes":0,"fingerprint":"a"}""",
+            """{"v":1,"generatedAtMs":1,"leadMinutes":181,"fingerprint":"a"}""",
+            """{"v":1,"generatedAtMs":1,"leadMinutes":10,"fingerprint":""}""",
+            """{"v":1,"generatedAtMs":1,"leadMinutes":10,"fingerprint":"a","style":"popup"}""",
+            """{"v":1,"generatedAtMs":1,"leadMinutes":10,"fingerprint":"a","events":["bad"]}""",
+            """{"v":1,"generatedAtMs":1,"leadMinutes":10,"fingerprint":"a","events":[{"id":"","startMs":2000,"endMs":3000,"remindAtMs":1000,"startPeriod":1,"endPeriod":2}]}""",
+            """{"v":1,"generatedAtMs":1,"leadMinutes":10,"fingerprint":"a","events":[{"id":"e1","startMs":2000,"endMs":3000,"remindAtMs":2000,"startPeriod":1,"endPeriod":2}]}""",
+            """{"v":1,"generatedAtMs":1,"leadMinutes":10,"fingerprint":"a","events":[{"id":"e1","startMs":2000,"endMs":3000,"remindAtMs":1000,"startPeriod":3,"endPeriod":2}]}""",
+            """{"v":1,"generatedAtMs":1,"leadMinutes":10,"fingerprint":"a","events":[{"id":"dup","startMs":2000,"endMs":3000,"remindAtMs":1000,"startPeriod":1,"endPeriod":2},{"id":"dup","startMs":4000,"endMs":5000,"remindAtMs":3000,"startPeriod":3,"endPeriod":4}]}""",
+        )
+        for (raw in badPayloads) {
+            var threw = false
+            try {
+                ReminderPayload.parse(raw)
+            } catch (_: ReminderPayloadException) {
+                threw = true
+            }
+            assertTrue("Expected ReminderPayloadException for: $raw", threw)
+        }
+
+        // 超过 MAX_EVENTS (200) 必须整体拒绝
+        val manyEvents = (1..(ReminderPayload.MAX_EVENTS + 1)).joinToString(",") { idx ->
+            """{"id":"e_$idx","startMs":2000,"endMs":3000,"remindAtMs":1000,"startPeriod":1,"endPeriod":2}"""
+        }
+        var overflowThrew = false
+        try {
+            ReminderPayload.parse(
+                """{"v":1,"generatedAtMs":1,"leadMinutes":10,"fingerprint":"fp","events":[$manyEvents]}""",
+            )
+        } catch (_: ReminderPayloadException) {
+            overflowThrew = true
+        }
+        assertTrue("Expected overflow rejection above MAX_EVENTS", overflowThrew)
+    }
 }

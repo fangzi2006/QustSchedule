@@ -7,6 +7,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:zf_academic/zf_academic.dart';
@@ -44,11 +45,16 @@ class DebugPage extends StatefulWidget {
     required this.model,
     this.reminders,
     this.desktopWidgets,
+    this.showDestructiveTools = kDebugMode,
   });
 
   final AppModel model;
   final ReminderService? reminders;
   final DesktopWidgetService? desktopWidgets;
+
+  /// Q4=A：仅在调试构建暴露破坏性排障按钮（清除学业数据、清除 Cookie、
+  /// 强停流体云、清空原生小组件快照）；正式版仅保留只读诊断与脱敏导出。
+  final bool showDestructiveTools;
 
   @override
   State<DebugPage> createState() => _DebugPageState();
@@ -392,6 +398,7 @@ class _DebugPageState extends State<DebugPage> {
                   snapshot: snap,
                   reminders: widget.reminders,
                   onResample: _sampleAsyncDiagnostics,
+                  showDestructiveTools: widget.showDestructiveTools,
                 ),
                 _NetworkAndEventsTab(model: widget.model),
                 _DataTab(model: widget.model),
@@ -400,6 +407,7 @@ class _DebugPageState extends State<DebugPage> {
                   reminders: widget.reminders,
                   desktopWidgets: widget.desktopWidgets,
                   onResample: _sampleAsyncDiagnostics,
+                  showDestructiveTools: widget.showDestructiveTools,
                 ),
               ],
             );

@@ -12,12 +12,16 @@ import 'package:qustschedule/src/diagnostics/diagnostic_controller.dart';
 import 'package:qustschedule/src/diagnostics/diagnostic_models.dart';
 import 'package:qustschedule/src/diagnostics/file_export_gateway.dart';
 import 'package:qustschedule/src/preferences_repository.dart';
+import 'package:qustschedule/src/reminder_service.dart';
 import 'package:qustschedule/src/schedule_cache.dart';
 import 'package:qustschedule/src/schedule_service.dart';
+import 'package:qustschedule/src/widget_service.dart';
 import 'package:zf_academic/zf_academic_io.dart';
 
 import 'support/fake_backend.dart';
 import 'support/fake_file_export_gateway.dart';
+import 'support/fake_reminder_gateway.dart';
+import 'support/fake_widget_gateway.dart';
 import 'support/widget_test_helpers.dart';
 
 void main() {
@@ -647,6 +651,95 @@ void main() {
 
       expect(find.textContaining('SECRET_INDENT_MARKER_0'), findsOneWidget);
       expect(find.text('复制这行 JSON'), findsOneWidget);
+    });
+
+    testWidgets('Q4=A：正式版隐藏破坏性排障按钮并保留只读诊断与导出，调试版保留全部按钮', (tester) async {
+      final model = buildModel();
+      final reminders = ReminderService(
+        model: model,
+        gateway: FakeReminderGateway(),
+      );
+      final widgets = DesktopWidgetService(
+        model: model,
+        gateway: FakeDesktopWidgetGateway(),
+      );
+      addTearDown(() {
+        reminders.dispose();
+        widgets.dispose();
+        model.dispose();
+      });
+
+      // 1) 正式版（showDestructiveTools: false）：移除高危破坏性按钮，保留安全诊断与导出
+      await tester.pumpWidget(
+        wrap(
+          DebugPage(
+            model: model,
+            reminders: reminders,
+            desktopWidgets: widgets,
+            showDestructiveTools: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final overviewScrollable = find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      );
+      await tester.scrollUntilVisible(
+        find.text('快捷调试工具箱'),
+        200,
+        scrollable: overviewScrollable.first,
+      );
+      expect(find.text('导出'), findsOneWidget);
+      expect(find.text('静默双线同步'), findsOneWidget);
+      expect(find.text('校验会话身份'), findsOneWidget);
+      expect(find.text('清除学业数据'), findsNothing);
+      expect(find.text('清除 Cookie 测重登'), findsNothing);
+
+      await tester.tap(find.widgetWithText(Tab, '提醒与小组件'));
+      await tester.pumpAndSettle();
+      expect(find.text('强制重排'), findsOneWidget);
+      expect(find.text('强停流体云'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('强推快照'),
+        200,
+        scrollable: overviewScrollable.first,
+      );
+      expect(find.text('强推快照'), findsOneWidget);
+      expect(find.text('清空原生快照'), findsNothing);
+
+      // 2) 调试版（showDestructiveTools: true）：仍保留全部破坏性测试按钮
+      await tester.pumpWidget(
+        wrap(
+          DebugPage(
+            model: model,
+            reminders: reminders,
+            desktopWidgets: widgets,
+            showDestructiveTools: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(Tab, '概览'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('清除 Cookie 测重登'),
+        200,
+        scrollable: overviewScrollable.first,
+      );
+      expect(find.text('清除学业数据'), findsOneWidget);
+      expect(find.text('清除 Cookie 测重登'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(Tab, '提醒与小组件'));
+      await tester.pumpAndSettle();
+      expect(find.text('强停流体云'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('清空原生快照'),
+        200,
+        scrollable: overviewScrollable.first,
+      );
+      expect(find.text('清空原生快照'), findsOneWidget);
     });
   });
 }
