@@ -6,7 +6,7 @@
 ### 1.1 双入口、最小导出与 `ZfEndpoints` (`types.dart`)
 
 - `package:zf_academic/zf_academic.dart`：100% 纯 Dart（无 `dart:io`/Flutter/`pointycastle`；`crypto.dart` 以 `Random.secure()` + `BigInt.modPow` 实现 PKCS#1 v1.5 RSA），仅经 8 个 `show` 子句收窄导出 **43 项公开符号**（禁暴露内部 HTML/RSA/HTTP 工具）；`example/secure_storage_flutter.dart` 对齐 `flutter_secure_storage` v11。
-- `package:zf_academic/zf_academic_io.dart`：额外导出 `FileCookieStorage`（Windows 路径锁键归一化 + `load()` 封口 `_pendingSaves` 写合并屏障）、`DartIoTransport`（连接/读写统一 `requestTimeoutMs`，超时 `abort()`，请求体 UTF-8 编码）、`vmZhengfangClient(ZfClientConfig, {DartIoTransport?})`。
+- `package:zf_academic/zf_academic_io.dart`：额外导出 `FileCookieStorage`（Windows 路径锁键归一化 + `load()` 封口 `_pendingSaves` 写合并屏障）、`DartIoTransport`（`maxConnectionsPerHost = 1` 单连接复用、连接/读写统一 `requestTimeoutMs`，超时 `abort()`，请求体 UTF-8 编码）、`vmZhengfangClient(ZfClientConfig, {DartIoTransport?})`。
 
 | 字段 | 默认值 | `qustZfEndpoints` | 用途 |
 | :--- | :--- | :--- | :--- |
@@ -39,7 +39,7 @@
 
 ### 1.3 `AcademicHttpClient` & `respond.dart`
 
-- `DartIoTransport` 固定 `followRedirects = false`，客户端手动逐跳（`_defaultMaxRedirects = 12`），每跳 `_ensureAllowed` 校白名单并收 `Set-Cookie`；带 Cookie 请求启动时记录 `_cookies.generation`，若在途期间会话被 `invalidate()` 递增世代，则丢弃其 `Set-Cookie`、中止后续重试/重定向并抛 `ErrorCode.sessionExpired`，防并发旧请求污染自动重登会话。
+- `DartIoTransport` 固定 `followRedirects = false` 且 `maxConnectionsPerHost = 1`，客户端按规范化主机队列（`_hostQueues`）串行化单跳请求（排队期不消耗单跳 `timeoutMs`，入槽后实时构造最新 `Cookie` 头，`close()` 立即经 `_closedSignal` 唤醒排队请求抛 `ErrorCode.cancelled`），手动逐跳（`_defaultMaxRedirects = 12`），每跳 `_ensureAllowed` 校白名单；`Set-Cookie` 仅在状态码与重定向白名单通过后写回 `CookieStore`（业务查询遇 302 跳 CAS/登录页、401/403/429/5xx 或 200 登录页均不吸收匿名 `Set-Cookie`）；带 Cookie 请求启动时记录 `_cookies.generation`，若在途期间会话被 `invalidate()` 递增世代，则丢弃其 `Set-Cookie`、中止后续重试/重定向并抛 `ErrorCode.sessionExpired`。
 - 站点降频表由 `ZfClientConfig.paceHosts` 注入，客户端经 `_paceHostKey()`/`_buildPaceHosts()` 归一化，内部不硬编码学校域名；`close()` 幂等置 `_closed = true` 并调用 `_assertActive()`（触发 `ErrorCode.cancelled`）。
 - `_upgradeDowngrade`：同主机默认 80 端口 `http` 302 自动升级回 `https`（沿用原端口）。
 - 单跳响应缓存字符集与解码切片避免重复解码；`getImage` 正常图片字节跳过 UTF-8 解码（仅非图/非 2xx 错误回退解码诊断）。

@@ -23,6 +23,7 @@ import 'dart:typed_data';
 
 import 'cookies.dart';
 import 'errors.dart';
+import 'html.dart' show isLoginPage;
 import 'respond.dart' show inspectResponse, throwIfResponseAbnormal;
 import 'types.dart';
 import 'urls.dart';
@@ -188,6 +189,8 @@ class AcademicHttpClient {
   final void Function(RequestLog info)? _onRequest;
   final void Function()? _disposeTransport;
   final Map<String, int> _lastRequestAt = <String, int>{};
+  final Map<String, Completer<void>> _hostQueues = <String, Completer<void>>{};
+  final Completer<void> _closedSignal = Completer<void>();
 
   /// 注入的传输层；未注入时 [late _transport] 在首次请求才解析默认实现。
   ZfHttpTransport? _transportOverride;
@@ -244,6 +247,10 @@ class AcademicHttpClient {
   void close() {
     if (_closed) return;
     _closed = true;
+    if (!_closedSignal.isCompleted) {
+      _closedSignal.complete();
+    }
+    _hostQueues.clear();
     _disposeTransport?.call();
   }
 
@@ -348,30 +355,41 @@ class AcademicHttpClient {
     for (;;) {
       _assertActive();
       _ensureAllowed(url);
-      await _pace(url);
-      _assertActive();
       if (isSessionStale()) {
         throw const AcademicError(ErrorCode.sessionExpired, '会话已重置，请重新请求');
       }
-      final headers = _buildHeaders(url, options, currentMethod);
-      // 必须显式声明表单类型：否则服务端解析不到任何表单参数
-      // （登录会变成"空账号空密码"——TS 版实测过的 bug）。
-      if (body != null) {
-        headers['Content-Type'] =
-            'application/x-www-form-urlencoded; charset=utf-8';
-      }
 
-      RawHttpResponse raw;
-      final stopwatch = Stopwatch()..start();
+      late final RawHttpResponse raw;
+      final stopwatch = Stopwatch();
       try {
-        raw = await _transport(RawHttpRequest(
-          method: currentMethod,
-          url: Uri.parse(url),
-          headers: headers,
-          body: currentMethod == 'POST' ? body : null,
-        )).timeout(Duration(milliseconds: _timeoutMs));
+        raw = await _withHostLock(url, () async {
+          await _pace(url);
+          _assertActive();
+          if (isSessionStale()) {
+            throw const AcademicError(ErrorCode.sessionExpired, '会话已重置，请重新请求');
+          }
+          final headers = _buildHeaders(url, options, currentMethod);
+          // 必须显式声明表单类型：否则服务端解析不到任何表单参数
+          // （登录会变成"空账号空密码"——TS 版实测过的 bug）。
+          if (body != null) {
+            headers['Content-Type'] =
+                'application/x-www-form-urlencoded; charset=utf-8';
+          }
+          stopwatch
+            ..reset()
+            ..start();
+          try {
+            return await _transport(RawHttpRequest(
+              method: currentMethod,
+              url: Uri.parse(url),
+              headers: headers,
+              body: currentMethod == 'POST' ? body : null,
+            )).timeout(Duration(milliseconds: _timeoutMs));
+          } finally {
+            stopwatch.stop();
+          }
+        });
       } on TimeoutException catch (error) {
-        stopwatch.stop();
         _assertActive();
         _emitLog(
           method: currentMethod,
@@ -387,7 +405,6 @@ class AcademicHttpClient {
       } on AcademicError {
         rethrow;
       } catch (error) {
-        stopwatch.stop();
         _assertActive();
         if (isSessionStale()) {
           throw const AcademicError(ErrorCode.sessionExpired, '会话已重置，请重新请求');
@@ -415,7 +432,6 @@ class AcademicHttpClient {
           cause: error,
         );
       }
-      stopwatch.stop();
       _assertActive();
 
       if (raw.bytes.length > _maxBodyBytes) {
@@ -433,14 +449,18 @@ class AcademicHttpClient {
         throw AcademicError(ErrorCode.pageChanged, '教务响应过大，已中止');
       }
 
-      // Set-Cookie 收集放在客户端（对应 TS 版 collect() 的职责），传输层只负责搬字节。
-      // 会话世代已变化时，绝不把旧会话在途响应的 Set-Cookie 写回当前新会话。
+      // Set-Cookie 仅在当前跳经状态码与重定向白名单校验通过后才写回 CookieStore：
+      // 会话世代已变化，或业务查询收到 302 跳登录/CAS、401/403/429/5xx、200 登录页时，
+      // 绝不吸收响应附带的匿名新 JSESSIONID，防止并发节点分流或异常跳覆盖已认证会话。
       final stale = isSessionStale();
-      if (options.useCookies && !stale) {
-        final setCookie = raw.headers['set-cookie'];
-        if (setCookie != null && setCookie.isNotEmpty) {
-          _cookies.setCookies(Uri.parse(raw.url), setCookie);
-        }
+      final setCookie = raw.headers['set-cookie'];
+      final hasSetCookie = options.useCookies &&
+          !stale &&
+          setCookie != null &&
+          setCookie.isNotEmpty;
+      void commitResponseCookies() {
+        if (!hasSetCookie || isSessionStale()) return;
+        _cookies.setCookies(Uri.parse(raw.url), setCookie);
       }
 
       // 单跳复用一次字符集推导与解码缓存，避免日志/异常诊断/最终返回重复解码三次。
@@ -523,6 +543,7 @@ class AcademicHttpClient {
 
       if (raw.status >= 300 && raw.status <= 399) {
         if (!options.followRedirects) {
+          commitResponseCookies();
           return _finish(
             raw,
             decodeBody: decodeBody,
@@ -584,6 +605,11 @@ class AcademicHttpClient {
           }
           rethrow;
         }
+        final isQueryLoginRedirect = options.purpose != RequestPurpose.auth &&
+            _looksLikeLoginEndpointPath(next);
+        if (!isQueryLoginRedirect) {
+          commitResponseCookies();
+        }
         url = next;
         continue;
       }
@@ -625,12 +651,23 @@ class AcademicHttpClient {
         );
       }
 
-      return _finish(
+      final finished = _finish(
         raw,
         decodeBody: decodeBody,
         cachedCharset: cachedCharset,
         cachedFullText: cachedFullText,
       );
+      if (hasSetCookie) {
+        final isUnexpectedLoginHtml = options.purpose != RequestPurpose.auth &&
+            decodeBody &&
+            shortCt != 'application/json' &&
+            !_looksLikeJsonBody(finished.body) &&
+            isLoginPage(finished.body);
+        if (!isUnexpectedLoginHtml) {
+          commitResponseCookies();
+        }
+      }
+      return finished;
     }
   }
 
@@ -847,6 +884,50 @@ class AcademicHttpClient {
       }
     }
     return map;
+  }
+
+  Future<T> _withHostLock<T>(
+    String url,
+    Future<T> Function() action,
+  ) async {
+    _assertActive();
+    final host = _paceHostKey(url);
+    if (host.isEmpty) {
+      return await action();
+    }
+    final previous = _hostQueues[host];
+    final gate = Completer<void>();
+    _hostQueues[host] = gate;
+    try {
+      if (previous != null) {
+        await Future.any<void>(<Future<void>>[
+          previous.future,
+          _closedSignal.future,
+        ]);
+        _assertActive();
+      }
+      return await action();
+    } finally {
+      if (identical(_hostQueues[host], gate)) {
+        _hostQueues.remove(host);
+      }
+      if (!gate.isCompleted) {
+        gate.complete();
+      }
+    }
+  }
+
+  static bool _looksLikeLoginEndpointPath(String url) {
+    final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+    if (path.isEmpty) return false;
+    return path.contains('login_slogin') ||
+        path.contains('/cas/login') ||
+        path.contains('/authserver');
+  }
+
+  static bool _looksLikeJsonBody(String body) {
+    final trimmed = body.trimLeft();
+    return trimmed.startsWith('{') || trimmed.startsWith('[');
   }
 
   Future<void> _pace(String url) async {

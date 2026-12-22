@@ -5,7 +5,7 @@
 ///
 /// 说明：
 ///  - `followRedirects = false`：重定向由 `AcademicHttpClient` 手动跟随并逐跳做白名单校验；
-///  - 每个实例持有自己的 `HttpClient`（连接池复用），用完后调用 `close()`；
+///  - 每个实例持有自己的 `HttpClient`（`maxConnectionsPerHost = 1` 单连接复用，防多节点无粘性负载均衡切裂 `JSESSIONID`），用完后调用 `close()`；
 ///  - 连接超时与单次读写超时统一对齐 `requestTimeoutMs`（默认 10s），超时立即 `abort()`；
 ///  - 响应体在流式读取时限流（默认 5 MB），超限抛 PAGE_CHANGED，避免无限缓冲；
 ///  - 请求体统一按 UTF-8 字节编码写入；
@@ -38,6 +38,7 @@ class DartIoTransport {
             requestTimeoutMs ?? connectionTimeoutMs ?? _defaultTimeoutMs,
         client = client ??
             (HttpClient()
+              ..maxConnectionsPerHost = 1
               ..connectionTimeout = Duration(
                 milliseconds: connectionTimeoutMs ??
                     requestTimeoutMs ??

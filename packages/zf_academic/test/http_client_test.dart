@@ -150,6 +150,202 @@ void main() {
       );
       expect(calls, 1, reason: '过期世代的旧请求不得继续跟随重定向');
     });
+
+    test('业务查询遇 302 跳 CAS/登录页、401/403/5xx 或 200 登录页时不吸收匿名 Set-Cookie 污染有效会话',
+        () async {
+      final cookies = CookieStore(baseUrl: _root);
+      cookies.setCookie(Uri.parse(_root), 'JSESSIONID=auth_valid; Path=/');
+
+      // 1. 业务查询收到 302 跳外域 CAS 并携带匿名 JSESSIONID
+      final casFake = FakeTransport(<RawHttpResponse>[
+        _response(
+          302,
+          location:
+              'http://ydxg.example.edu.cn/cas/login?service=https%3A%2F%2Fjw.example.edu.cn%2Fjwglxt',
+          setCookie: const <String>['JSESSIONID=anon_cas; Path=/'],
+          url: '$_root/kwgl/kscx_cxXsksxxIndex.html',
+        ),
+      ]);
+      final casClient = _client(casFake, cookies: cookies);
+      await expectLater(
+        casClient.postPairs(
+          '$_root/kwgl/kscx_cxXsksxxIndex.html?doType=query',
+          const <(String, String)>[('xnm', '2026')],
+        ),
+        throwsA(isA<AcademicError>()
+            .having((e) => e.code, 'code', ErrorCode.sessionExpired)),
+      );
+      expect(
+        cookies.cookieHeaderFor(Uri.parse(_root)),
+        'JSESSIONID=auth_valid',
+      );
+
+      // 2. 业务查询收到同域 302 跳 login_slogin.html → 200 登录页，两跳均不得覆盖有效 Cookie
+      final loginRedirectFake = FakeTransport(<RawHttpResponse>[
+        _response(
+          302,
+          location: '/jwglxt/xtgl/login_slogin.html',
+          setCookie: const <String>['JSESSIONID=anon_hop1; Path=/'],
+          url: '$_root/kbcx/xskbcx_cxXsgrkb.html',
+        ),
+        _response(
+          200,
+          body:
+              '<form><input type="password" name="mm"><input type="hidden" name="csrftoken" value="t"></form>',
+          setCookie: const <String>['JSESSIONID=anon_hop2; Path=/'],
+          url: '$_root/xtgl/login_slogin.html',
+        ),
+      ]);
+      final loginRedirectClient = _client(loginRedirectFake, cookies: cookies);
+      await loginRedirectClient.get('$_root/kbcx/xskbcx_cxXsgrkb.html');
+      expect(
+        cookies.cookieHeaderFor(Uri.parse(_root)),
+        'JSESSIONID=auth_valid',
+      );
+
+      // 3. 401 / 403 / 502 错误响应携带 Set-Cookie 亦不得污染会话
+      for (final code in const <int>[401, 403, 502]) {
+        final errFake = FakeTransport(<RawHttpResponse>[
+          _response(
+            code,
+            body: 'err',
+            setCookie: <String>['JSESSIONID=anon_$code; Path=/'],
+            url: '$_root/cjcx/cjcx_cxDgXscj.html',
+          ),
+        ]);
+        final errClient = _client(errFake, cookies: cookies);
+        await expectLater(
+          errClient.get('$_root/cjcx/cjcx_cxDgXscj.html'),
+          throwsA(isA<AcademicError>()),
+        );
+        expect(
+          cookies.cookieHeaderFor(Uri.parse(_root)),
+          'JSESSIONID=auth_valid',
+        );
+      }
+
+      // 4. RequestPurpose.auth 认证流程中的登录页与 302 Set-Cookie 仍正常写入
+      final authFake = FakeTransport(<RawHttpResponse>[
+        _response(
+          302,
+          location: '/jwglxt/xtgl/index_initMenu.html',
+          setCookie: const <String>['JSESSIONID=auth_rotated; Path=/'],
+          url: '$_root/xtgl/login_slogin.html',
+        ),
+        _response(
+          200,
+          body: '<html><body>已登录首页</body></html>',
+          url: '$_root/xtgl/index_initMenu.html',
+        ),
+      ]);
+      final authClient = _client(authFake, cookies: cookies);
+      await authClient.postPairs(
+        '$_root/xtgl/login_slogin.html',
+        const <(String, String)>[('yhm', '20240001')],
+        const HttpRequestOptions(purpose: RequestPurpose.auth),
+      );
+      expect(
+        cookies.cookieHeaderFor(Uri.parse(_root)),
+        'JSESSIONID=auth_rotated',
+      );
+    });
+
+    test('同主机并发请求严格串行复用最新 Cookie，排队期不计入单跳超时且 close 立即唤醒排队请求', () async {
+      final cookies = CookieStore(baseUrl: _root);
+      cookies.setCookie(Uri.parse(_root), 'JSESSIONID=init; Path=/');
+
+      var inFlight = 0;
+      var maxConcurrent = 0;
+      final seenCookies = <String?>[];
+      final firstEntered = Completer<void>();
+      final releaseFirst = Completer<void>();
+
+      final serialClient = AcademicHttpClient(AcademicHttpOptions(
+        cookies: cookies,
+        allowedHosts: const <String>['jw.example.edu.cn'],
+        protocol: SchoolProtocol.https,
+        timeoutMs: 80,
+        transport: (RawHttpRequest req) async {
+          inFlight += 1;
+          if (inFlight > maxConcurrent) maxConcurrent = inFlight;
+          seenCookies.add(req.headers['Cookie']);
+          try {
+            if (seenCookies.length == 1) {
+              firstEntered.complete();
+              await releaseFirst.future;
+              return _response(
+                200,
+                body: '{"items":[]}',
+                contentType: 'application/json',
+                setCookie: const <String>['JSESSIONID=upgraded; Path=/'],
+                url: req.url.toString(),
+              );
+            }
+            return _response(
+              200,
+              body: '{"items":[]}',
+              contentType: 'application/json',
+              url: req.url.toString(),
+            );
+          } finally {
+            inFlight -= 1;
+          }
+        },
+      ));
+
+      final f1 = serialClient.get('$_root/a');
+      await firstEntered.future;
+      // 第 2 个请求在队列中等待超过 60ms，但单跳自身很快完成，不应因排队等待误触发 80ms 超时
+      final f2 = serialClient.get('$_root/b');
+      await Future<void>.delayed(const Duration(milliseconds: 65));
+      expect(maxConcurrent, 1);
+      releaseFirst.complete();
+
+      final results = await Future.wait<HttpResponse>(<Future<HttpResponse>>[
+        f1,
+        f2,
+      ]);
+      expect(results, hasLength(2));
+      expect(maxConcurrent, 1);
+      expect(seenCookies, <String?>['JSESSIONID=init', 'JSESSIONID=upgraded']);
+
+      // DartIoTransport 默认锁定单主机最大连接数为 1，防多节点无粘性负载均衡切裂会话
+      final ioTransport = DartIoTransport();
+      addTearDown(ioTransport.close);
+      expect(ioTransport.client.maxConnectionsPerHost, 1);
+
+      // 排队期间 close() 立即解除排队并报 cancelled
+      final holdFirst = Completer<RawHttpResponse>();
+      final holdEntered = Completer<void>();
+      final closingClient = AcademicHttpClient(AcademicHttpOptions(
+        cookies: cookies,
+        allowedHosts: const <String>['jw.example.edu.cn'],
+        protocol: SchoolProtocol.https,
+        transport: (RawHttpRequest req) {
+          if (!holdEntered.isCompleted) holdEntered.complete();
+          return holdFirst.future;
+        },
+      ));
+      final activeReq = closingClient.get('$_root/hold1');
+      await holdEntered.future;
+      final queuedReq = closingClient.get('$_root/hold2');
+      closingClient.close();
+      await expectLater(
+        queuedReq,
+        throwsA(
+          isA<AcademicError>()
+              .having((e) => e.code, 'code', ErrorCode.cancelled),
+        ),
+      );
+      holdFirst.complete(_response(200, body: 'done'));
+      await expectLater(
+        activeReq,
+        throwsA(
+          isA<AcademicError>()
+              .having((e) => e.code, 'code', ErrorCode.cancelled),
+        ),
+      );
+    });
   });
 
   group('表单提交', () {
