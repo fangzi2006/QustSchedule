@@ -1652,9 +1652,16 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       final menuCode = stripDartCommentsAndStrings(
         readRel('lib/widgets/app_menu.dart'),
       );
-      if (RegExp(r'\bMaskFilter\.blur\b').hasMatch(menuCode)) {
+      final dynamicBlurMatches = RegExp(r'\bMaskFilter\.blur\s*\(')
+          .allMatches(menuCode)
+          .where((m) {
+            final start = m.start > 12 ? m.start - 12 : 0;
+            final prefix = menuCode.substring(start, m.start);
+            return !RegExp(r'\bconst\s+$').hasMatch(prefix);
+          });
+      if (dynamicBlurMatches.isNotEmpty) {
         violations.add(
-          'app_menu.dart must not use per-frame MaskFilter.blur (Q3=A)',
+          'app_menu.dart must use const MaskFilter.blur with fixed sigma',
         );
       }
 

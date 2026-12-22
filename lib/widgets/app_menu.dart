@@ -12,8 +12,8 @@
 ///     与 Frame 1 重建迁移 `GlobalKey`；
 ///  4. **单 [Ticker] 物理引擎 + 同按钮原地反转**：合并全部 7 条物理通道于单一 [_MenuMotionEngine]；
 ///     收起中途重点同一按钮直接反转原会话弹簧，彻底淘汰双 Overlay 交接；
-///  5. **Q3=A 轻阴影与单边界**：[RenderMenuMorphBox] 为菜单卡片唯一 [RepaintBoundary]，
-///     采用 4 层同心解析圆角阴影（零逐帧变尺寸 `MaskFilter.blur`），并最小化 [OpacityLayer]。
+///  5. **固定 sigma 解析式 RRect 阴影与单边界**：[RenderMenuMorphBox] 为菜单卡片唯一 [RepaintBoundary]，
+///     对等半径 `RRect` 使用常量 `MaskFilter.blur`（Impeller/Skia 单 pass 解析式着色器，零逐帧重光栅化），并最小化 [OpacityLayer]。
 library;
 
 import 'dart:async' show Completer, Timer, unawaited;
@@ -2940,7 +2940,7 @@ class _MenuMorphFrame {
     required this.contentScale,
     required this.childTransform,
     required this.shadowAlpha,
-    required this.shadowOffsetScale,
+    required this.shadowOffsetY,
     required this.borderAlpha,
     required this.needsClip,
     required this.needsTransform,
@@ -2955,23 +2955,20 @@ class _MenuMorphFrame {
   final double contentScale;
   final Matrix4 childTransform;
   final double shadowAlpha;
-  final double shadowOffsetScale;
+  final double shadowOffsetY;
   final double borderAlpha;
   final bool needsClip;
   final bool needsTransform;
   final bool isSettled;
 }
 
-/// Q3=A 轻阴影规格：4 层同心解析圆角矩形，零 `MaskFilter.blur` 逐帧重光栅化。
-const List<(double spread, double dy, double alpha)> _kMenuShadowLayers =
-    <(double, double, double)>[
-      (8.0, 6.0, 0.014),
-      (5.0, 4.0, 0.022),
-      (2.5, 2.2, 0.032),
-      (0.8, 1.0, 0.044),
-    ];
+/// 固定常量高斯模糊半径（仅插值透明度与纵向偏移）：
+/// 等半径 `RRect` 配合常量 `MaskFilter.blur` 在 Impeller (`RRectBlurContents`) 与
+/// Skia (`GrRRectBlurEffect`) 上均走单 pass 解析式 GPU 着色器，无分层色带且零逐帧重光栅化。
+const double _kMenuShadowBlurRadius = 16.0;
+const double _kMenuShadowSigma = 9.75; // Shadow.convertRadiusToSigma(16.0)
 
-/// 在渲染层直接执行双轴弹簧容器形变（位置、宽高、圆角、Q3=A 固定轻阴影、内容缩放与最小化透明层），
+/// 在渲染层直接执行双轴弹簧容器形变（位置、宽高、圆角、固定 sigma 解析式阴影、内容缩放与最小化透明层），
 /// 动画全过程零 Widget 重建与零布局重算，并作为菜单卡片唯一的 [RepaintBoundary]。
 @visibleForTesting
 class RenderMenuMorphBox extends RenderProxyBox {
@@ -2990,7 +2987,9 @@ class RenderMenuMorphBox extends RenderProxyBox {
   final Paint _borderPaint = Paint()
     ..style = PaintingStyle.stroke
     ..strokeWidth = 1.0;
-  final Paint _shadowPaint = Paint()..style = PaintingStyle.fill;
+  final Paint _shadowPaint = Paint()
+    ..style = PaintingStyle.fill
+    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, _kMenuShadowSigma);
 
   @override
   bool get isRepaintBoundary => true;
@@ -2998,9 +2997,10 @@ class RenderMenuMorphBox extends RenderProxyBox {
   @override
   Rect get paintBounds {
     final frame = _computeMorphFrame();
+    const shadowSpread = _kMenuShadowBlurRadius * 1.8 + 4.0;
     final shadowRect = frame.finalLocalRect
-        .shift(Offset(0.0, 6.0 * frame.shadowOffsetScale))
-        .inflate(10.0);
+        .shift(Offset(0.0, frame.shadowOffsetY))
+        .inflate(shadowSpread);
     return (Offset.zero & size)
         .expandToInclude(frame.finalLocalRect.inflate(4.0))
         .expandToInclude(shadowRect);
@@ -3037,7 +3037,7 @@ class RenderMenuMorphBox extends RenderProxyBox {
   double get shadowAlpha => _computeMorphFrame().shadowAlpha;
 
   @visibleForTesting
-  double get shadowBlurRadius => 0.0;
+  double get shadowBlurRadius => _kMenuShadowBlurRadius;
 
   void _updateProps(
     _MenuMotionEngine engine,
@@ -3264,8 +3264,8 @@ class RenderMenuMorphBox extends RenderProxyBox {
     final needsTransform =
         (contentScale - 1.0).abs() > 1e-4 || dx.abs() > 1e-4 || dy.abs() > 1e-4;
 
-    final shadowAlpha = lerpDouble(0.35, 1.0, clampedAvg)! * shellAlpha;
-    final shadowOffsetScale = lerpDouble(0.45, 1.0, clampedAvg)!;
+    final shadowAlpha = lerpDouble(0.045, 0.15, clampedAvg)! * shellAlpha;
+    final shadowOffsetY = lerpDouble(2.0, 6.0, clampedAvg)!;
     final borderAlpha = 0.22 * shellAlpha * clampedAvg;
 
     return _MenuMorphFrame(
@@ -3277,7 +3277,7 @@ class RenderMenuMorphBox extends RenderProxyBox {
       contentScale: contentScale,
       childTransform: childTransform,
       shadowAlpha: shadowAlpha,
-      shadowOffsetScale: shadowOffsetScale,
+      shadowOffsetY: shadowOffsetY,
       borderAlpha: borderAlpha,
       needsClip: needsClip,
       needsTransform: needsTransform,
@@ -3335,17 +3335,11 @@ class RenderMenuMorphBox extends RenderProxyBox {
         : frame.rrectLocal.shift(offset);
 
     if (frame.shadowAlpha > 0.001) {
-      for (final (spread, dy, layerAlpha) in _kMenuShadowLayers) {
-        _shadowPaint.color = Colors.black.withValues(
-          alpha: layerAlpha * frame.shadowAlpha,
-        );
-        context.canvas.drawRRect(
-          rrectPaint
-              .inflate(spread)
-              .shift(Offset(0.0, dy * frame.shadowOffsetScale)),
-          _shadowPaint,
-        );
-      }
+      _shadowPaint.color = Colors.black.withValues(alpha: frame.shadowAlpha);
+      context.canvas.drawRRect(
+        rrectPaint.shift(Offset(0.0, frame.shadowOffsetY)),
+        _shadowPaint,
+      );
     }
 
     _fillPaint.color = _config.cardColor.withValues(alpha: frame.shellAlpha);

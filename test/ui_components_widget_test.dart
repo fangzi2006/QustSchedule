@@ -1051,8 +1051,8 @@ void main() {
       );
       expect(circleMorphBox.morphRadius, closeTo(18.0, 0.3));
       expect(circleMorphBox.contentScale, greaterThanOrEqualTo(0.60));
-      // Q3=A：零逐帧变尺寸 MaskFilter.blur，使用固定轻阴影。
-      expect(circleMorphBox.shadowBlurRadius, 0.0);
+      // 固定常量 sigma 解析式 RRect 模糊阴影（blurRadius = 16.0，仅插值透明度与偏移）。
+      expect(circleMorphBox.shadowBlurRadius, 16.0);
       // 菜单卡片内无嵌套 RepaintBoundary（仅 RenderMenuMorphBox 自身为单一边界）。
       expect(
         find.descendant(
