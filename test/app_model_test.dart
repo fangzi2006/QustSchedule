@@ -556,16 +556,27 @@ void main() {
       expect(rig.model.scheduleState.terms?.currentId, '2026-2027-1');
     });
 
-    test('syncSilently() 课表线与学业线遇会话过期重登均保持静默，不弹出全局重登提示', () async {
+    test('syncSilently() 遇会话过期自动重登时与手动更新一致，依次显示更新中、正在重新登录、更新中、已更新', () async {
+      final loginGate = Completer<AuthState>();
+      final scheduleGate = Completer<Schedule>();
       var scheduleCalls = 0;
+      var examCalls = 0;
       final backend = FakeBackend(
-        fetchBehavior: (call, termId) async {
+        fetchBehavior: (call, termId) {
           scheduleCalls++;
           if (scheduleCalls == 1) {
             throw const AcademicError(ErrorCode.sessionExpired, '会话已过期');
           }
-          return sampleSchedule('2026-2027-1');
+          return scheduleGate.future;
         },
+        examsBehavior: (call, termId) async {
+          examCalls++;
+          if (examCalls == 1) {
+            throw const AcademicError(ErrorCode.sessionExpired, '会话已过期');
+          }
+          return sampleExams();
+        },
+        loginBehavior: (call, creds) => loginGate.future,
       );
       final rig = buildRig(backend: backend);
       addTearDown(rig.model.dispose);
@@ -577,17 +588,35 @@ void main() {
       rig.model.session.username = '20240001';
       rig.model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
 
-      final globalHints = <String>[];
+      final seenHints = <String>[];
       rig.model.hints.addListener(() {
-        if (rig.model.hints.systemGlobalHint.isNotEmpty) {
-          globalHints.add(rig.model.hints.systemGlobalHint);
+        final current = rig.model.hints.hint;
+        if (current.isNotEmpty &&
+            (seenHints.isEmpty || seenHints.last != current)) {
+          seenHints.add(current);
         }
       });
 
-      await rig.model.syncSilently();
+      final syncFuture = rig.model.syncSilently();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(seenHints.first, '更新中...');
+      expect(rig.model.hints.systemGlobalHint, '正在重新登录...');
+      expect(rig.model.hints.hint, '正在重新登录...');
+
+      loginGate.complete(
+        const AuthenticatedState(studentId: '20240001', studentName: '张三'),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(rig.model.hints.systemGlobalHint, isEmpty);
+      expect(rig.model.hints.hint, '更新中...');
+
+      scheduleGate.complete(sampleSchedule('2026-2027-1'));
+      await syncFuture;
 
       expect(backend.loginCount, 1);
-      expect(globalHints, isEmpty, reason: '静默同步触发的后台重登不应弹出全局「重新登录中」提示');
+      expect(rig.model.hints.systemGlobalHint, isEmpty);
+      expect(rig.model.hints.scheduleHint, '已更新');
+      expect(seenHints, <String>['更新中...', '正在重新登录...', '更新中...', '已更新']);
     });
 
     test('修改密码：Cookie 恢复客户端且 sessionInfo.username 为空串时回退本地已保存账号', () async {
@@ -1250,7 +1279,7 @@ void main() {
       expect(model.academic.grades.map((g) => g.courseName), ['新学期成绩']);
     });
 
-    test('syncSilently 课表完成后异步非阻塞派发学业同步，学业完成或后台重登均保持静默不篡改课表提示', () async {
+    test('syncSilently 非阻塞派发学业同步，后台重登显示正在重新登录并在完成后摘牌且不篡改课表提示', () async {
       final backend = FakeBackend();
       final academicCompleter = Completer<void>();
       var examsCall = 0;
@@ -1301,12 +1330,13 @@ void main() {
       expect(model.academic.grades, isNotEmpty);
       expect(model.scheduleState.refreshing, isFalse);
       expect(model.academic.academicLoading, isFalse);
+      expect(model.hints.systemGlobalHint, isEmpty);
       expect(model.hints.academicHint, '已更新');
       expect(model.hints.hint, '已更新');
+      expect(hints, contains('正在重新登录...'));
       for (final h in hints) {
         expect(h, isNot(contains('考试')));
         expect(h, isNot(contains('成绩')));
-        expect(h, isNot(contains('重新登录')));
       }
     });
 

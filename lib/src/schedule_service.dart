@@ -11,7 +11,7 @@
 ///  - 单 flight + 会话版本号：并发遇失效合并为单次重登，慢半拍旧请求检测到版本号已升级时直接用新会话重试，不重复重登；
 ///  - 回滚边界：仅重登动作本身失败时恢复旧 Cookie；重登成功持久化后，后续业务重试失败绝不回滚成过期旧 Cookie；
 ///  - 精细熔断：仅真实认证失败计次（密码错立刻熔断防锁号；其余真认证失败默认 10 分钟 3 次；一切网络/超时/劫持/维护/取消验证码永不计次）；
-///  - 可见/静默阶段解耦：仅当至少存在一个需要进度反馈的任务等待重登时广播 `relogin`，重登结束统一广播 `relogin_finished` 自己摘牌；
+///  - 统一阶段反馈：自动重登期间统一广播 `relogin`，重登结束广播 `relogin_finished` 自行摘牌，恢复抓取课表前广播 `fetching_schedule`；
 ///  - 验证码：无人值守时不静默失败，通过 [captchaHandler] 上抛给 UI；返回 null 视为放弃且不扣熔断次数。
 library;
 
@@ -56,8 +56,8 @@ class ScheduleService {
   Future<String?> Function(CaptchaState state) captchaHandler;
 
   /// 阶段回调：
-  /// - `relogin`：存在需要展示进度的任务等待自动重登；
-  /// - `relogin_finished`：前述已亮牌的自动重登结束（成功或失败均由网关自行摘牌）；
+  /// - `relogin`：正在执行自动重登；
+  /// - `relogin_finished`：自动重登结束（成功或失败均由网关自行摘牌）；
   /// - `fetching_schedule`：课表自动重登成功，正在重新抓取课表。
   void Function(String stage)? onStage;
 
@@ -115,9 +115,6 @@ class ScheduleService {
   int _reloginAttemptSeq = 0;
   int _lastFailedReloginVersion = -1;
   Object? _lastFailedReloginError;
-
-  /// 当前在途自动重登是否已向 UI 广播过 `stageRelogin`。
-  bool _reloginStageNotified = false;
 
   /// 熔断是否已打开（需要用户手动登录一次来解除）。
   bool _breakerOpen = false;
@@ -200,7 +197,6 @@ class ScheduleService {
     _clientFlight = null;
     _inFlightByTerm.clear();
     _reloginFlight = null;
-    _reloginStageNotified = false;
     _sessionVersion++;
     _resetVersion++;
     await cookieStorage.clear();
@@ -221,7 +217,6 @@ class ScheduleService {
     _clientFlight = null;
     _inFlightByTerm.clear();
     _reloginFlight = null;
-    _reloginStageNotified = false;
     _sessionVersion++;
     _resetVersion++;
   }
@@ -238,7 +233,6 @@ class ScheduleService {
     _clientFlight = null;
     _inFlightByTerm.clear();
     _reloginFlight = null;
-    _reloginStageNotified = false;
     _sessionVersion++;
     _resetVersion++;
     _breakerOpen = false;
@@ -258,43 +252,23 @@ class ScheduleService {
   // -------------------------------------------------------------------------
 
   /// 取学期列表。与取课表共用同一个客户端；失效时同样走回退登录。
-  Future<Terms> fetchTerms({bool reportReloginStage = true}) =>
-      _runWithReloginRetry(
-        (client) => client.fetchTerms(),
-        reportReloginStage: reportReloginStage,
-      );
+  Future<Terms> fetchTerms() =>
+      _runWithReloginRetry((client) => client.fetchTerms());
 
   /// 取考试安排。与取课表共用同一个客户端；失效时同样走回退登录。
-  Future<List<ExamItem>> fetchExams([
-    String? termId,
-    bool reportReloginStage = true,
-  ]) => _runWithReloginRetry(
-    (client) => client.fetchExams(termId),
-    reportReloginStage: reportReloginStage,
-  );
+  Future<List<ExamItem>> fetchExams([String? termId]) =>
+      _runWithReloginRetry((client) => client.fetchExams(termId));
 
   /// 取成绩明细。与取课表共用同一个客户端；失效时同样走回退登录。
-  Future<List<GradeItem>> fetchGrades([
-    String? termId,
-    bool reportReloginStage = true,
-  ]) => _runWithReloginRetry(
-    (client) => client.fetchGrades(termId),
-    reportReloginStage: reportReloginStage,
-  );
-
-  void _promoteReloginStageIfNeeded(bool reportReloginStage) {
-    if (!reportReloginStage || _reloginStageNotified) return;
-    _reloginStageNotified = true;
-    onStage?.call(stageRelogin);
-  }
+  Future<List<GradeItem>> fetchGrades([String? termId]) =>
+      _runWithReloginRetry((client) => client.fetchGrades(termId));
 
   Future<T> _runWithReloginRetry<T>(
     Future<T> Function(ScheduleBackend client) run, {
-    bool reportReloginStage = true,
     VoidCallback? onAfterReloginBeforeRetry,
   }) async {
     final waitedOnEntry = _reloginFlight != null;
-    await _waitForRelogin(reportReloginStage: reportReloginStage);
+    await _waitForRelogin();
     if (waitedOnEntry) {
       onAfterReloginBeforeRetry?.call();
     }
@@ -313,7 +287,7 @@ class ScheduleService {
     if (_sessionVersion != versionAtStart) {
       // 并发时间差防重复重登：出发后已有其他任务完成重登并更新会话版本号，
       // 直接等待可能存在的新一轮重登后拿现成新凭证重试 1 次，绝不发起二次重登。
-      await _waitForRelogin(reportReloginStage: reportReloginStage);
+      await _waitForRelogin();
       if (_disposed || _resetVersion != resetAtStart) {
         throw const AcademicError(ErrorCode.cancelled, '会话已重置或服务已释放');
       }
@@ -325,9 +299,7 @@ class ScheduleService {
       // 同批次已有并发请求触发过自动重登并失败，直接沿用该次失败结果，不重复发起重登。
       throw _lastFailedReloginError!;
     } else {
-      reloginEpoch = await _reloginWithSavedCredentials(
-        reportReloginStage: reportReloginStage,
-      );
+      reloginEpoch = await _reloginWithSavedCredentials();
       if (_disposed || _resetVersion != resetAtStart) {
         throw const AcademicError(ErrorCode.cancelled, '会话已重置或服务已释放');
       }
@@ -337,7 +309,7 @@ class ScheduleService {
     // 重登后只重试一次，不循环。
     try {
       final result = await run(await _ensureClient());
-      _onReloginRetrySucceeded();
+      _onReloginRetrySucceeded(reloginEpoch);
       return result;
     } on AcademicError catch (error) {
       if (error.code == ErrorCode.sessionExpired) {
@@ -357,30 +329,20 @@ class ScheduleService {
   /// 等待当前正在进行的回退登录（若有）。
   ///
   /// 确保重登期间为全局阻塞式，防止一边登录一边发出业务查询请求；
-  /// 若有需要展示进度的任务加入等待，立即升格广播 `stageRelogin`；
   /// 若重登失败，向等待方传递错误，防止使用失效凭据盲目重发请求。
-  Future<void> _waitForRelogin({bool reportReloginStage = false}) {
-    final pending = _reloginFlight;
-    if (pending != null) {
-      _promoteReloginStageIfNeeded(reportReloginStage);
-      return pending;
-    }
-    return Future.value();
-  }
+  Future<void> _waitForRelogin() => _reloginFlight ?? Future<void>.value();
 
   /// 全局阻塞式回退登录。
   ///
   /// 无论是取课表、学期、考试还是成绩遇会话过期，均共用同一单 flight 登录任务。
   /// 并发请求合并为单次登录，避免多次重复并发登录与重复扣减熔断额度；
-  /// 若本次重登曾向 UI 亮牌，结束时由网关自己广播 `stageReloginFinished` 摘牌。
-  Future<int> _reloginWithSavedCredentials({bool reportReloginStage = true}) {
+  /// 重登开始时统一广播 `stageRelogin`，结束时由网关广播 `stageReloginFinished` 摘牌。
+  Future<int> _reloginWithSavedCredentials() {
     final pending = _reloginFlight;
     if (pending != null) {
-      _promoteReloginStageIfNeeded(reportReloginStage);
       return pending;
     }
-    _reloginStageNotified = false;
-    _promoteReloginStageIfNeeded(reportReloginStage);
+    onStage?.call(stageRelogin);
     _reloginAttemptSeq++;
     final attemptVersion = _sessionVersion;
     final task = () async {
@@ -395,16 +357,15 @@ class ScheduleService {
         rethrow;
       }
     }();
-    _reloginFlight = task;
-    return task.whenComplete(() {
-      if (_reloginFlight == task) {
+    late final Future<int> tracked;
+    tracked = task.whenComplete(() {
+      if (identical(_reloginFlight, tracked)) {
         _reloginFlight = null;
-        if (_reloginStageNotified) {
-          _reloginStageNotified = false;
-          onStage?.call(stageReloginFinished);
-        }
+        onStage?.call(stageReloginFinished);
       }
     });
+    _reloginFlight = tracked;
+    return tracked;
   }
 
   Future<int> _loginWithSavedCredentials() async {
@@ -514,22 +475,13 @@ class ScheduleService {
   // -------------------------------------------------------------------------
 
   /// 取课表。同学期并发调用共享同一次任务（按 termId 分桶单 flight）。
-  Future<Schedule> getSchedule({
-    String? termId,
-    bool reportReloginStage = true,
-  }) {
+  Future<Schedule> getSchedule({String? termId}) {
     final key = termId ?? '';
     final pending = _inFlightByTerm[key];
     if (pending != null) {
-      if (_reloginFlight != null) {
-        _promoteReloginStageIfNeeded(reportReloginStage);
-      }
       return pending;
     }
-    final task = _getScheduleOnce(
-      termId: termId,
-      reportReloginStage: reportReloginStage,
-    );
+    final task = _getScheduleOnce(termId: termId);
     _inFlightByTerm[key] = task;
     return task.whenComplete(() {
       if (identical(_inFlightByTerm[key], task)) {
@@ -538,15 +490,9 @@ class ScheduleService {
     });
   }
 
-  Future<Schedule> _getScheduleOnce({
-    String? termId,
-    bool reportReloginStage = true,
-  }) => _runWithReloginRetry(
+  Future<Schedule> _getScheduleOnce({String? termId}) => _runWithReloginRetry(
     (client) => client.fetchSchedule(termId),
-    reportReloginStage: reportReloginStage,
-    onAfterReloginBeforeRetry: reportReloginStage
-        ? () => onStage?.call(stageFetchingSchedule)
-        : null,
+    onAfterReloginBeforeRetry: () => onStage?.call(stageFetchingSchedule),
   );
 
   // -------------------------------------------------------------------------
@@ -687,7 +633,6 @@ class ScheduleService {
     _clientFlight = null;
     _inFlightByTerm.clear();
     _reloginFlight = null;
-    _reloginStageNotified = false;
     _sessionVersion++;
     _resetVersion++;
     _pendingSignIn = null;
@@ -886,9 +831,9 @@ class ScheduleService {
     }
   }
 
-  /// 自动重登且紧接着的业务请求成功拿到数据，清空窗口内历史失败计数。
-  void _onReloginRetrySucceeded() {
-    if (!_breakerOpen) {
+  /// 自动重登且紧接着的业务请求成功拿到数据（且同重登世代无其他请求报过期），清空窗口内历史失败计数。
+  void _onReloginRetrySucceeded(int reloginEpoch) {
+    if (!_breakerOpen && _lastFailureRecordedReloginEpoch != reloginEpoch) {
       _autoLoginFailures.clear();
     }
   }

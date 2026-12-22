@@ -291,7 +291,7 @@ class AcademicController extends ChangeNotifier {
   ///
   /// - 停在目标学期时置 `academicLoading` 并在 `HintScope.academic` 走 `更新中... → 已更新/更新失败`；
   /// - 停在历史学期时仅后台更新目标学期缓存与跨页喜报，不干扰历史学期 UI；
-  /// - 保持静默重登 (`reportReloginStage: false`)，有旧缓存且内容变动时发跨页全局喜报。
+  /// - 遇会话过期重登时与手动更新一致展示全局「正在重新登录...」，重登结束后恢复更新状态，有旧缓存且内容变动时发跨页全局喜报。
   Future<void> syncQuietly(String termId) {
     if (termId.isEmpty || _disposed) return Future<void>.value();
     if (_activeQuietSyncTerm == termId && _academicSync != null) {
@@ -441,7 +441,6 @@ class AcademicController extends ChangeNotifier {
         target,
         existingGrades: existingGrades,
         shouldCache: canCache,
-        reportReloginStage: !silentAutoSync,
         silentAutoSync: silentAutoSync,
       );
       if (!isStillValid()) return;
@@ -600,7 +599,6 @@ class AcademicController extends ChangeNotifier {
     String termId, {
     required CachedTermGrades? existingGrades,
     required bool Function() shouldCache,
-    required bool reportReloginStage,
     required bool silentAutoSync,
   }) async {
     Future<Object?> safeRun(Future<Object?> f) async {
@@ -612,20 +610,8 @@ class AcademicController extends ChangeNotifier {
     }
 
     final results = await Future.wait<Object?>(<Future<Object?>>[
-      safeRun(
-        _academicService.fetchExams(
-          termId,
-          shouldCache: shouldCache,
-          reportReloginStage: reportReloginStage,
-        ),
-      ),
-      safeRun(
-        _academicService.fetchGrades(
-          termId,
-          shouldCache: shouldCache,
-          reportReloginStage: reportReloginStage,
-        ),
-      ),
+      safeRun(_academicService.fetchExams(termId, shouldCache: shouldCache)),
+      safeRun(_academicService.fetchGrades(termId, shouldCache: shouldCache)),
     ]);
 
     final Object? examRes = results[0];

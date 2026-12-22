@@ -106,9 +106,8 @@ class AcademicService {
   Future<List<ExamItem>> fetchExams(
     String termId, {
     bool Function()? shouldCache,
-    bool reportReloginStage = true,
   }) async {
-    final exams = await service.fetchExams(termId, reportReloginStage);
+    final exams = await service.fetchExams(termId);
     if (shouldCache == null || shouldCache()) {
       await examCache.save(termId, exams);
     }
@@ -119,10 +118,9 @@ class AcademicService {
   Future<List<GradeItem>> fetchGrades(
     String termId, {
     bool Function()? shouldCache,
-    bool reportReloginStage = true,
   }) async {
     try {
-      final grades = await service.fetchGrades(termId, reportReloginStage);
+      final grades = await service.fetchGrades(termId);
       if (shouldCache == null || shouldCache()) {
         await gradesCache.save(termId, grades, isNotEvaluated: false);
       }

@@ -839,6 +839,38 @@ void main() {
       expect(h.service.breakerOpen, isTrue);
     });
 
+    test('同一重登世代若部分请求报 postRetrySessionExpired、另一请求成功，不误清空失败计数', () async {
+      final h = _Harness(autoLoginLimit: 2);
+      await h.credentials.save(
+        _Harness.accountKey,
+        const Credentials('20240001', 'pw'),
+      );
+      h.backend.examsBehavior = (call, termId) async => throw expired();
+      var gradesCall = 0;
+      h.backend.gradesBehavior = (call, termId) async {
+        if (++gradesCall == 1) throw expired();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        return sampleGrades();
+      };
+      h.backend.loginBehavior = (call, credentials) async {
+        h.backend.cookies = snapshotOf(_baseUrl, value: 'partial-$call');
+        return const AuthenticatedState(studentId: '1', studentName: 'n');
+      };
+
+      await Future.wait<void>(<Future<void>>[
+        expectLater(h.service.fetchExams(), throwsA(isA<AcademicError>())),
+        h.service.fetchGrades().then((_) {}),
+      ]);
+      expect(h.backend.loginCount, 1);
+      expect(h.service.autoLoginFailuresForDebug, hasLength(1));
+      expect(h.service.breakerOpen, isFalse);
+
+      // 下一轮再次重登后立即失效即达阈值 2，正确打开熔断而非永远停在 1
+      await expectLater(h.service.fetchExams(), throwsA(isA<AcademicError>()));
+      expect(h.backend.loginCount, 2);
+      expect(h.service.breakerOpen, isTrue);
+    });
+
     test('switchSchool 指向同校但大小写或末尾斜杠（含多斜杠）不同时更新 baseUrl 且保留现有会话', () async {
       final h = _Harness(baseUrl: 'https://JW.Example.Edu.Cn/jwglxt');
       await h.service.getSchedule();
@@ -1015,53 +1047,50 @@ void main() {
       expect(h.backend.cookies.cookies.single.value, 'fresh');
     });
 
-    test('静默重登不广播 relogin；若半路有可见任务加入等待则立即升格广播，结束自行摘牌', () async {
-      final h = _Harness();
-      await h.credentials.save(
-        _Harness.accountKey,
-        const Credentials('20240001', 'pw'),
-      );
-      final stages = <String>[];
-      h.service.onStage = stages.add;
+    test(
+      '并发学业与课表请求触发自动重登时统一广播 relogin → relogin_finished → fetching_schedule',
+      () async {
+        final h = _Harness();
+        await h.credentials.save(
+          _Harness.accountKey,
+          const Credentials('20240001', 'pw'),
+        );
+        final stages = <String>[];
+        h.service.onStage = stages.add;
 
-      // 1. 纯静默请求（reportReloginStage: false）重登全程不发任何阶段回调
-      var examsCall = 0;
-      h.backend.examsBehavior = (_, _) async {
-        if (++examsCall == 1) throw expired();
-        return sampleExams();
-      };
-      await h.service.fetchExams(null, false);
-      expect(h.backend.loginCount, 1);
-      expect(stages, isEmpty);
+        final loginGate = Completer<void>();
+        h.backend.loginBehavior = (_, _) async {
+          await loginGate.future;
+          h.backend.cookies = snapshotOf(_baseUrl, value: 'fresh-unified');
+          return const AuthenticatedState(studentId: '1', studentName: 'n');
+        };
+        var examsCall = 0;
+        h.backend.examsBehavior = (_, _) async {
+          if (++examsCall == 1) throw expired();
+          return sampleExams();
+        };
 
-      // 2. 静默请求先触发重登，半路课表可见请求加入等待 → 立即升格广播 relogin，结束自行广播 relogin_finished
-      final loginGate = Completer<void>();
-      h.backend.loginBehavior = (_, _) async {
-        await loginGate.future;
-        h.backend.cookies = snapshotOf(_baseUrl, value: 'fresh-2');
-        return const AuthenticatedState(studentId: '1', studentName: 'n');
-      };
-      examsCall = 0;
-      final silentFuture = h.service.fetchExams(null, false);
-      await Future<void>.delayed(Duration.zero);
-      expect(h.service.reloginFlightForTest, isNotNull);
-      expect(stages, isEmpty);
+        final examsFuture = h.service.fetchExams();
+        await Future<void>.delayed(Duration.zero);
+        expect(h.service.reloginFlightForTest, isNotNull);
+        expect(stages, <String>[ScheduleService.stageRelogin]);
 
-      final visibleSchedule = h.service.getSchedule();
-      await Future<void>.delayed(Duration.zero);
-      expect(stages, [ScheduleService.stageRelogin]);
+        final scheduleFuture = h.service.getSchedule();
+        await Future<void>.delayed(Duration.zero);
+        expect(stages, <String>[ScheduleService.stageRelogin]);
 
-      loginGate.complete();
-      await Future.wait<dynamic>(<Future<dynamic>>[
-        silentFuture,
-        visibleSchedule,
-      ]);
-      expect(stages, [
-        ScheduleService.stageRelogin,
-        ScheduleService.stageReloginFinished,
-        ScheduleService.stageFetchingSchedule,
-      ]);
-    });
+        loginGate.complete();
+        await Future.wait<dynamic>(<Future<dynamic>>[
+          examsFuture,
+          scheduleFuture,
+        ]);
+        expect(stages, <String>[
+          ScheduleService.stageRelogin,
+          ScheduleService.stageReloginFinished,
+          ScheduleService.stageFetchingSchedule,
+        ]);
+      },
+    );
 
     test('同批次并发慢请求在重登失败后不重复触发二次重登或覆盖原错，新批次仍可重试', () async {
       final h = _Harness();

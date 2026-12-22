@@ -218,8 +218,8 @@ void main() {
       };
 
       await Future.wait(<Future<dynamic>>[
-        academicService.fetchExams('2026-2027-1', reportReloginStage: false),
-        academicService.fetchGrades('2026-2027-1', reportReloginStage: false),
+        academicService.fetchExams('2026-2027-1'),
+        academicService.fetchGrades('2026-2027-1'),
       ]);
 
       expect(backend.loginCount, equals(1), reason: '并发查询失效合并为 1 次重登');

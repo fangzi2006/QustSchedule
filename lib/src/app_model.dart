@@ -664,10 +664,7 @@ class AppModel {
     }
 
     final epoch = session.authEpoch;
-    final loadFuture = session.service.getSchedule(
-      termId: termId,
-      reportReloginStage: !silentAutoSync,
-    );
+    final loadFuture = session.service.getSchedule(termId: termId);
     scheduleState.scheduleLoad = loadFuture;
     try {
       final fetched = await loadFuture;
@@ -831,9 +828,7 @@ class AppModel {
   Future<void> _loadTermsQuietly() async {
     final epoch = session.authEpoch;
     try {
-      final fetched = await session.service.fetchTerms(
-        reportReloginStage: false,
-      );
+      final fetched = await session.service.fetchTerms();
       if (_disposed || epoch != session.authEpoch) return;
       scheduleState.setTerms(fetched);
     } catch (_) {}

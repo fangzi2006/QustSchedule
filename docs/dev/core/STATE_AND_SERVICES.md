@@ -133,7 +133,7 @@ class AppModel {
   - `academicTermId` 优先级：显式选中 `_academicTermId` > `_scheduleTermId` > `_knownTerms?.currentId` > `''`；`setAcademicTerm()` 立即同步 `notifyListeners()` 再异步加载。
   - `loadedAcademicTerm` 防串台：切到无缓存新学期拉取前立即清空 `_exams`/`_grades`、置 `_isNotEvaluated = false`、更新 `_loadedAcademicTerm = target`。
   - 错误处理：考试 `ErrorCode.notOpen` 静默；成绩 `ErrorCode.notEvaluated` 置 `_isNotEvaluated = true`、保留 `existingGrades` 并写回 `GradesCache`、不写 `_academicError`；`catch` 分支直接写最新错误（禁 `??=` 复用脏错误），UI 统一走右上角 `HintScope.academic` 气泡：手动加载遇 `sessionExpired`/`invalidCredentials` 置 `_academicNeedsRelogin = true` 并弹常驻错误气泡（含「关闭 / 重新登录」），其余手动/静默错误均弹 3s `更新失败：...`。
-  - `syncQuietly(termId)`：单飞防重入并在完成时清 `_academicSync`，与 `loadAcademicData()` 共享 `_academicLoadSeq`；收尾仅在 `viewingNow && seq == _academicLoadSeq` 时清 `_academicLoading` 与写/清 `HintScope.academic`，杜绝静默同步切学期误清 loading 或覆写新学期气泡；重登保持 `reportReloginStage: false`。
+  - `syncQuietly(termId)`：单飞防重入并在完成时清 `_academicSync`，与 `loadAcademicData()` 共享 `_academicLoadSeq`；收尾仅在 `viewingNow && seq == _academicLoadSeq` 时清 `_academicLoading` 与写/清 `HintScope.academic`，杜绝静默同步切学期误清 loading 或覆写新学期气泡；遇会话过期重登与手动更新统一广播全局 `stageRelogin`。
   - `_diffChangeMessage`：原有缓存 (`hasOldExams || hasOldGrades`) 或 `_academicDataClearedForDebug` 且 `!listEquals` 时弹 3s 全局喜报（`isAcademicUpdate: true`，点击切回当前课表学期并跳转学业页）。
 - **`PreferencesController` (`preferences_controller.dart`)**：
   - 彻底剥离 `UpdateFlowController`（更新状态机与 `checkAutoUpdate` 统一归属 `UpdateFlowController` / `AppModel`），仅管纯偏好持久化。
@@ -170,8 +170,8 @@ class AppModel {
 | :--- | :--- | :--- |
 | `authEpoch` (`int`) | `AuthSessionController` | `resetAuthFlight()`（`signIn`/`changeSchool`/`signOut` 触发）自增 `authEpoch` 并清空挂起 `captcha` 与在途切校；`syncIdentityQuietly`/`refreshCaptcha`/`rememberIdentity` 及课表加载跨 `await` 均校验 `epoch == session.authEpoch`。 |
 | `scheduleLoad` (`Future<Schedule>?`) | `ScheduleController` | `_loadSchedule` 登记所有权指针；`await` 返回/异常后须校验 `scheduleLoad == loadFuture` 才写状态；置 `null` 即作废在途请求。 |
-| `_reloginFlight` / `_reloginEpoch` / `_sessionVersion` / `_reloginAttemptSeq` | `ScheduleService` | `getSchedule`/`fetchTerms`/`fetchExams`/`fetchGrades` 遇 `sessionExpired` 先比对 `_sessionVersion`（已升级则直接拿新凭证重试 1 次，防并发时间差二次重登），同批次慢请求若检测到 `_reloginAttemptSeq` 已对同版本失败则直接复用该错误不重复重登，否则共享全局单 flight 重登（返回递增 `_reloginEpoch`）；`reportReloginStage` 隔离可见/静默重登，网关自行广播 `stageRelogin`/`stageReloginFinished` 摘牌，不触碰课表 `refreshing`；同批次并发再过期按 `_reloginEpoch` 去重仅计 1 次；达阈值即刻翻 `_breakerOpen = true` 并触发 `relogin:breaker-opened` 埋点。 |
-| `_silentSyncFlight` | `AppModel` | `syncSilently()` 总调度单飞防重入；并行拉起课表与学业静默线（双线均 `reportReloginStage: false`，课表失败不连累学业），课表刷新复用本次 `lastTerms` 免二次 `fetchTerms()`，跨学期时自动为学业补跑；静默重登遇验证码取消且有本地课表时留 `ready` 轻提示不踢登录页。 |
+| `_reloginFlight` / `_reloginEpoch` / `_sessionVersion` / `_reloginAttemptSeq` | `ScheduleService` | `getSchedule`/`fetchTerms`/`fetchExams`/`fetchGrades` 遇 `sessionExpired` 先比对 `_sessionVersion`（已升级则直接拿新凭证重试 1 次，防并发时间差二次重登），同批次慢请求若检测到 `_reloginAttemptSeq` 已对同版本失败则直接复用该错误不重复重登，否则共享全局单 flight 重登（返回递增 `_reloginEpoch`）；重登起止由网关统一广播 `stageRelogin`/`stageReloginFinished` 摘牌（不区分手动/自动同步，亦不触碰课表 `refreshing`）；同批次并发再过期按 `_reloginEpoch` 去重仅计 1 次，且该世代其余成功请求不清空本世代失败计数；达阈值即刻翻 `_breakerOpen = true` 并触发 `relogin:breaker-opened` 埋点。 |
+| `_silentSyncFlight` | `AppModel` | `syncSilently()` 总调度单飞防重入；并行拉起课表与学业同步线（课表失败不连累学业，遇重登统一展示全局「正在重新登录...」后切回「更新中...」），课表刷新复用本次 `lastTerms` 免二次 `fetchTerms()`，跨学期时自动为学业补跑；静默重登遇验证码取消且有本地课表时留 `ready` 轻提示不踢登录页。 |
 | `_schoolSwitchInFlight` / `_schoolSwitchSeq` | `AuthSessionController` | 覆盖读安全存储到新校登录完整窗口防连点重入；`resetAuthFlight()` 递增 `_schoolSwitchSeq` 作废在途切校。 |
 | `_inFlightByTerm` / `_clientFlight` | `ScheduleService` | `_inFlightByTerm` 按 `termId` 分桶合并同学期并发 `getSchedule()`（不同学期互不串用）；`_clientFlight` 合并 `_ensureClient()` 首次构造与 `bootstrap()`，跨 `await bootstrap()` 校验 `_sessionVersion`/`_disposed`/`_baseUrl`。 |
 | `_academicLoadSeq` / `_networkSyncedRevision` | `AcademicController` | `loadAcademicData()` / `resetOnSignOut()` 自增 `_academicLoadSeq`；`restoreCachedData` 额外校验 `_networkSyncedRevision` 防冷启动旧读盘结果覆盖已落盘的新网络同步。 |
@@ -192,7 +192,7 @@ class AppModel {
      - **立即熔断 (`_breakerOpen = true`)**：`invalidCredentials`（防锁号）；
      - **计入 10m/3次窗口（统一 `_appendAutoLoginFailure`，达阈值当场翻 `_breakerOpen = true` 并埋点 `relogin:breaker-opened`）**：`captchaRequired`（验证码提交失败）/ `webLoginRequired` / 未知非成功态，及重登后紧接业务重试仍报 `sessionExpired`（按 `_reloginEpoch` 去重计 1 次）；
      - **永不计次**：用户在验证码页主动取消（`code == null`），以及一切网络/环境异常（`networkRetryable`/`timeout`/`serverError`/`accessForbidden`/`untrustedUrl`/`pageChanged`/`validationFailed`/`staleContext`/`resultUnknown`/`cancelled`）；
-     - **清零/解除**：重登后业务成功清空 `_autoLoginFailures`；`_breakerOpen == true` 仅手动 `signIn`/`submitCaptcha` 成功或 `switchSchool` 调 `resetBreaker()` 解除。
+     - **清零/解除**：重登后业务成功（且同 `_reloginEpoch` 未发生 `postRetrySessionExpired`）清空 `_autoLoginFailures`；`_breakerOpen == true` 仅手动 `signIn`/`submitCaptcha` 成功或 `switchSchool` 调 `resetBreaker()` 解除。
   5. 校验 `_client == client` 后 `_persist(client)`、递增 `_sessionVersion` 并返回新 `_reloginEpoch`。
   6. `signIn()` 走 `_ensureClient(loadCookies: restoreSessionOnFailure)`（普通登录/切校跳过 `bootstrap()` 护磁盘原校快照；`changePassword` 传 `restoreSessionOnFailure: true` 加载并在验证失败/遇验证码时自动回滚原内存 Cookie）；`ensureIdentity()` 在缓存命中 `_client == null` 时按需 `_ensureClient()` 并跨 `await` 校验 `_sessionVersion`/`_disposed`/客户端引用；`exportCurrentCookies()` 仅导出当前内存非空快照。
 
