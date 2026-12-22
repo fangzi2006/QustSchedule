@@ -155,6 +155,12 @@ jobs:
         with:
           cache-cleanup: never
 
+      - name: Configure Gradle CI Maven Central mirror
+        run: |
+          GRADLE_HOME_DIR="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "${GRADLE_HOME_DIR}/init.d"
+          cp .github/gradle/ci-mirrors.init.gradle.kts "${GRADLE_HOME_DIR}/init.d/ci-mirrors.gradle.kts"
+
       - name: Accept Android SDK licenses
         run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
 
@@ -205,6 +211,12 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-cleanup: never
+
+      - name: Configure Gradle CI Maven Central mirror
+        run: |
+          GRADLE_HOME_DIR="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "${GRADLE_HOME_DIR}/init.d"
+          cp .github/gradle/ci-mirrors.init.gradle.kts "${GRADLE_HOME_DIR}/init.d/ci-mirrors.gradle.kts"
 
       - name: Accept Android SDK licenses
         run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
