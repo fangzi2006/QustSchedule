@@ -1734,6 +1734,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(triggerBuilds, 1);
   });
+
+  testWidgets('ZhMaterialLocalizations 保持 CJK ScriptCategory.dense 排版基线', (
+    tester,
+  ) async {
+    late ScriptCategory category;
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh', 'CN'),
+        supportedLocales: const <Locale>[Locale('zh', 'CN')],
+        localizationsDelegates: kZhLocalizationsDelegates,
+        home: Builder(
+          builder: (context) {
+            category = MaterialLocalizations.of(context).scriptCategory;
+            return const SizedBox.shrink();
+          },
+        ),
+      ),
+    );
+    expect(category, ScriptCategory.dense);
+  });
 }
 
 class _DisposeNotifyHelper extends StatefulWidget {

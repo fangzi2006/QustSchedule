@@ -3,7 +3,7 @@
 ; 青科课表通 · Windows 安装程序（Inno Setup 6）
 ;
 ; 用法（在仓库根目录执行，先构建 Windows 版）：
-;   flutter build windows --release
+;   flutter build windows --release --dart-define=qust.no_android_ui=true --obfuscate --split-debug-info=build/debug-info/windows
 ;   iscc /DAppVersion=1.1.2 windows\packaging\setup.iss
 ;
 ; 产物：build\windows\installer\QustSchedule_v1.1.2-windows-x64-setup.exe
@@ -18,6 +18,12 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
+#define DashPos Pos("-", AppVersion)
+#if DashPos > 0
+  #define AppNumericVersion Copy(AppVersion, 1, DashPos - 1)
+#else
+  #define AppNumericVersion AppVersion
+#endif
 
 #define MyAppName "青科课表通"
 #define MyAppExeName "qustschedule.exe"
@@ -31,7 +37,7 @@ AppName={#MyAppName}
 AppVersion={#AppVersion}
 AppVerName={#MyAppName} {#AppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#AppNumericVersion}
 ; 装到当前用户目录，不需要管理员权限（免 UAC 弹窗）
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}

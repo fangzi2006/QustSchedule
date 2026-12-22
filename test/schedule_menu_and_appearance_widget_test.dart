@@ -895,6 +895,38 @@ void main() {
       expect(scheduleScrollView().padding, isNot(EdgeInsets.zero));
     });
 
+    testWidgets('外观滑块拖动中被强制 pop 关闭不触发 widget tree locked 异常', (tester) async {
+      final model = buildModel();
+      model.hydrateForTest(
+        schedule: Schedule(
+          termId: '2025-2',
+          maxWeeks: 18,
+          entries: sparseSchedule().entries,
+        ),
+        week: 1,
+      );
+      await tester.pumpWidget(wrap(SchedulePage(model: model)));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('外观'));
+      await tester.pumpAndSettle();
+
+      final sliderFinder = find.byType(Slider).first;
+      final drag = await tester.startGesture(tester.getCenter(sliderFinder));
+      await drag.moveBy(const Offset(45, 0));
+      await tester.pump();
+
+      // 拖动尚未松手时直接通过 Navigator 强制关闭抽屉（模拟物理返回键 / 外部 pop）。
+      Navigator.of(tester.element(sliderFinder)).pop();
+      await tester.pumpAndSettle();
+      await drag.up();
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('自动铺满下仅按住滑柄不拖动保持自动铺满，且无课空周也能准确上报自动铺满高度', (tester) async {
       // 930px 视口扣除顶栏、表头与 Dock 后，10 节自动铺满行高恰好落到偶数刻度（74px），
       // 便于验证按住滑柄不拖动松手时（只触发 onChangeStart/onChangeEnd）不会退出自动铺满或跳回旧值。

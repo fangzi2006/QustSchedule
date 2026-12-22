@@ -58,6 +58,33 @@ const List<String> kDayLabels = <String>['一', '二', '三', '四', '五', '六
   );
 }
 
+String _aggregateCourseSlotField(Iterable<String> values) {
+  final unique = values.toSet().toList()..sort();
+  return unique.join(' / ');
+}
+
+/// 解析整门教务课所有时段的聚合基线（与 `sync_reconciler` 多时段聚合口径 1:1 对齐）。
+({String name, String teacher, String location}) resolveOfficialCourseBase(
+  AppModel model,
+  ResolvedCourseItem item,
+) {
+  final entries = <ScheduleEntry>[
+    for (final e
+        in model.scheduleState.schedule?.entries ?? const <ScheduleEntry>[])
+      if (courseUidOf(e, model.scheduleState.termId) == item.courseUid) e,
+  ];
+  if (entries.isEmpty) return resolveOfficialBase(model, item);
+  return (
+    name: _aggregateCourseSlotField(entries.map((e) => e.name)),
+    teacher: _aggregateCourseSlotField(
+      entries.map((e) => e.teacher?.trim() ?? ''),
+    ),
+    location: _aggregateCourseSlotField(
+      entries.map((e) => e.location?.trim() ?? ''),
+    ),
+  );
+}
+
 /// `[1,2,3,4,6,8]` → `1-4, 6, 8 周`。
 String compressWeeks(List<int> weeks) {
   if (weeks.isEmpty) return '';

@@ -70,6 +70,8 @@ class UpdateFlowController extends ChangeNotifier {
   int _requestCloseEvent = 0;
   int _downloadEpoch = 0;
   bool _hasCheckedAutoUpdate = false;
+  bool _autoUpdateInFlight = false;
+  int _autoUpdateEpoch = 0;
   Timer? _autoUpdateTimer;
   bool _disposed = false;
 
@@ -226,8 +228,10 @@ class UpdateFlowController extends ChangeNotifier {
   /// 打开系统安装权限设置页。
   Future<void> openInstallSettings() => _gateway.openInstallSettings();
 
-  /// 取消尚未触发的启动自动检查定时器。
+  /// 取消尚未触发或正在途中的启动自动检查与重试调度。
   void cancelAutoUpdate() {
+    _autoUpdateEpoch++;
+    _autoUpdateInFlight = false;
     _autoUpdateTimer?.cancel();
     _autoUpdateTimer = null;
   }
@@ -242,13 +246,27 @@ class UpdateFlowController extends ChangeNotifier {
     UpdateService? updateService,
     Duration initialDelay = const Duration(seconds: 1),
   }) {
-    if (_hasCheckedAutoUpdate || !isEnabled() || _disposed) return;
+    if (_hasCheckedAutoUpdate ||
+        _autoUpdateInFlight ||
+        _autoUpdateTimer != null ||
+        !isEnabled() ||
+        _disposed) {
+      return;
+    }
 
+    final epoch = ++_autoUpdateEpoch;
     var retryCount = 0;
     late void Function(Duration delay) scheduleCheck;
 
     Future<void> executeCheck() async {
-      if (_hasCheckedAutoUpdate || !isEnabled() || _disposed) return;
+      _autoUpdateTimer = null;
+      if (_hasCheckedAutoUpdate ||
+          epoch != _autoUpdateEpoch ||
+          !isEnabled() ||
+          _disposed) {
+        return;
+      }
+      _autoUpdateInFlight = true;
       try {
         final proxy = selectedProxy();
         final backups = backupProxies();
@@ -263,7 +281,12 @@ class UpdateFlowController extends ChangeNotifier {
                 selectedProxy: proxy,
                 backupProxies: backups,
               );
-        if (_hasCheckedAutoUpdate || !isEnabled() || _disposed) return;
+        if (_hasCheckedAutoUpdate ||
+            epoch != _autoUpdateEpoch ||
+            !isEnabled() ||
+            _disposed) {
+          return;
+        }
 
         if (result.status == UpdateStatus.hasUpdate) {
           _hasCheckedAutoUpdate = true;
@@ -288,18 +311,32 @@ class UpdateFlowController extends ChangeNotifier {
           _hasCheckedAutoUpdate = true;
         }
       } catch (_) {
-        if (_hasCheckedAutoUpdate || !isEnabled() || _disposed) return;
+        if (_hasCheckedAutoUpdate ||
+            epoch != _autoUpdateEpoch ||
+            !isEnabled() ||
+            _disposed) {
+          return;
+        }
         if (retryCount < 2) {
           retryCount++;
           scheduleCheck(const Duration(seconds: 2));
         } else {
           _hasCheckedAutoUpdate = true;
         }
+      } finally {
+        if (epoch == _autoUpdateEpoch) {
+          _autoUpdateInFlight = false;
+        }
       }
     }
 
     scheduleCheck = (Duration delay) {
-      if (_disposed || _hasCheckedAutoUpdate || !isEnabled()) return;
+      if (_disposed ||
+          _hasCheckedAutoUpdate ||
+          epoch != _autoUpdateEpoch ||
+          !isEnabled()) {
+        return;
+      }
       _autoUpdateTimer?.cancel();
       if (delay == Duration.zero) {
         unawaited(executeCheck());

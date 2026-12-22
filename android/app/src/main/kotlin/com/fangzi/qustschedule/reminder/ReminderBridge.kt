@@ -55,8 +55,13 @@ class ReminderBridge(
 
             "cancel" -> {
                 ReminderWorker.execute {
-                    scheduler.cancelAll()
-                    postReply { result.success(null) }
+                    try {
+                        scheduler.cancelAll()
+                        postReply { result.success(null) }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "failed to cancel reminders", e)
+                        postReply { result.error("CANCEL_FAILED", e.message, null) }
+                    }
                 }
             }
 
@@ -95,11 +100,16 @@ class ReminderBridge(
             // 15 项 PackageManager.resolveActivity 探测放后台单线程执行，避免阻塞主线程。
             "openAutostartSettings" -> {
                 ReminderWorker.execute {
-                    val candidates = ReminderPermissions.resolveAutostartCandidates(appContext)
-                    postReply {
-                        result.success(
-                            ReminderPermissions.launchAutostartSettings(activity, candidates),
-                        )
+                    try {
+                        val candidates = ReminderPermissions.resolveAutostartCandidates(appContext)
+                        postReply {
+                            result.success(
+                                ReminderPermissions.launchAutostartSettings(activity, candidates),
+                            )
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "failed to open autostart settings", e)
+                        postReply { result.error("AUTOSTART_FAILED", e.message, null) }
                     }
                 }
             }
@@ -109,13 +119,18 @@ class ReminderBridge(
                 val style = call.argument<String>("style")
                     ?: ReminderPayload.STYLE_BANNER
                 ReminderWorker.execute {
-                    val epoch = scheduler.scheduleTest(delay, style)
-                    postReply {
-                        if (epoch == null) {
-                            result.error("TEST_FAILED", "cannot schedule test alarm", null)
-                        } else {
-                            result.success(epoch)
+                    try {
+                        val epoch = scheduler.scheduleTest(delay, style)
+                        postReply {
+                            if (epoch == null) {
+                                result.error("TEST_FAILED", "cannot schedule test alarm", null)
+                            } else {
+                                result.success(epoch)
+                            }
                         }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "failed to schedule test reminder", e)
+                        postReply { result.error("TEST_FAILED", e.message, null) }
                     }
                 }
             }
@@ -126,20 +141,30 @@ class ReminderBridge(
                     ?: ReminderPayload.STYLE_BANNER
                 val lead = call.argument<Int>("leadMinutes") ?: 10
                 ReminderWorker.execute {
-                    val event = ReminderSamples.event(lead)
-                    val shown = if (style == ReminderPayload.STYLE_FLUID) {
-                        ReminderFluidService.start(appContext, event)
-                    } else {
-                        ReminderNotifier.show(appContext, event, lead)
+                    try {
+                        val event = ReminderSamples.event(lead)
+                        val shown = if (style == ReminderPayload.STYLE_FLUID) {
+                            ReminderFluidService.start(appContext, event)
+                        } else {
+                            ReminderNotifier.show(appContext, event, lead)
+                        }
+                        postReply { result.success(shown) }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "failed to preview reminder", e)
+                        postReply { result.error("PREVIEW_FAILED", e.message, null) }
                     }
-                    postReply { result.success(shown) }
                 }
             }
 
             "stopFluid" -> {
                 ReminderWorker.execute {
-                    ReminderFluidService.stop(appContext)
-                    postReply { result.success(null) }
+                    try {
+                        ReminderFluidService.stop(appContext)
+                        postReply { result.success(null) }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "failed to stop fluid service", e)
+                        postReply { result.error("STOP_FLUID_FAILED", e.message, null) }
+                    }
                 }
             }
 

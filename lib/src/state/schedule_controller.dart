@@ -131,7 +131,8 @@ class ScheduleController extends ChangeNotifier {
 
   Future<Schedule>? scheduleLoad;
   bool _disposed = false;
-  bool _suppressOverlayNotifications = false;
+  int _overlayBatchDepth = 0;
+  bool get _suppressOverlayNotifications => _overlayBatchDepth > 0;
   bool _pendingBatchNotify = false;
 
   int _dataRevision = 0;
@@ -160,7 +161,7 @@ class ScheduleController extends ChangeNotifier {
 
   void _onOverlayChanged() {
     if (_disposed) return;
-    if (_suppressOverlayNotifications) {
+    if (_overlayBatchDepth > 0) {
       _pendingBatchNotify = true;
       return;
     }
@@ -176,13 +177,12 @@ class ScheduleController extends ChangeNotifier {
     Future<T> Function() action, {
     bool Function()? shouldCommit,
   }) async {
-    final alreadySuppressed = _suppressOverlayNotifications;
-    _suppressOverlayNotifications = true;
+    _overlayBatchDepth++;
     try {
       return await action();
     } finally {
-      if (!alreadySuppressed) {
-        _suppressOverlayNotifications = false;
+      _overlayBatchDepth--;
+      if (_overlayBatchDepth == 0) {
         final shouldNotify =
             _pendingBatchNotify && !_disposed && (shouldCommit?.call() ?? true);
         _pendingBatchNotify = false;
@@ -677,6 +677,7 @@ class ScheduleController extends ChangeNotifier {
   Future<void> clearCacheForDebug() async {
     _lastFetchedAt = null;
     await _scheduleCache.clear();
+    if (_disposed) return;
     notifyListeners();
   }
 

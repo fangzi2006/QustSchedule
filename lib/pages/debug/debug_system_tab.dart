@@ -55,6 +55,7 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                 exams: model.academic.loadedAcademicTerm == schedule.termId
                     ? model.academic.exams
                     : const <ExamItem>[],
+                showExamsInWeekGrid: model.prefs.showExamsInSchedule,
               )
             : null);
 

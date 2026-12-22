@@ -104,16 +104,26 @@ class UpdateService {
   /// 启用多线程并发分块的最小体积阈值（小于 4MB 的小文件单线程开销更小）
   static const int minChunkingBytes = 4 * 1024 * 1024;
 
+  static final RegExp _updateArtifactExtRe = RegExp(
+    r'\.(?:apk|exe|zip|msi|msix|dmg|pkg|deb|rpm|tar\.gz|part\d*)$',
+    caseSensitive: false,
+  );
   static final RegExp _updateArtifactVerRegex = RegExp(
     r'^QustSchedule_v?(\d+(?:\.\d+)*(?:-(?:alpha|beta|rc|pre|dev)[0-9A-Za-z\.]*)?(?:\+[0-9A-Za-z\.]+)?)(?=-|\.|$)',
     caseSensitive: false,
   );
-  static final RegExp _illegalFileNameCharsRe = RegExp(r'[<>:"|?*\x00-\x1F]');
+  static final RegExp _illegalFileNameCharsRe = RegExp(
+    r'[<>:"|?&^!%\x00-\x1F]',
+  );
+  static final RegExp _windowsReservedNameRe = RegExp(
+    r'^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)',
+    caseSensitive: false,
+  );
   static final RegExp _pathSplitRe = RegExp(r'[/\\]');
 
-  /// 当前正在进行中的下载目标路径集合（归一化后），防止 `cleanOldUpdateFiles`
-  /// 误删活跃下载的 `.part*` 分片或目标包。
-  static final Set<String> _activeDownloadKeys = <String>{};
+  /// 当前正在进行中的下载目标路径引用计数（归一化后），防止取消后立即重试时
+  /// 旧任务 `finally` 误解保护，从而让 `cleanOldUpdateFiles` 删掉新任务的 `.part*` 分片。
+  static final Map<String, int> _activeDownloadRefCounts = <String, int>{};
 
   static bool? _cachedWindowsPortable;
 
@@ -122,10 +132,23 @@ class UpdateService {
     return Platform.isWindows ? abs.replaceAll('/', '\\').toLowerCase() : abs;
   }
 
+  static void _acquireActiveDownloadKey(String key) {
+    _activeDownloadRefCounts[key] = (_activeDownloadRefCounts[key] ?? 0) + 1;
+  }
+
+  static void _releaseActiveDownloadKey(String key) {
+    final count = _activeDownloadRefCounts[key];
+    if (count == null || count <= 1) {
+      _activeDownloadRefCounts.remove(key);
+    } else {
+      _activeDownloadRefCounts[key] = count - 1;
+    }
+  }
+
   static bool _isProtectedActiveDownloadFile(String filePath) {
-    if (_activeDownloadKeys.isEmpty) return false;
+    if (_activeDownloadRefCounts.isEmpty) return false;
     final key = _normalizePathKey(filePath);
-    for (final activeKey in _activeDownloadKeys) {
+    for (final activeKey in _activeDownloadRefCounts.keys) {
       if (key == activeKey || key.startsWith('$activeKey.part')) {
         return true;
       }
@@ -136,15 +159,15 @@ class UpdateService {
   /// 仅用于单测模拟活跃下载保护窗口。
   @visibleForTesting
   static void debugRegisterActiveDownloadForTest(String targetPath) {
-    _activeDownloadKeys.add(_normalizePathKey(targetPath));
+    _acquireActiveDownloadKey(_normalizePathKey(targetPath));
   }
 
   @visibleForTesting
   static void debugUnregisterActiveDownloadForTest(String targetPath) {
-    _activeDownloadKeys.remove(_normalizePathKey(targetPath));
+    _releaseActiveDownloadKey(_normalizePathKey(targetPath));
   }
 
-  /// 清洗远端 `asset.name` 为安全的单段文件名，阻断路径穿越与非法控制字符。
+  /// 清洗远端 `asset.name` 为安全的单段文件名，阻断路径穿越、保留设备名与非法控制字符。
   @visibleForTesting
   static String sanitizeAssetFileName(String rawName) {
     final trimmed = rawName.trim();
@@ -163,8 +186,9 @@ class UpdateService {
         base == '.' ||
         base == '..' ||
         base.contains('..') ||
-        base.endsWith('.')) {
-      throw ArgumentError.value(rawName, 'rawName', '更新包文件名包含非法路径穿越片段');
+        base.endsWith('.') ||
+        _windowsReservedNameRe.hasMatch(base)) {
+      throw ArgumentError.value(rawName, 'rawName', '更新包文件名包含非法路径穿越或保留设备名');
     }
     return base;
   }
@@ -196,7 +220,8 @@ class UpdateService {
           continue;
         }
 
-        final match = _updateArtifactVerRegex.firstMatch(filename);
+        final stem = filename.replaceFirst(_updateArtifactExtRe, '');
+        final match = _updateArtifactVerRegex.firstMatch(stem);
         if (match != null) {
           final fileVer = match.group(1)!;
           if (compareSemanticVersions(fileVer, curVer) <= 0) {
@@ -343,17 +368,21 @@ class UpdateService {
 
     bool isUsable = false;
     int latency = 0;
+    HttpClientRequest? probeReq;
     try {
-      final request = await _client
+      probeReq = await _client
           .getUrl(Uri.parse(targetUrl))
           .timeout(_probeTimeout);
-      request.headers.set('User-Agent', 'QustSchedule-App');
-      final response = await request.close().timeout(_probeTimeout);
+      probeReq.headers.set('User-Agent', 'QustSchedule-App');
+      final response = await probeReq.close().timeout(_probeTimeout);
       stopwatch.stop();
       latency = stopwatch.elapsedMilliseconds;
       isUsable = (response.statusCode >= 200 && response.statusCode < 400);
       await response.drain<void>().timeout(_probeTimeout);
     } catch (_) {
+      try {
+        probeReq?.abort();
+      } catch (_) {}
       return ProxyTestResult(
         proxyUrl: cleanProxy,
         isUsable: false,
@@ -377,11 +406,12 @@ class UpdateService {
     if (cleanProxy.isEmpty) {
       supportsApi = true;
     } else {
+      HttpClientRequest? apiReq;
       try {
         final apiTarget =
             'https://api.github.com/repos/$repoOwner/$repoName/releases/latest';
         final apiUrl = buildProxiedUrl(apiTarget, cleanProxy);
-        final apiReq = await _client
+        apiReq = await _client
             .getUrl(Uri.parse(apiUrl))
             .timeout(const Duration(seconds: 4));
         apiReq.headers.set('User-Agent', 'QustSchedule-App');
@@ -391,6 +421,9 @@ class UpdateService {
         supportsApi = (apiResp.statusCode == 200 || apiResp.statusCode == 403);
         await apiResp.drain<void>().timeout(const Duration(seconds: 4));
       } catch (_) {
+        try {
+          apiReq?.abort();
+        } catch (_) {}
         supportsApi = false;
       }
     }
@@ -434,8 +467,9 @@ class UpdateService {
 
     for (final candidate in candidates) {
       final targetUrl = buildProxiedUrl(rawApiUrl, candidate);
+      HttpClientRequest? request;
       try {
-        final request = await _client
+        request = await _client
             .getUrl(Uri.parse(targetUrl))
             .timeout(_apiTimeout);
         request.headers.set('User-Agent', 'QustSchedule-App');
@@ -484,6 +518,9 @@ class UpdateService {
         // 400（很多只代理文件的 gh-proxy 遇到 api 会报 400）或 502：继续尝试下一节点
         lastError = 'HTTP ${response.statusCode}';
       } catch (e) {
+        try {
+          request?.abort();
+        } catch (_) {}
         lastError = e.toString();
         continue;
       }
@@ -632,7 +669,7 @@ class UpdateService {
     final safeName = sanitizeAssetFileName(asset.name);
     final file = File('${tempDir.path}${Platform.pathSeparator}$safeName');
     final activeKey = _normalizePathKey(file.path);
-    _activeDownloadKeys.add(activeKey);
+    _acquireActiveDownloadKey(activeKey);
 
     try {
       // 1. 本地完整性嗅探与复用：若本地已存在同名且大小完全匹配的文件，直接跳过网络下载（0秒秒进安装）
@@ -817,7 +854,7 @@ class UpdateService {
 
       throw Exception('所有加速节点与直连下载均尝试失败: $lastError');
     } finally {
-      _activeDownloadKeys.remove(activeKey);
+      _releaseActiveDownloadKey(activeKey);
     }
   }
 

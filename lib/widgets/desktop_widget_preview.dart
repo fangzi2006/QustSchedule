@@ -131,9 +131,17 @@ DateTime samplePreviewClock([DateTime? reference]) {
   return DateTime(base.year, base.month, base.day, 10, 40);
 }
 
+(int, int, int, int, int)? _cachedSampleSnapshotKey;
+WidgetSnapshot? _cachedSampleSnapshotValue;
+
 /// 构建用于预览页「示例课表」模式的黄金快照（周一至周日均 100% 命中调课与明日课表）。
 WidgetSnapshot buildSampleWidgetSnapshot({DateTime? reference}) {
   final clock = samplePreviewClock(reference);
+  final key = (clock.year, clock.month, clock.day, clock.hour, clock.minute);
+  final cached = _cachedSampleSnapshotValue;
+  if (cached != null && _cachedSampleSnapshotKey == key) {
+    return cached;
+  }
   final today = DateTime(clock.year, clock.month, clock.day);
   final monday = today.subtract(
     Duration(days: today.weekday - DateTime.monday),
@@ -194,7 +202,7 @@ WidgetSnapshot buildSampleWidgetSnapshot({DateTime? reference}) {
   }
 
   final futureExamDay = today.add(const Duration(days: 3));
-  return buildWidgetSnapshot(
+  final snapshot = buildWidgetSnapshot(
     termId: 'sample-term',
     entries: entries,
     termStart: termStart,
@@ -246,6 +254,9 @@ WidgetSnapshot buildSampleWidgetSnapshot({DateTime? reference}) {
       ),
     ],
   );
+  _cachedSampleSnapshotKey = key;
+  _cachedSampleSnapshotValue = snapshot;
+  return snapshot;
 }
 
 class DesktopWidgetPreview extends StatelessWidget {
@@ -255,6 +266,7 @@ class DesktopWidgetPreview extends StatelessWidget {
     required this.style,
     this.snapshot,
     this.useSampleData,
+    this.allowSyncSampleFallback = true,
     this.todayNarrow = false,
     this.nextWide = false,
     this.previewWidth,
@@ -270,6 +282,9 @@ class DesktopWidgetPreview extends StatelessWidget {
   /// 为 `true` 时使用黄金示例数据与 10:40 黄金时钟；为 `false` 时忠实呈现 [snapshot]
   /// 真实状态（含空态/未登录/过期）；为 `null` 时在无快照时自动回退示例数据。
   final bool? useSampleData;
+
+  /// 当 [snapshot] 尚未由后台计算就绪时，是否允许在 UI 线程同步构建示例快照（配置页传 `false` 杜绝 Frame 0 阻塞）。
+  final bool allowSyncSampleFallback;
   final bool todayNarrow;
   final bool nextWide;
 
@@ -286,7 +301,10 @@ class DesktopWidgetPreview extends StatelessWidget {
         ? (now ?? samplePreviewClock())
         : (now ?? DateTime.now());
     final WidgetSnapshot? data = showSample
-        ? (snapshot ?? buildSampleWidgetSnapshot(reference: effectiveNow))
+        ? (snapshot ??
+              (allowSyncSampleFallback
+                  ? buildSampleWidgetSnapshot(reference: effectiveNow)
+                  : null))
         : snapshot;
     final colors = _PreviewColors.resolve(
       style: style,

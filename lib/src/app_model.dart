@@ -640,7 +640,9 @@ class AppModel {
     bool background = false,
     bool silentAutoSync = false,
     bool forceForeground = false,
+    bool skipDirtySyncCheck = false,
   }) async {
+    if (_disposed) return false;
     final hasData = scheduleState.schedule != null;
     final bool foreground =
         forceForeground ||
@@ -676,7 +678,7 @@ class AppModel {
       }
       session.clearReloginCaptchaFlags();
       session.setCaptcha(null);
-      final prevSchedule = scheduleState.schedule;
+      final prevSchedule = skipDirtySyncCheck ? null : scheduleState.schedule;
       final guard = evaluateDirtySync(previous: prevSchedule, fetched: fetched);
       if (!guard.allowed) {
         scheduleState.setBlockedSync(guard, fetched);
@@ -1004,6 +1006,7 @@ class AppModel {
     hints.clearGlobalHint();
     switch (state) {
       case AuthenticatedState():
+        final epoch = session.authEpoch;
         session.setPendingSchoolSwitchUrl(null);
         session.setCaptchaSchoolSwitch(null);
         session.setCaptcha(null);
@@ -1018,13 +1021,18 @@ class AppModel {
           session.setIdentity(studentId: state.studentId);
         }
         await prefs.raw.setCurrentSchool(session.schoolBaseUrl);
+        if (_disposed || epoch != session.authEpoch) return;
         await session.rememberIdentity(
           studentId: session.studentId.isNotEmpty
               ? session.studentId
               : session.username,
           studentName: session.studentName,
         );
-        await _loadSchedule(forceForeground: true);
+        if (_disposed || epoch != session.authEpoch) return;
+        await _loadSchedule(
+          forceForeground: true,
+          skipDirtySyncCheck: switchedSchool,
+        );
       case CaptchaState():
         session.setCaptcha(state);
         _setStatus(AppStatus.needCaptcha, message: '请输入验证码');

@@ -2285,6 +2285,61 @@ void main() {
         throwsA(isA<PlatformException>()),
       );
     });
+
+    test('活跃下载引用计数保护 .part、预发布无架构后缀 APK 清理与 Windows 保留设备名拦截', () async {
+      final tempDir = Directory.systemTemp.createTempSync('updater_hardening_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      final targetApk = File('${tempDir.path}/QustSchedule_v2.0.0.apk');
+      final partFile = File('${targetApk.path}.part0')..writeAsStringSync('p');
+      final preReleaseApk = File(
+        '${tempDir.path}/QustSchedule_v1.6.1-beta.1.apk',
+      )..writeAsStringSync('old');
+
+      // 模拟取消后立即重试：两次注册、一次释放后仍保持活跃保护。
+      UpdateService.debugRegisterActiveDownloadForTest(targetApk.path);
+      UpdateService.debugRegisterActiveDownloadForTest(targetApk.path);
+      UpdateService.debugUnregisterActiveDownloadForTest(targetApk.path);
+      try {
+        final deleted = await UpdateService.cleanOldUpdateFiles(
+          currentVersion: '1.6.1-beta.1',
+          targetDirectory: tempDir,
+        );
+        expect(deleted, 1);
+        expect(preReleaseApk.existsSync(), isFalse);
+        expect(partFile.existsSync(), isTrue);
+      } finally {
+        UpdateService.debugUnregisterActiveDownloadForTest(targetApk.path);
+      }
+
+      // 全部释放后残留 .part0 可正常被清理。
+      final cleaned = await UpdateService.cleanOldUpdateFiles(
+        currentVersion: '1.6.1',
+        targetDirectory: tempDir,
+      );
+      expect(cleaned, 1);
+      expect(partFile.existsSync(), isFalse);
+
+      // Windows 保留设备名必须拒绝；shell 控制字符应被清洗。
+      for (final bad in const <String>[
+        'CON',
+        'con.apk',
+        'NUL.exe',
+        'COM1',
+        'LPT9.zip',
+      ]) {
+        expect(
+          () => UpdateService.sanitizeAssetFileName(bad),
+          throwsArgumentError,
+        );
+      }
+      expect(
+        UpdateService.sanitizeAssetFileName('Qust&Schedule^v1!.apk'),
+        'Qust_Schedule_v1_.apk',
+      );
+    });
   });
 }
 

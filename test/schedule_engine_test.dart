@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -1349,6 +1350,249 @@ void main() {
       expect(converted.syncConflicts, isEmpty);
     });
 
+    test('多时段 CoursePatch 仅改教师时选「保留我的」不串改其他时段教室，且未决冲突挂到投影卡片', () {
+      final mon = _entry(
+        id: 'm1',
+        jxbId: 'JXB_MS',
+        name: '数据结构',
+        teacher: '张老师',
+        location: 'A101',
+        day: 1,
+        start: 1,
+        end: 2,
+        weeks: const <int>[1, 2],
+      );
+      final wed = _entry(
+        id: 'm2',
+        jxbId: 'JXB_MS',
+        name: '数据结构',
+        teacher: '张老师',
+        location: 'B202',
+        day: 3,
+        start: 3,
+        end: 4,
+        weeks: const <int>[1, 2],
+      );
+      final uid = courseUidOf(mon, termId);
+      final overlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: termId,
+        coursePatches: <CoursePatch>[
+          CoursePatch(
+            id: 'cp_teacher_only',
+            courseUid: uid,
+            teacher: '赵老师',
+            baseName: '数据结构',
+            baseTeacher: '张老师',
+            baseLocation: 'A101',
+          ),
+        ],
+      );
+      final fetched = Schedule(
+        termId: termId,
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[
+          _entry(
+            id: 'm1_r',
+            jxbId: 'JXB_MS',
+            name: '数据结构',
+            teacher: '李老师',
+            location: 'A101',
+            day: 1,
+            start: 1,
+            end: 2,
+            weeks: const <int>[1, 2],
+          ),
+          _entry(
+            id: 'm2_r',
+            jxbId: 'JXB_MS',
+            name: '数据结构',
+            teacher: '李老师',
+            location: 'B202',
+            day: 3,
+            start: 3,
+            end: 4,
+            weeks: const <int>[1, 2],
+          ),
+        ],
+      );
+
+      final res = reconcileScheduleSync(
+        previous: Schedule(
+          termId: termId,
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[mon, wed],
+        ),
+        fetched: fetched,
+        overlay: overlay,
+        maxWeek: 18,
+      );
+      expect(res.newConflicts, hasLength(1));
+
+      // 未决 CoursePatch 冲突必须传递到周视图卡片上，确保课表网格渲染冲突边框。
+      final conflictView = projectScheduleWeek(
+        schedule: fetched,
+        overlay: res.overlay,
+        termStart: termStart,
+        week: 1,
+        maxWeek: 18,
+      );
+      expect(conflictView.items, hasLength(2));
+      expect(conflictView.items.every((i) => i.hasSyncConflict), isTrue);
+
+      // 选择「保留我的」：仅保留用户改过的教师，不得把 A101 写进 CoursePatch.location 覆盖周三 B202。
+      final kept = resolveConflictKeepUser(
+        res.overlay,
+        res.newConflicts.single.id,
+      );
+      expect(kept.coursePatches.single.teacher, '赵老师');
+      expect(kept.coursePatches.single.location, isNull);
+      final afterKeep = projectScheduleWeek(
+        schedule: fetched,
+        overlay: kept,
+        termStart: termStart,
+        week: 1,
+        maxWeek: 18,
+      );
+      expect(afterKeep.items.map((i) => i.location).toSet(), <String>{
+        'A101',
+        'B202',
+      });
+    });
+
+    test('LessonPatch 用户改星期 + 教务改节次自动合并时更新 origin，投影不丢用户修改', () {
+      final baseEntry = _entry(
+        id: 'm_base',
+        jxbId: 'JXB_MATH',
+        name: '高等数学',
+        day: 1,
+        start: 1,
+        end: 2,
+        weeks: const <int>[1, 2, 3, 4, 5, 6],
+      );
+      final baseUid = courseUidOf(baseEntry, termId);
+      final anchor = OriginAnchor(
+        courseUid: baseUid,
+        week: 5,
+        day: 1,
+        startPeriod: 1,
+        endPeriod: 2,
+      );
+      const baseSnap = LessonSnapshot(
+        week: 5,
+        day: 1,
+        startPeriod: 1,
+        endPeriod: 2,
+        name: '高等数学',
+        teacher: '张老师',
+        location: 'A101',
+      );
+      final previous = Schedule(
+        termId: termId,
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[baseEntry],
+      );
+      final overlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: termId,
+        lessonPatches: <LessonPatch>[
+          LessonPatch(
+            id: 'lp_day_only',
+            origin: anchor,
+            targetDay: 3,
+            baseSnapshot: baseSnap,
+          ),
+        ],
+      );
+      final fetched = Schedule(
+        termId: termId,
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[
+          _entry(
+            id: 'm_other',
+            jxbId: 'JXB_MATH',
+            name: '高等数学',
+            day: 1,
+            start: 1,
+            end: 2,
+            weeks: const <int>[1, 2, 3, 4, 6],
+          ),
+          _entry(
+            id: 'm_w5_p34',
+            jxbId: 'JXB_MATH',
+            name: '高等数学',
+            day: 1,
+            start: 3,
+            end: 4,
+            weeks: const <int>[5],
+          ),
+        ],
+      );
+      final res = reconcileScheduleSync(
+        previous: previous,
+        fetched: fetched,
+        overlay: overlay,
+        maxWeek: 18,
+      );
+      expect(res.autoMergedCount, 1);
+      expect(res.overlay.unresolvedConflicts, isEmpty);
+      expect(res.overlay.lessonPatches.single.origin.startPeriod, 3);
+      expect(res.overlay.lessonPatches.single.origin.endPeriod, 4);
+
+      final view = projectScheduleWeek(
+        schedule: fetched,
+        overlay: res.overlay,
+        termStart: termStart,
+        week: 5,
+        maxWeek: 18,
+      );
+      expect(view.items, hasLength(1));
+      expect(view.items.single.day, 3);
+      expect(view.items.single.startPeriod, 3);
+      expect(view.items.single.endPeriod, 4);
+    });
+
+    test(
+      'ScheduleOverlayController.activateBucket A->B->A 快速切换不被晚归的 B 覆写',
+      () async {
+        final gateB = Completer<void>();
+        final store = _GatedOverlayStore(
+          initialBuckets: <String, ScheduleOverlay>{
+            'acct|termB': ScheduleOverlay(
+              accountKey: 'acct',
+              termId: 'termB',
+              customCourses: const <CustomCourse>[
+                CustomCourse(
+                  id: 'c_b',
+                  name: 'B学期课',
+                  day: 2,
+                  startPeriod: 1,
+                  endPeriod: 2,
+                  weeks: <int>[1],
+                ),
+              ],
+            ),
+          },
+          gates: <String, Completer<void>>{'acct|termB': gateB},
+        );
+        final controller = ScheduleOverlayController(store: store);
+        addTearDown(controller.dispose);
+        await controller.activateBucket(accountKey: 'acct', termId: 'termA');
+        expect(controller.overlay.termId, 'termA');
+
+        final loadB = controller.activateBucket(
+          accountKey: 'acct',
+          termId: 'termB',
+        );
+        await controller.activateBucket(accountKey: 'acct', termId: 'termA');
+        gateB.complete();
+        await loadB;
+
+        expect(controller.overlay.termId, 'termA');
+        expect(controller.overlay.customCourses, isEmpty);
+      },
+    );
+
     test('同步自动清理过期与孤儿已解决冲突，防止 overlay JSON 无限增长', () {
       final now = DateTime(2026, 11, 1);
       final overlay = ScheduleOverlay(
@@ -1612,5 +1856,27 @@ class _FailingOverlayStore extends InMemoryScheduleOverlayStore {
       throw const FileSystemException('disk full');
     }
     await super.save(overlay);
+  }
+}
+
+class _GatedOverlayStore extends InMemoryScheduleOverlayStore {
+  _GatedOverlayStore({
+    this.initialBuckets = const <String, ScheduleOverlay>{},
+    required this.gates,
+  });
+
+  final Map<String, ScheduleOverlay> initialBuckets;
+  final Map<String, Completer<void>> gates;
+
+  @override
+  Future<ScheduleOverlay> load({
+    required String accountKey,
+    required String termId,
+  }) async {
+    final key = '$accountKey|$termId';
+    final gate = gates[key];
+    if (gate != null) await gate.future;
+    return initialBuckets[key] ??
+        await super.load(accountKey: accountKey, termId: termId);
   }
 }

@@ -25,6 +25,9 @@ class ZhMaterialLocalizations extends DefaultMaterialLocalizations {
       _ZhMaterialLocalizationsDelegate();
 
   @override
+  ScriptCategory get scriptCategory => ScriptCategory.dense;
+
+  @override
   String get openAppDrawerTooltip => '打开导航菜单';
 
   @override

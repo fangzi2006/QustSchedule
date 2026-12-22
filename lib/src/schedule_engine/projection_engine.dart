@@ -410,6 +410,7 @@ ResolvedWeekView projectScheduleWeek({
           overrideSummary: isCourseEdited ? '已修改整门课信息' : '',
           note: cp?.note ?? '',
           details: entry.details,
+          syncConflict: cp == null ? null : conflictByPatchId[cp.id],
         ),
       );
     }

@@ -15,7 +15,11 @@ import '../theme/app_theme.dart';
 import 'app_bottom_sheet.dart';
 import 'app_snack_bar.dart';
 import 'course_detail_sheet.dart'
-    show compressWeeks, kDayLabels, resolveOfficialBase;
+    show
+        compressWeeks,
+        kDayLabels,
+        resolveOfficialBase,
+        resolveOfficialCourseBase;
 import 'semester_calendar_picker.dart';
 import 'tactile_button.dart';
 import 'time_wheel_picker.dart' show showPeriodRangeWheel;
@@ -167,15 +171,25 @@ class _OfficialCourseEditorSheetState
       final existing = overlay.overlay.coursePatches
           .where((p) => p.courseUid == it.courseUid)
           .firstOrNull;
-      final baseName = existing?.baseName ?? rawBase.name;
-      final baseTeacher = existing?.baseTeacher ?? rawBase.teacher;
-      final baseLocation = existing?.baseLocation ?? rawBase.location;
+      final courseBase = resolveOfficialCourseBase(widget.model, it);
+      final baseName = existing?.baseName ?? courseBase.name;
+      final baseTeacher = existing?.baseTeacher ?? courseBase.teacher;
+      final baseLocation = existing?.baseLocation ?? courseBase.location;
+      final nameChanged = existing?.name != null
+          ? newName != baseName
+          : newName != rawBase.name;
+      final teacherChanged = existing?.teacher != null
+          ? newTeacher != baseTeacher
+          : newTeacher != rawBase.teacher;
+      final locationChanged = existing?.location != null
+          ? newLoc != baseLocation
+          : newLoc != rawBase.location;
       final patch = CoursePatch(
         id: existing?.id ?? overlay.generatePatchId('cp'),
         courseUid: it.courseUid,
-        name: newName != baseName ? newName : null,
-        teacher: newTeacher != baseTeacher ? newTeacher : null,
-        location: newLoc != baseLocation ? newLoc : null,
+        name: nameChanged ? newName : null,
+        teacher: teacherChanged ? newTeacher : null,
+        location: locationChanged ? newLoc : null,
         note: newNote.isEmpty ? null : newNote,
         baseName: baseName,
         baseTeacher: baseTeacher,
@@ -546,7 +560,13 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
     final epoch = _occupiedEpoch;
     SchedulerBinding.instance.addPostFrameCallback((_) {
       _warmSliceScheduled = false;
-      if (!mounted || epoch != _occupiedEpoch || _days.isEmpty) return;
+      if (!mounted || _days.isEmpty) return;
+      if (epoch != _occupiedEpoch) {
+        if (_routeSettled && _warmCursor <= _displayMaxWeek) {
+          _scheduleWarmSlice();
+        }
+        return;
+      }
 
       final sw = Stopwatch()..start();
       var computedInSlice = 0;

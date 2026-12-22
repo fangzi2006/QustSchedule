@@ -271,8 +271,9 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_ACTIVATE:
-      if (LOWORD(wparam) != WA_INACTIVE && child_content_ != nullptr &&
-          IsWindowVisible(child_content_)) {
+      if (LOWORD(wparam) != WA_INACTIVE && HIWORD(wparam) == 0 &&
+          child_content_ != nullptr && IsWindowVisible(child_content_) &&
+          !IsIconic(hwnd)) {
         SetFocus(child_content_);
       }
       return 0;

@@ -30,7 +30,7 @@
 | `test/dock_transition_test.dart` | L3 | 滑行中途抢跑交互、零时长不透明路由静默收敛、离场锁死、按住 Dock 锁内容、`0<->2` 单调不误停、反向零反冲、同向续速无跳变、`AppMenuScope` 随页滑入/划走收起、190ms 长按切页不误弹、交互与滑行期零整树重建 |
 | `test/formatted_text_span_test.dart` | L1/L3 | `parseFormattedSegments`（`formatted_text.dart`）与 `buildFormattedTextSpan`（`widgets/formatted_text_span.dart`）`加粗`/`` `代码` `` 容错、`parseChangelogBytes` 真实 Isolate、`ChangelogPage` 渲染、当前版描边、`ListView.separated` 懒建 |
 | `test/interaction_scope_test.dart` | L1/L3 | `DockRegionRegistry`/`DockRegionScope` 注册与命中测试、`MenuAnchorHandle`/`MenuDragHandoff` 点对点形变与交接、`PageInteractionScope` 嵌套活跃与路由覆盖门控 |
-| `test/page_transition_test.dart` | L3 | `_SlideTransitionsBuilder` 全宽位移 + `-0.24` 视差、`_ContinuousCurveAnimation` 正反减速与折返零跳变、入场抢跑交互、`scheduleAfterRouteSettled`（退场取消与 `reverse->forward` 恢复）、`RouteSettledStateMixin` `offstage` 门控、`ChangelogPage`/`LicenseTextPage`（含 `reflowLicenseBytes` Isolate 与缓存复用）/`ReminderPage`/`WidgetSettingsPage`/`DebugPage` 入场并行查询与骨架占位（含 200px 窄屏与 `ExcludeSemantics`）、`RepaintBoundary` 0 重绘、路由切走自动收 `AppMenu` |
+| `test/page_transition_test.dart` | L3 | `_SlideTransitionsBuilder` 全宽位移 + `-0.24` 视差、`_ContinuousCurveAnimation` 正反减速与折返零跳变、入场抢跑交互、`scheduleAfterRouteSettled`（退场取消与 `reverse->forward` 恢复）、`RouteSettledStateMixin` `offstage` 门控、`ChangelogPage`/`LicenseTextPage`（含 `reflowLicenseBytes` Isolate 与缓存复用）/`DebugPage` 入场并行查询与骨架占位（含 200px 窄屏与 `ExcludeSemantics`）、`RepaintBoundary` 0 重绘、路由切走自动收 `AppMenu` |
 | `test/rebuild_scope_test.dart` | L3 | 细分通道互不串联且断言 `AppModel` 非 `Listenable`；外观滑块与 `setShow*` 严格单次通知 `appearanceNotifier`（0 次 `prefsNotifier`）；`debugOnRebuildDirtyWidget` 证气泡/转圈/切周/菜单操作时 `HomeShell`/`SchedulePage`/`CourseBlock`/无关按钮 0 重建 |
 | `test/reminder_planner_test.dart` | L1 | `planCourseReminders`：1~60 分提前量、按日匹配夏冬表、超节跳过、单双周与调课覆盖、过期不补、`reminderMaxEvents` 截断、跨年、指纹与 payload、`reminderEventId` |
 | `test/reminder_service_test.dart` | L2 | `ReminderService`：指纹去重与 `force: true`、`prefsNotifier` 监听重同步、改提前量/形态重发、失败重试、`cancelAll()` 等在途同步并串行续跑、关开关/无课表幂等取消、`preferencesLoaded==false` 守卫、防抖、`ReminderRuntimeStatus.dirty`/`unavailable()`/`==`/`hashCode`、`MethodChannelReminderGateway` 往返与异常降级 |
@@ -45,7 +45,7 @@
 | `test/term_selector_helper_test.dart` | L1 | `parseEnrollmentYear`（10 位学号前 2 位，修 `2021010101` 误判）、`estimateCurrentAcademicYear`、`filterTerms`（滤入学前/未来/第 3 小学期，保当前）、`formatTermPrimaryLabel` |
 | `test/timetable_test.dart` | L1 | `buildSections` 三段累加+大课间、月日生效与跨年回绕、`reconcileSections`、`roomOnly`、`Preferences` schema 1..17 迁移、边界夹取 |
 | `test/ui_components_widget_test.dart` | L3 | `AppSnackBar` 悬浮胶囊、触控按钮/长按菜单与 `TactileAppBar`（Q2=A `0.5dp` 描边+零模糊静影、零 `TactileSurfaceScope`）、单层 `SelectionArea`、底部弹窗公用容器与 `kZhLocalizationsDelegates` 首帧同步中文文案 |
-| `test/updater_test.dart` | L2/L3 | `isVersionNewer`/SemVer 2.0 预发布排序、`buildProxiedUrl`、`ReleaseInfo.cleanReleaseBody`、`cleanOldUpdateFiles`（含活跃 `.part` 保护）、`sanitizeAssetFileName`/`escapeWindowsCmdArg`、Win 安装/便携匹配、`UpdateFlowController`（`UpdaterGateway` 注入、Android 权限/安装/取消 `_downloadEpoch` 与 `_isTriggeringInstall` 防竞态、单次出口通知）单弹窗流转、顶栏更新图标与 SnackBar、`SHA256SUMS`、Win 便携 `robocopy /mir` + VBS、分片下载异常/取消即时中止清句柄 |
+| `test/updater_test.dart` | L2/L3 | `isVersionNewer`/SemVer 2.0 预发布排序、`buildProxiedUrl`、`ReleaseInfo.cleanReleaseBody`、`cleanOldUpdateFiles`（含活跃 `.part` 引用计数保护）、`sanitizeAssetFileName`/`escapeWindowsCmdArg`、Win 安装/便携匹配、`UpdateFlowController`（`UpdaterGateway` 注入、Android 权限/安装/取消 `_downloadEpoch` 与 `_isTriggeringInstall` 防竞态、单次出口通知）单弹窗流转、顶栏更新图标与 SnackBar、`SHA256SUMS`、Win 便携 `robocopy /E /IS /IT` + VBS、分片下载异常/取消即时中止清句柄 |
 | `test/widget_planner_test.dart` | L1 | `buildWidgetSnapshot` 14 天日程+双周网格、课/考混排、`rescheduled: true`、近期考试周次、指纹稳定、`conflictIndex/conflictTotal`、未登录空快照与异常节次防御 |
 | `test/widget_service_test.dart` | L2 | `DesktopWidgetService`：`preferencesLoaded==false` 守卫、指纹去重/`force: true`、改样式防抖、跨学期考试隔离、退登下发空快照、`clearAll` 等在途 `syncSnapshot` 防竞态回写 |
 | `test/widget_settings_page_test.dart` | L3 | 今日 4×2/2×2 混排、周日衔接下周一、课后切明日、关地点隐座位、14 天过期不误报、本周周末列智能显隐与 Q6=A 4 处漂移对齐（6 档圆角零描边、零横网格线、轴宽与 6dp/5dp 扣减、1–14 节多栏泳道与下一节超窄条）、拖滑块 10 帧 `buildSnapshotCalls==0` 抬手仅同步 1 次、恢复默认撤销、`360×640` + `2.0×` 字体 0 溢出 |
@@ -62,7 +62,7 @@
 | `exams_test.dart` | `parseExamTime`、`jsonExams` 别名（`cdxqmc`/`xqmc`, `cdmc`/`jxcdmc`）、空课过滤与去重、`effectiveEndTime`（显式/+2h/当日终）、`fetchExams`(`showCount=500`)、`calendarTerm` 东八区防回退 |
 | `grades_test.dart` | `jsonGrades`/`GradeItem` 往返、`fetchGrades`(`showCount=500`)、`ErrorCode.notEvaluated` 识别（不误伤含“教学质量评价”的正常列表） |
 | `html_test.dart` | 零依赖 HTML 解析器：`closingIndex`/`innerOf` 同名嵌套、自闭合/void、属性引号及 `script`/`style`/注释抗干扰、姓名学号提取 |
-| `http_client_test.dart` | `ZfHttpClient`：Cookie、表单空格 `+`、双 `name=mm`、302 POST→GET、`UNTRUSTED_URL`、统一认证归 `SESSION_EXPIRED`、同主机 http 升 https、`inspectResponse` 区分 200 下 `SERVER_ERROR`/`ACCESS_FORBIDDEN`/`PAGE_CHANGED`、读重试 1 次/写不重试 `RESULT_UNKNOWN`、GBK/latin1、可注入 `paceHosts`、真实 `dart:io`、`close()` 幂等与关闭后拦截、增强 `RequestLog`（耗时/重定向/大小与断网 `status=0`） |
+| `http_client_test.dart` | `AcademicHttpClient`：Cookie、表单空格 `+`、双 `name=mm`、302 POST→GET、`UNTRUSTED_URL`、统一认证归 `SESSION_EXPIRED`、同主机 http 升 https、`inspectResponse` 区分 200 下 `SERVER_ERROR`/`ACCESS_FORBIDDEN`/`PAGE_CHANGED`、读重试 1 次/写不重试 `RESULT_UNKNOWN`、GBK/latin1、可注入 `paceHosts`、真实 `dart:io`、`close()` 幂等与关闭后拦截、增强 `RequestLog`（耗时/重定向/大小与断网 `status=0`） |
 | `login_test.dart` | `ZhengfangClient`：URL 推导、`probe()`、表单 RSA 登录（`?time=`/双 `mm`/复用公钥/密码错优先）、验证码、Cookie 免登与 `0600`、`checkSession` 三态、`fetchTerms`/`lastTermsRawBody` 刷新/`fetchSchedule`（`kbList`+`sjkList`+`cxXsgrkb`）、`dispose()`/`close()` 取消在途请求、`httpStatus` 透传、`FileCookieStorage` 合并与容错 |
 
 ### 1.4 测试替身与公共辅助（`test/support/*`，6 文件）
@@ -74,9 +74,17 @@
 - **`test/support/fake_widget_gateway.dart`**：`FakeDesktopWidgetGateway implements DesktopWidgetGateway`（记录 `syncedPayloads`/`clearCount`/`pinRequests`、支持 `syncGate`/`livePinnedCounts` 实时推送）。
 - **`test/support/widget_test_helpers.dart`**：UI 回归公共构造器与断言辅助（`buildModel`、`wrap`、`shellPagePosition`、`shellCurrentPage`、`todayFab`、`pushEditor`、`sparseSchedule`）。
 
+### 1.4.1 Android Kotlin JVM 单测（`android/app/src/test/kotlin/`，3 文件）
+
+| 测试文件 | 守护契约 |
+| :--- | :--- |
+| `reminder/ReminderLogicTest.kt` | `ReminderScheduler.requestCodeFor`/`computeSyncPlan`（指纹/权限/dirty/forceRearm 差分与 `MIN_EVENT_REQUEST_CODE = 10_000`）、`ReminderPayload.parse` 严格校验与 `endMs` 夹紧 |
+| `widget/WidgetContentResolverTest.kt` | `resolveToday`/`resolveNext`/`resolveWeek` 离线解析、课考混排、跨日回退与刷新计划 |
+| `widget/WidgetStoreAndWeekBuilderTest.kt` | `WidgetStore` 冷热双路径字符串判等、`WidgetBackgroundRenderer` 6 档量化圆角、`WeekGridRemoteViewsBuilder` 轴宽/扣减/1–14 节贪心泳道与 `NextClassWidgetProvider` 全断点 |
+
 ### 1.5 CI/CD 流水线（`.github/workflows/build-release.yml`）
 
-- **触发**：`main`/`master` `push`/`pull_request`（路径过滤 `lib/**`, `test/**`, `tool/**`, `packages/**`, `assets/**`, `android/**`, `windows/**`, `pubspec.*`, `analysis_options.yaml`, `.gitattributes`, `.github/**`，排除 `**.md`）、`v*` Tag、`workflow_dispatch`。
+- **触发**：`main`/`master`/`refactor/**` `push` 与 `main`/`master` `pull_request`（路径过滤 `lib/**`, `test/**`, `tool/**`, `packages/**`, `assets/**`, `android/**`, `windows/**`, `pubspec.*`, `analysis_options.yaml`, `.gitattributes`, `.github/**`，排除 `**.md`）、`v*` Tag、`workflow_dispatch`。
 - **并发与权限**：分支 `cancel-in-progress: true`，`refs/tags/v*` `false`；顶层 `contents: read`，按需下放 `test` (`actions: write`) 与 `create-release` (`contents: write`)。
 - **环境**：Flutter `3.47.7`；Node 24 Actions（`actions/checkout@v7`、`actions/setup-java@v6`、`gradle/actions/setup-gradle@v6`、`actions/upload-artifact@v7`、`actions/download-artifact@v8`、`softprops/action-gh-release@v3`）。
 - **五 Job（四路并行）**：

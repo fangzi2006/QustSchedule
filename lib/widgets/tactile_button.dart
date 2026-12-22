@@ -728,7 +728,7 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     _holdTimer?.cancel();
     _holdTimer = null;
     _arenaRecognizer?.claimPointer(pointer);
-    _motion.drivePress(_hovering ? 0.22 : 0.0);
+    _motion.drivePress(_interactive && _hovering ? 0.22 : 0.0);
     _motion.springDragHome();
     _ensureAnchorHandle().setPendingDrag(
       MenuDragHandoff(pointer: pointer, globalPosition: _lastPos),
@@ -808,7 +808,7 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     _pointer = null;
     _holdTimer?.cancel();
     _holdTimer = null;
-    _motion.drivePress(_hovering ? 0.22 : 0.0);
+    _motion.drivePress(_interactive && _hovering ? 0.22 : 0.0);
     _motion.springDragHome();
     _syncTickerModeSubscription();
 
@@ -844,7 +844,7 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     if (settleImmediately) {
       _motion.settleImmediately();
     } else {
-      _motion.drivePress(_hovering ? 0.22 : 0.0);
+      _motion.drivePress(_interactive && _hovering ? 0.22 : 0.0);
       _motion.springDragHome();
     }
     _syncTickerModeSubscription();
@@ -1294,14 +1294,30 @@ class TactileActionButton extends StatelessWidget {
       );
     }
 
-    return TactileSurfaceButton(
-      minSize: null,
-      borderRadius: radius,
-      filled: false,
+    final Size? effectiveMinTapTarget =
+        tapTargetSize == MaterialTapTargetSize.padded
+        ? const Size(kMinInteractiveDimension, kMinInteractiveDimension)
+        : null;
+
+    return FocusableActionDetector(
       enabled: enabled,
-      semanticButton: true,
-      onTap: onPressed,
-      child: content,
+      actions: <Type, Action<Intent>>{
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (_) {
+            onPressed?.call();
+            return null;
+          },
+        ),
+      },
+      child: TactileSurfaceButton(
+        minSize: effectiveMinTapTarget,
+        borderRadius: radius,
+        filled: false,
+        enabled: enabled,
+        semanticButton: true,
+        onTap: onPressed,
+        child: content,
+      ),
     );
   }
 }
@@ -1387,35 +1403,45 @@ class TactileOptionPill extends StatelessWidget {
         ? (selectedForegroundColor ?? scheme.onPrimaryContainer)
         : (unselectedForegroundColor ?? scheme.onSurface);
 
-    return TactileSurfaceButton(
-      minSize: const Size(0, 34),
-      borderRadius: BorderRadius.circular(17),
-      filled: false,
-      selected: selected,
-      onTap: onTap,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: bgColor,
-          borderRadius: BorderRadius.circular(17),
+    return FocusableActionDetector(
+      actions: <Type, Action<Intent>>{
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (_) {
+            onTap();
+            return null;
+          },
         ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-          child: Center(
-            widthFactor: 1.0,
-            heightFactor: 1.0,
-            child: Text(
-              label,
-              textAlign: TextAlign.center,
-              textHeightBehavior: const TextHeightBehavior(
-                applyHeightToFirstAscent: false,
-                applyHeightToLastDescent: false,
-              ),
-              style: TextStyle(
-                fontSize: 13,
-                height: 1.15,
-                leadingDistribution: TextLeadingDistribution.even,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                color: fgColor,
+      },
+      child: TactileSurfaceButton(
+        minSize: const Size(0, 34),
+        borderRadius: BorderRadius.circular(17),
+        filled: false,
+        selected: selected,
+        onTap: onTap,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(17),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            child: Center(
+              widthFactor: 1.0,
+              heightFactor: 1.0,
+              child: Text(
+                label,
+                textAlign: TextAlign.center,
+                textHeightBehavior: const TextHeightBehavior(
+                  applyHeightToFirstAscent: false,
+                  applyHeightToLastDescent: false,
+                ),
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.15,
+                  leadingDistribution: TextLeadingDistribution.even,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: fgColor,
+                ),
               ),
             ),
           ),

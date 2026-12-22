@@ -1060,6 +1060,7 @@ class _PreviewStageHeaderDelegate extends SliverPersistentHeaderDelegate {
                                   style: style,
                                   snapshot: snapshot,
                                   useSampleData: useSampleData,
+                                  allowSyncSampleFallback: false,
                                   todayNarrow: todayNarrow,
                                   nextWide: nextWide,
                                   now: previewNow,

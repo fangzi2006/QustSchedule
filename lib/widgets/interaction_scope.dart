@@ -226,9 +226,6 @@ class PageInteractionController {
 
   void _detach() {
     _state = null;
-    _active.value = false;
-    _tickersEnabled.value = false;
-    _routeCovered.value = false;
     _active.dispose();
     _tickersEnabled.dispose();
     _routeCovered.dispose();
@@ -291,7 +288,8 @@ class _PageInteractionScopeState extends State<PageInteractionScope> {
   ValueListenable<TickerModeData>? _tickerModeNotifier;
   bool _disposed = false;
 
-  ModalRoute<dynamic>? get _modalRoute => _routeActivity.route;
+  ModalRoute<dynamic>? get _modalRoute =>
+      _routeActivity.route ?? _parent?.modalRoute;
 
   RenderBox? get _hostRenderBox {
     final ro = _hostKey.currentContext?.findRenderObject();
@@ -330,12 +328,15 @@ class _PageInteractionScopeState extends State<PageInteractionScope> {
       _parent?.routeCoveredListenable.addListener(_syncEffectiveActive);
     }
 
-    // 路由监听仅在当前路由根 Scope 节点挂载一次；同路由嵌套 Scope 复用父级活跃信号。
+    // 路由监听仅在当前路由根 Scope 节点挂载一次；同路由嵌套 Scope 直接复用父级活跃信号，避免重复挂动画监听。
     final peekedRoute = peekModalRoute(context);
-    final route = _parent != null && identical(_parent!.modalRoute, peekedRoute)
-        ? peekedRoute
-        : ModalRoute.of(context);
-    _routeActivity.bind(route);
+    final reuseParentRoute =
+        _parent != null && identical(_parent!.modalRoute, peekedRoute);
+    if (reuseParentRoute) {
+      _routeActivity.detach();
+    } else {
+      _routeActivity.bind(ModalRoute.of(context));
+    }
     _syncEffectiveActive();
   }
 

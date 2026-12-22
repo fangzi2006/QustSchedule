@@ -10,7 +10,7 @@
 /// 方便直接观察底层课表底端与悬浮 Dock 的对齐位置。
 library;
 
-import 'dart:async' show unawaited;
+import 'dart:async' show scheduleMicrotask, unawaited;
 
 import 'package:flutter/foundation.dart'
     show ValueListenable, visibleForTesting;
@@ -154,7 +154,14 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
 
   @override
   void dispose() {
-    _setDraggingNotified(false);
+    if (_notifiedDragging) {
+      _notifiedDragging = false;
+      final notify = widget.onDraggingChanged;
+      if (notify != null) {
+        // 避免在 finalizeTree 锁定阶段同步触发父页 ValueNotifier / setState。
+        scheduleMicrotask(() => notify(false));
+      }
+    }
     _detachListeners(model, widget.effectiveCellHeight);
     _ghostController.dispose();
     // 关面板（包括点外面关掉）立即落盘，不等防抖定时器。

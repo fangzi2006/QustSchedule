@@ -402,7 +402,15 @@ String reminderFingerprint({
       ..write(':')
       ..write(event.startMs)
       ..write(':')
-      ..write(event.remindAtMs);
+      ..write(event.endMs)
+      ..write(':')
+      ..write(event.remindAtMs)
+      ..write(':')
+      ..write(event.name)
+      ..write(':')
+      ..write(event.location)
+      ..write(':')
+      ..write(event.teacher);
   }
   return fnv1a32Hex(buffer.toString());
 }

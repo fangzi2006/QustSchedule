@@ -273,12 +273,16 @@ jobs:
           fi
           ARM64=$(ls dist/*arm64-v8a*.apk 2>/dev/null | head -1)
           ARMV7=$(ls dist/*armeabi-v7a*.apk 2>/dev/null | head -1)
+          if [ -z "$ARM64" ] || [ -z "$ARMV7" ]; then
+            echo "::error::Missing split APK artifact (arm64='$ARM64', armv7='$ARMV7')"
+            ls -la dist/ build/app/outputs/flutter-apk/ || true
+            exit 1
+          fi
           echo "arm64=$ARM64" >> "$GITHUB_OUTPUT"
           echo "armv7=$ARMV7" >> "$GITHUB_OUTPUT"
 
       # 单文件直接上传，archive: false 使得在 Actions 页面点击可直接下载安装包本身（非 zip 压缩包）
       - name: Upload Android APK (arm64-v8a)
-        if: steps.collect.outputs.arm64 != ''
         uses: actions/upload-artifact@v7
         with:
           name: release-android-arm64
@@ -288,7 +292,6 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Android APK (armeabi-v7a)
-        if: steps.collect.outputs.armv7 != ''
         uses: actions/upload-artifact@v7
         with:
           name: release-android-armv7

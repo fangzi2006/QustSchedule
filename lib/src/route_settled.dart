@@ -217,7 +217,22 @@ RouteSettledHandle scheduleAfterRouteSettled({
         return;
       }
       handle._markCompleted();
-      final result = task();
+      final FutureOr<void> result;
+      try {
+        result = task();
+      } catch (error, stackTrace) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stackTrace,
+            library: 'qustschedule.route_settled',
+            context: ErrorDescription(
+              'while executing scheduleAfterRouteSettled task',
+            ),
+          ),
+        );
+        return;
+      }
       if (result is Future<void>) {
         unawaited(
           result.catchError((Object error, StackTrace stackTrace) {
@@ -252,15 +267,20 @@ RouteSettledHandle scheduleAfterRouteSettled({
     return handle;
   }
 
+  var offstagePollScheduled = false;
+
   void scheduleOffstageCheck() {
-    if (route == null || handle.isDone) return;
+    if (route == null || handle.isDone || offstagePollScheduled) return;
+    offstagePollScheduled = true;
     void checkOffstage() {
+      offstagePollScheduled = false;
       if (handle.isDone) return;
       if (!isMounted()) {
         handle.cancel();
         return;
       }
       if (route.offstage) {
+        offstagePollScheduled = true;
         SchedulerBinding.instance.addPostFrameCallback((_) => checkOffstage());
         return;
       }

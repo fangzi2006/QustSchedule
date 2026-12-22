@@ -348,15 +348,46 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
     final minOff = rawMin < 0 ? 0 : rawMin;
     final maxOff = rawMax > maxOffset ? maxOffset : rawMax;
     if (minOff > maxOff) return 0;
+    final schedule = scheduleState.schedule;
+    if (schedule == null) return 0;
     final firstWeek = minOff ~/ 7 + 1;
     final lastWeek = maxOff ~/ 7 + 1;
+    final overlay = widget.model.scheduleOverlay.overlay;
+    final editingId = widget.initial?.id;
+    final hasSavedRule =
+        editingId != null && overlay.dayOverrides.any((r) => r.id == editingId);
+    final baseOverlay = hasSavedRule
+        ? overlay.copyWith(
+            dayOverrides: overlay.dayOverrides
+                .where((r) => r.id != editingId)
+                .toList(),
+          )
+        : null;
+    final timeEditedPatchIds = <String>{
+      for (final lp in overlay.lessonPatches)
+        if (lp.hasTimeChange) lp.id,
+    };
     var count = 0;
     for (var w = firstWeek; w <= lastWeek; w++) {
       final weekBase = (w - 1) * 7;
       final fromDay = (minOff > weekBase ? minOff - weekBase : 0) + 1;
       final toDay = (maxOff < weekBase + 6 ? maxOff - weekBase : 6) + 1;
-      for (final item in scheduleState.resolvedWeekFor(w).items) {
-        if (!item.isExam && item.day >= fromDay && item.day <= toDay) {
+      final view = baseOverlay == null
+          ? scheduleState.resolvedWeekFor(w)
+          : projectScheduleWeek(
+              schedule: schedule,
+              overlay: baseOverlay,
+              termStart: termStart,
+              week: w,
+              maxWeek: scheduleState.maxWeek,
+            );
+      for (final item in view.items) {
+        if (item.isExam || !item.followDayOverride) continue;
+        if (item.lessonPatchId != null &&
+            timeEditedPatchIds.contains(item.lessonPatchId)) {
+          continue;
+        }
+        if (item.day >= fromDay && item.day <= toDay) {
           count++;
         }
       }
@@ -561,8 +592,7 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
                     label: '开始日期',
                     date: _startDate,
                     week: holidayStartWeek,
-                    subtext:
-                        '第 ${holidayStartWeek > 0 ? holidayStartWeek : "-"} 周',
+                    subtext: '含当天',
                     onTap: () async {
                       final p = await _openCalendar(_startDate, '放假开始日期');
                       if (p != null && mounted) {

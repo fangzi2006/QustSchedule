@@ -400,12 +400,18 @@ SyncReconcileResult reconcileScheduleSync({
 
     // 教务无变化
     if (r == b) {
-      nextLessonPatches.add(patch);
+      nextLessonPatches.add(
+        patch.remoteDeletedAcknowledged
+            ? patch.copyWith(remoteDeletedAcknowledged: false)
+            : patch,
+      );
       continue;
     }
 
-    // 教务已收敛为用户期望结果（如双方都调到了同一时间/地点）
-    if (!patch.hidden && r == u) {
+    // 教务已收敛为用户期望结果（如双方都调到了同一时间/地点；若用户保留了备注则不丢弃）
+    if (!patch.hidden &&
+        (patch.note == null || patch.note!.trim().isEmpty) &&
+        r == u) {
       convergedCount++;
       continue;
     }
@@ -414,17 +420,14 @@ SyncReconcileResult reconcileScheduleSync({
     final changedBR = _diffFields(b, r);
     final overlap = changedBU.intersection(changedBR);
 
-    // 不同属性修改且未隐藏 → 无冲突自动合并
+    // 不同属性修改且未隐藏 → 无冲突自动合并（anchor 始终对齐教务最新位置，避免与 projection 脱钩）
     if (!patch.hidden && overlap.isEmpty) {
-      final userChangedTime =
-          changedBU.contains('week') ||
-          changedBU.contains('day') ||
-          changedBU.contains('period');
       nextLessonPatches.add(
         patch.copyWith(
-          origin: userChangedTime ? patch.origin : remote.anchor,
+          origin: remote.anchor,
           baseSnapshot: r,
           clearAcknowledged: true,
+          remoteDeletedAcknowledged: false,
         ),
       );
       autoMergedCount++;
@@ -432,7 +435,11 @@ SyncReconcileResult reconcileScheduleSync({
     }
 
     // 同字段冲突（或对已隐藏课的教务变更）
-    nextLessonPatches.add(patch);
+    nextLessonPatches.add(
+      patch.remoteDeletedAcknowledged
+          ? patch.copyWith(remoteDeletedAcknowledged: false)
+          : patch,
+    );
     if (r.fingerprint == patch.acknowledgedRemoteFingerprint) {
       continue;
     }
@@ -631,6 +638,23 @@ LessonPatch _rebaseLessonPatchKeepUser(
   );
 }
 
+String? _resolveKeepUserCourseField({
+  required String? userValue,
+  required String? baseValue,
+  required String? conflictUserValue,
+  required String remoteValue,
+}) {
+  // 用户显式覆写过的字段：只要与远端不同即保留用户期望值。
+  if (userValue != null) {
+    return userValue != remoteValue ? userValue : null;
+  }
+  // 多时段聚合字段（"A101 / B202"）绝不能用单时段基准覆写整门课，防串改其余时段。
+  if (remoteValue.contains(' / ')) return null;
+  final desired = baseValue ?? conflictUserValue ?? remoteValue;
+  if (desired.contains(' / ')) return null;
+  return desired != remoteValue ? desired : null;
+}
+
 CoursePatch _rebaseCoursePatchKeepUser(
   CoursePatch patch,
   SyncConflictRecord conflict,
@@ -649,25 +673,31 @@ CoursePatch _rebaseCoursePatchKeepUser(
       acknowledgedRemoteFingerprint: rFp,
     );
   }
-  final desiredName =
-      patch.name ?? patch.baseName ?? conflict.user?.name ?? remote.name;
-  final desiredTeacher =
-      patch.teacher ??
-      patch.baseTeacher ??
-      conflict.user?.teacher ??
-      remote.teacher;
-  final desiredLocation =
-      patch.location ??
-      patch.baseLocation ??
-      conflict.user?.location ??
-      remote.location;
+  final nextName = _resolveKeepUserCourseField(
+    userValue: patch.name,
+    baseValue: patch.baseName,
+    conflictUserValue: conflict.user?.name,
+    remoteValue: remote.name,
+  );
+  final nextTeacher = _resolveKeepUserCourseField(
+    userValue: patch.teacher,
+    baseValue: patch.baseTeacher,
+    conflictUserValue: conflict.user?.teacher,
+    remoteValue: remote.teacher,
+  );
+  final nextLocation = _resolveKeepUserCourseField(
+    userValue: patch.location,
+    baseValue: patch.baseLocation,
+    conflictUserValue: conflict.user?.location,
+    remoteValue: remote.location,
+  );
   return patch.copyWith(
-    name: desiredName != remote.name ? desiredName : null,
-    clearName: desiredName == remote.name,
-    teacher: desiredTeacher != remote.teacher ? desiredTeacher : null,
-    clearTeacher: desiredTeacher == remote.teacher,
-    location: desiredLocation != remote.location ? desiredLocation : null,
-    clearLocation: desiredLocation == remote.location,
+    name: nextName,
+    clearName: nextName == null,
+    teacher: nextTeacher,
+    clearTeacher: nextTeacher == null,
+    location: nextLocation,
+    clearLocation: nextLocation == null,
     baseName: remote.name,
     baseTeacher: remote.teacher,
     baseLocation: remote.location,

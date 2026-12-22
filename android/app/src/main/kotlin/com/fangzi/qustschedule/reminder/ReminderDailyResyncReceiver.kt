@@ -18,7 +18,7 @@ class ReminderDailyResyncReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION_RESYNC) return
         ReminderWorker.runBroadcastAsync(this, TAG) {
-            val outcome = ReminderScheduler(context).rescheduleFromStore()
+            val outcome = ReminderScheduler(context).rescheduleFromStore(forceRearm = true)
             Log.i(TAG, "daily resync scheduled=${outcome?.scheduled}")
         }
     }

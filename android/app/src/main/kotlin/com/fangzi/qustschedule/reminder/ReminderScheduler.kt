@@ -145,7 +145,7 @@ class ReminderScheduler(context: Context) {
             alarmCodes = armed,
             clearDirty = fromFlutter,
             exactAllowed = exactAllowed,
-            legacyDismissCleaned = true,
+            legacyDismissCleaned = store.isLegacyDismissCleaned() || manager != null,
         )
         if (manager != null) {
             armDailyResync(manager, exactAllowed)
@@ -598,15 +598,12 @@ class ReminderScheduler(context: Context) {
         ): AlarmSyncPlan {
             val armUntilMs = nowMs + SYSTEM_ALARM_WINDOW_MS
             val desired = LinkedHashMap<Int, ReminderEvent>()
-            val windowCodes = HashSet<Int>(payload.events.size)
             for (event in payload.events) {
-                val code = requestCodeFor(event.id)
-                windowCodes.add(code)
                 if (event.remindAtMs > nowMs + MIN_LEAD_MS && event.remindAtMs <= armUntilMs) {
-                    desired[code] = event
+                    desired[requestCodeFor(event.id)] = event
                 }
             }
-            val toCancel = (previousCodes + windowCodes) - desired.keys
+            val toCancel = previousCodes - desired.keys
 
             val canDiffReuse = !forceRearm &&
                 !wasDirty &&

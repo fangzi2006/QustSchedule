@@ -30,7 +30,11 @@ import 'package:flutter/scheduler.dart' show Ticker, TickerProvider;
 import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../src/route_settled.dart'
-    show RouteActivitySubscription, isRouteInteractive, isWidgetInBuildPhase;
+    show
+        RouteActivitySubscription,
+        isRouteInteractive,
+        isWidgetInBuildPhase,
+        peekModalRoute;
 import 'interaction_scope.dart'
     show
         DockHitRegion,
@@ -202,7 +206,7 @@ class FloatingDockState extends State<FloatingDock>
       _fallbackRouteActivity.detach();
       _fallbackRoute = null;
     } else {
-      final route = ModalRoute.of(context);
+      final route = peekModalRoute(context);
       _fallbackRoute = route;
       _fallbackRouteActivity.bind(route);
     }
@@ -599,6 +603,7 @@ class FloatingDockState extends State<FloatingDock>
   }
 
   void _onTapUp(TapUpDetails details) {
+    if (_dragging) return;
     if (!_isRouteInteractive) {
       _abortUncommittedPointer();
       return;
@@ -696,6 +701,8 @@ class FloatingDockState extends State<FloatingDock>
                         item: widget.items[i],
                         width: _itemWidth,
                         labelStyle: labelStyle,
+                        selected: i == widget.index,
+                        onSemanticTap: () => animateToIndex(i),
                       ),
                     ],
                   ],
@@ -1389,32 +1396,41 @@ class _DockButton extends StatelessWidget {
     required this.item,
     required this.width,
     required this.labelStyle,
+    required this.selected,
+    required this.onSemanticTap,
   });
 
   final FloatingDockItem item;
   final double width;
   final TextStyle labelStyle;
+  final bool selected;
+  final VoidCallback onSemanticTap;
 
   @override
   Widget build(BuildContext context) {
-    return ConstrainedBox(
-      constraints: BoxConstraints.tightFor(width: width, height: 46),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: <Widget>[
-            Icon(item.icon, size: 20, color: labelStyle.color),
-            const SizedBox(height: 2),
-            Text(
-              item.label,
-              maxLines: 1,
-              softWrap: false,
-              overflow: TextOverflow.fade,
-              style: labelStyle,
-            ),
-          ],
+    return Semantics(
+      button: true,
+      selected: selected,
+      onTap: onSemanticTap,
+      child: ConstrainedBox(
+        constraints: BoxConstraints.tightFor(width: width, height: 46),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(item.icon, size: 20, color: labelStyle.color),
+              const SizedBox(height: 2),
+              Text(
+                item.label,
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.fade,
+                style: labelStyle,
+              ),
+            ],
+          ),
         ),
       ),
     );

@@ -12,7 +12,7 @@
 | `lib/src/reminder_planner.dart` | `ReminderStyle`, `CourseReminderEvent`, `ReminderPlan`, `planCourseReminders` | 纯函数规划（未来 14 天毫秒事件，FNV-1a 委托 `stable_hash.dart`）：`reminderPayloadVersion=1`, `reminderHorizonDays=14`, `reminderMaxEvents=120`, `reminderMinLeadMinutes=1`, `reminderMaxLeadMinutes=60`, `defaultReminderLeadMinutes=10`, `reminderLeadOptions=[5,10,15,20,30]`, `clampReminderLead()`, `reminderEventId()`, `reminderFingerprint()` |
 | `lib/src/reminder_gateway.dart` | `ReminderGateway`, `MethodChannelReminderGateway`, `ReminderSyncResult`, `ReminderRuntimeStatus` | `MethodChannel('qustschedule/reminder')` 抽象（桌面静默吞 `MissingPluginException`）：`sync`, `cancel`, `status`（含 `dirty`、`unavailable()`、`==`/`hashCode`）, `requestNotificationPermission`, `openNotificationSettings`, `openExactAlarmSettings`, `openBatterySettings`, `openAutostartSettings`, `sendTestReminder`, `previewReminder`, `stopFluid`, `showToast` |
 | `lib/src/reminder_service.dart` | `ReminderService` | 监听 `scheduleState` + `routeNotifier` + `prefsNotifier` + `scheduleOverlay`（冷启动保护/300ms 防抖/指纹去重/单飞队列/生产后台 Isolate 规划）：`syncNow({force})`, `buildPlan()`, `cancelAll()`（串行等待 `_syncInFlight`）, `refreshStatus()`, `lastPlan`, `lastResult`, `lastStatus`, `_syncInFlight`, `_cancelInFlight`, `_queuedSyncCompleter`, `_postCancelSyncCompleter`, `_syncEpoch`, `_cancelled` |
-| `lib/pages/reminder_page.dart` | `ReminderPage`, `_ReminderSettingsCard`, `_PermissionsCard`, `_DiagnosticsCard` | 三卡隔离、`RouteSettledStateMixin` 并行状态查询、`_leadDraft` & `_queuedLeadMinutes`、复用 `TactileOptionPill`：`_statusNotifier`, `_statusEpoch`, `_pendingStatus`, `_toggleReminder()`, `_commitLead()`, `_toggleFluid()`, `_stopFluid()`, `_resync()`, `_preview()`, `_testIn5s()`, `_testInOneMinute()` |
+| `lib/pages/reminder_page.dart` | `ReminderPage`, `_ReminderSettingsCard`, `_PermissionsCard`, `_DiagnosticsCard` | 三卡隔离、首帧复用 `lastStatus` 并行查询状态、`_leadDraft` & `_queuedLeadMinutes`、复用 `TactileOptionPill`：`_statusNotifier`, `_statusEpoch`, `_toggleReminder()`, `_commitLead()`, `_toggleFluid()`, `_stopFluid()`, `_resync()`, `_preview()`, `_testReminder(int)` |
 | `lib/pages/android_settings_section.dart` | `buildAndroidSettingsSection()`, `_ReminderAndWidgetCard` | Android 专属设置卡片（由 `settings_page.dart` 条件导入）及电池优化/精确闹钟/自启动三项权限：`_openBattery()`, `_openExactAlarm()`, `_openAutostart()`；登出由 `settings_page.dart` `_confirmSignOut()` 调 `reminders?.cancelAll()` |
 | `lib/widgets/reminder_permission_tile.dart` | `ReminderPermissionTile`, `showReminderGuideToast` | 三态权限行（`ok: true/false/null`）与跨进程系统 Toast 引导 |
 | `lib/src/preferences_repository.dart` | `Preferences` | 偏好持久化（`preferencesSchema = 17`）：`reminderEnabled`(`false`), `reminderLeadMinutes`(`10`, `1..60`), `reminderStyle`(`banner`) |
@@ -291,18 +291,18 @@ _onModelChanged (监听 scheduleState / routeNotifier / prefs.prefsNotifier / sc
 - **取消幂等与串行化**：无计划时仅 `!_cancelled` 调一次 `_gateway.cancel()` 并置 `_cancelled = true`。`cancelAll()` 递增 `_syncEpoch++`、清空 `_queuedSyncCompleter` 并在 `_runCancelAll()` 内先 `await _syncInFlight` 再调 `_gateway.cancel()`（避免在途同步覆盖已取消状态）。
 - **失败不记指纹**：仅 `result.ok == true` 写入 `_lastFingerprint`。
 
-### 11.3 `ReminderPage` 三卡隔离与 `RouteSettledStateMixin`
+### 11.3 `ReminderPage` 三卡隔离与轻量渲染
 
 - **三卡自治**（禁顶层 `ListenableBuilder` / 整页 `setState`）：`_ReminderSettingsCard` 仅听 `model.prefs.prefsNotifier`（收起按钮局部听 `_statusNotifier`），滑块 `onChanged` 只改 `_leadDraft`，`onChangeEnd` 才落盘；`_PermissionsCard` 与 `_DiagnosticsCard` 仅听 `_statusNotifier`（形态行局部听 `prefsNotifier`），诊断条目一律用 `Text`（禁 `SelectableText`）。
 - **`_queuedLeadMinutes` 合并**：`_run` 用 `_running` 锁串行原生操作；在途期间新提前量写入 `_queuedLeadMinutes`，由 `while (_queuedLeadMinutes != null && mounted)` 循环合并落盘并 `syncNow(force: true)`。
-- **`RouteSettledStateMixin`**：`ReminderPage` 首帧用 `service.lastStatus` 同步渲染，`initState` 调 `unawaited(_refreshStatus(deferUntilSettled: true))` 与入场动画并行；若动画未完（`!isRouteSettled`）暂存 `_pendingStatus`/`_pendingStatusEpoch`，待 `onRouteSettled()` 调 `_flushPendingStatus()` 提交。
+- **首帧零阻塞**：`ReminderPage` 首帧以 `service.lastStatus` 同步渲染三卡，同时 `initState` 异步调用 `unawaited(_refreshStatus())` 拉取最新原生状态并按 `_statusEpoch` 防乱序回写，避免整页重绘。
 
 ## 12. 严禁模式速查表（Pitfalls & Forbidden Patterns）
 
 | 模块 | Don't（严禁） | Do（契约） | 根因 / 守护测试 |
 | --- | --- | --- | --- |
 | `reminderEventId` | 拼入 `leadMinutes` 或 `style` | 仅用 `entryId\|yyyyMMdd\|startPeriod` | 改设置若变 `requestCode` 会残留旧闹钟双重响铃 / `reminder_planner_test.dart` |
-| `reminderFingerprint` | 含 `generatedAtMs` 或漏 `style` | 排除 `generatedAtMs`，含 `v`/`leadMinutes`/`style` + 排序事件 | 含时间则每次重排；漏 `style` 切换不重排 / `reminder_planner_test.dart` |
+| `reminderFingerprint` | 含 `generatedAtMs` 或漏 `style`/课程元信息 | 排除 `generatedAtMs`，含 `v`/`leadMinutes`/`style` + 排序事件（`id`/`startMs`/`endMs`/`remindAtMs`/`name`/`location`/`teacher`） | 含时间则每次重排；漏元信息改课名/教室不重排 / `reminder_planner_test.dart` |
 | `clampReminderLead` | 非预设档位回退默认 `10` | `value.clamp(1, 60)` 保留任意整数 | 滑块支持任意整数 / `reminder_planner_test.dart`, `timetable_test.dart` |
 | 冷启动 `ReminderService` | 初始化未读盘就 `cancel()` | 先检 `model.prefs.preferencesLoaded` | 异步读盘前 `reminderEnabled==false` 会误清闹钟 / `reminder_service_test.dart` |
 | `ReminderStore` | 用 `.apply()` | 全用 `.commit()` | 广播结束/进程冻结时 `apply()` 丢写盘致账本失一致 |
@@ -313,7 +313,7 @@ _onModelChanged (监听 scheduleState / routeNotifier / prefs.prefsNotifier / sc
 | 流体云样式 | 设 `ProgressStyle`/`BigTextStyle` 或 Timer 轮询 | `ContentTitle` + `SubText` + `ShortCriticalText` + `Chronometer` + `FOREGROUND_SERVICE_IMMEDIATE` | `ProgressStyle` 与胶囊环重叠；`BigTextStyle` 不识别；轮询耗电闪烁 |
 | 电池优化跳转 | 优先跳总列表或直弹白名单弹窗 | 优先 `ACTION_APPLICATION_DETAILS_SETTINGS` | 国产 ROM 私有耗电管理在应用详情页，放行后台会同步放行白名单 |
 | `RC_TEST=2002` | 写入 `alarm_codes` 账本 | 独立于账本之外 | 进账本会被 `sync` 当多余闹钟撤掉 / `reminder_service_test.dart` |
-| `ReminderPage` 性能 | 顶层 `ListenableBuilder` / `SelectableText` / `onChanged` 落盘 | 三卡隔离 / `Text` / `_leadDraft` / `deferUntilSettled: true` | 避免滑块拖动每帧重建 1500+ Widget 与首帧膨胀 / `settings_and_features_widget_test.dart` |
+| `ReminderPage` 性能 | 顶层 `ListenableBuilder` / `SelectableText` / `onChanged` 落盘 | 三卡隔离 / `Text` / `_leadDraft` / `lastStatus` 种子直出 | 避免滑块拖动每帧重建 1500+ Widget 与首帧膨胀 / `settings_and_features_widget_test.dart` |
 
 ## 13. 自动化测试与真机验收
 

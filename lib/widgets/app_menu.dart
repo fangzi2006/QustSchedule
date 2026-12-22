@@ -675,7 +675,9 @@ class _MenuSession {
         !isSubmenu &&
         s is _AppMenuState<T> &&
         s.mounted &&
-        s._layoutMetrics.hasLayout;
+        s._layoutMetrics.hasLayout &&
+        s._childMenu == null &&
+        s._childSession == null;
   }
 
   void prepareReopen({
@@ -728,6 +730,7 @@ class _MenuSession {
 
   void _onFallbackRouteActivityChanged() {
     if (cleaned) return;
+    if (closing && allowConcurrentClose) return;
     final defer = _isInBuildPhase();
     final covered = _isRouteCoveredByAnotherRoute(modalRoute);
     if (!isRouteActiveForAppMenu(modalRoute)) {
@@ -1862,6 +1865,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     _detachGlobalPointerRouter();
     widget.session.detachPendingPointerListener();
     widget.session.detachFallbackRouteListeners();
+    widget.session._removeHistoryEntry(defer: true);
     if (!_committed && !widget.session.closing) {
       _onDismissed(null);
     }
@@ -2052,6 +2056,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
   Offset? _toMenuLocal(
     Offset globalPosition, {
     bool useVisualTransform = true,
+    bool includeRubber = true,
   }) {
     if (!_layoutMetrics.hasLayout) return null;
     final scrollY = _scrollController.hasClients
@@ -2062,7 +2067,10 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
       if (morphRo is RenderMenuMorphBox &&
           morphRo.attached &&
           morphRo.hasSize) {
-        final childLocal = morphRo.globalToChildLocal(globalPosition);
+        final childLocal = morphRo.globalToChildLocal(
+          globalPosition,
+          includeRubber: includeRubber,
+        );
         if (childLocal != null) {
           return childLocal + Offset(0, scrollY);
         }
@@ -2075,7 +2083,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
         : globalPosition;
     return inHost -
         _layoutMetrics.targetRect.topLeft -
-        _engine.rubberOffset +
+        (includeRubber ? _engine.rubberOffset : Offset.zero) +
         Offset(0, scrollY);
   }
 
@@ -2277,9 +2285,11 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
         _layoutMetrics.isScrollable) {
       return;
     }
+    // 用不含橡皮筋偏移的基准坐标计算越界量，避免偏移写回后再反算形成负反馈抖动。
     final local = _toMenuLocal(
       event.position,
       useVisualTransform: _handoffPointer != event.pointer,
+      includeRubber: false,
     );
     final menuSize = _layoutMetrics.menuSize;
     if (local == null || menuSize.isEmpty) return;
@@ -2389,7 +2399,12 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     }
     final divider = Theme.of(context).dividerTheme;
     final scheme = Theme.of(context).colorScheme;
-    final maxCardWidth = math.max(_minWidth, _overlaySize.width - 16.0);
+    final maxCardWidth = math.max(1.0, _overlaySize.width - 16.0);
+    final effectiveMinWidth = math.min(_minWidth, maxCardWidth);
+    final effectiveMaxHeight = math.min(
+      _maxHeight,
+      math.max(96.0, _overlaySize.height - 16.0),
+    );
 
     final menuStack = Stack(
       children: <Widget>[
@@ -2410,7 +2425,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
           ),
         ),
         _MenuListBox(
-          minWidth: _minWidth,
+          minWidth: effectiveMinWidth,
           metrics: _layoutMetrics,
           hiddenIndexListenable: _hiddenItemIndex,
           children: <Widget>[
@@ -2426,7 +2441,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
       child: ConstrainedBox(
         constraints: BoxConstraints(
           maxWidth: maxCardWidth,
-          maxHeight: _maxHeight,
+          maxHeight: effectiveMaxHeight,
         ),
         child: SingleChildScrollView(
           controller: _scrollController,
@@ -2520,7 +2535,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
       overlaySize: _overlaySize,
       centerHorizontally: _centerHorizontally,
       maxWidth: maxCardWidth,
-      maxHeight: _maxHeight,
+      maxHeight: effectiveMaxHeight,
       metrics: _layoutMetrics,
       child: primaryCardVisual,
     );
@@ -2675,9 +2690,10 @@ class _RenderMenuListBox extends RenderBox
   @override
   void performLayout() {
     final maxW = constraints.maxWidth.isFinite
-        ? math.max(_minWidth, constraints.maxWidth)
+        ? constraints.maxWidth
         : double.infinity;
-    var widest = _minWidth;
+    final effectiveMinW = maxW.isFinite ? math.min(_minWidth, maxW) : _minWidth;
+    var widest = effectiveMinW;
     var child = firstChild;
     while (child != null) {
       final intrinsicW = child.getMaxIntrinsicWidth(double.infinity);
@@ -2687,7 +2703,7 @@ class _RenderMenuListBox extends RenderBox
       child = (child.parentData! as _MenuListParentData).nextSibling;
     }
     final resolvedWidth = maxW.isFinite
-        ? widest.clamp(_minWidth, maxW)
+        ? widest.clamp(effectiveMinW, maxW)
         : widest;
     final childConstraints = BoxConstraints.tightFor(width: resolvedWidth);
 
@@ -3079,14 +3095,18 @@ class RenderMenuMorphBox extends RenderProxyBox {
     return frame.rrectLocal.contains(local);
   }
 
-  Offset? globalToChildLocal(Offset globalPosition) {
+  Offset? globalToChildLocal(
+    Offset globalPosition, {
+    bool includeRubber = true,
+  }) {
     if (!attached || !hasSize) return null;
     final local = globalToLocal(globalPosition);
     final frame = _computeMorphFrame();
     final scale = frame.contentScale;
     if (scale <= 0.0) return null;
-    final tx = frame.childTransform.storage[12];
-    final ty = frame.childTransform.storage[13];
+    final rubber = includeRubber ? Offset.zero : _engine.rubberOffset;
+    final tx = frame.childTransform.storage[12] - rubber.dx;
+    final ty = frame.childTransform.storage[13] - rubber.dy;
     return Offset((local.dx - tx) / scale, (local.dy - ty) / scale);
   }
 

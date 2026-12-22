@@ -415,6 +415,56 @@ List<_DartDirective> _extractDartDirectives(String source) {
           }
 
           final String tail = cleaned.substring(uriEnd, stmtEnd);
+          final conditionalUris = <String>[];
+          var tailPos = 0;
+          while (tailPos < tail.length) {
+            if (tail.startsWith('if', tailPos) &&
+                (tailPos == 0 || !_isIdentChar(tail.codeUnitAt(tailPos - 1))) &&
+                (tailPos + 2 >= tail.length ||
+                    !_isIdentChar(tail.codeUnitAt(tailPos + 2)))) {
+              var p = tailPos + 2;
+              while (p < tail.length && tail.codeUnitAt(p) <= 32) {
+                p++;
+              }
+              if (p < tail.length && tail.codeUnitAt(p) == 40 /* ( */ ) {
+                var depth = 0;
+                while (p < tail.length) {
+                  final ch = tail.codeUnitAt(p);
+                  if (ch == 39 || ch == 34) {
+                    p = _skipDartString(tail, p);
+                    continue;
+                  }
+                  if (ch == 40) depth++;
+                  if (ch == 41) {
+                    depth--;
+                    p++;
+                    if (depth == 0) break;
+                    continue;
+                  }
+                  p++;
+                }
+                while (p < tail.length && tail.codeUnitAt(p) <= 32) {
+                  p++;
+                }
+                if (p < tail.length &&
+                    (tail.codeUnitAt(p) == 39 ||
+                        tail.codeUnitAt(p) == 34 ||
+                        (tail.codeUnitAt(p) == 114 &&
+                            p + 1 < tail.length &&
+                            (tail.codeUnitAt(p + 1) == 39 ||
+                                tail.codeUnitAt(p + 1) == 34)))) {
+                  final altEnd = _skipDartString(tail, p);
+                  conditionalUris.add(
+                    _unquoteDartString(tail.substring(p, altEnd)),
+                  );
+                  tailPos = altEnd;
+                  continue;
+                }
+              }
+            }
+            tailPos++;
+          }
+
           final showMatch = RegExp(r'\bshow\s+([\s\S]*?)(?:\bhide\b|$)')
               .firstMatch(tail);
           final showSymbols = <String>[];
@@ -428,14 +478,25 @@ List<_DartDirective> _extractDartDirectives(String source) {
           }
 
           final int rawEnd = stmtEnd < len ? stmtEnd + 1 : stmtEnd;
+          final rawStmt = cleaned.substring(i, rawEnd).trim();
           directives.add(
             _DartDirective(
               kind: kind,
               uri: uri,
               showSymbols: showSymbols,
-              raw: cleaned.substring(i, rawEnd).trim(),
+              raw: rawStmt,
             ),
           );
+          for (final altUri in conditionalUris) {
+            directives.add(
+              _DartDirective(
+                kind: kind,
+                uri: altUri,
+                showSymbols: showSymbols,
+                raw: rawStmt,
+              ),
+            );
+          }
           i = rawEnd;
           continue;
         }
@@ -692,6 +753,11 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         isFalse,
         reason: 'pubspec.yaml must not re-add intl 119-locale tables',
       );
+      expect(
+        RegExp(r'^\s*pointycastle\s*:', multiLine: true).hasMatch(appPubspec),
+        isFalse,
+        reason: 'pubspec.yaml must not re-add pointycastle',
+      );
 
       final zfPubspec = readRel('packages/zf_academic/pubspec.yaml');
       expect(
@@ -712,6 +778,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
 
       const pureDartSrcFiles = <String>{
         'lib/src/course_text.dart',
+        'lib/src/diagnostics/diagnostic_models.dart',
         'lib/src/formatted_text.dart',
         'lib/src/reminder_planner.dart',
         'lib/src/schedule_engine/dirty_sync_guard.dart',
@@ -741,7 +808,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         final rel = _toPosixRelative(root, file);
         final directives = _extractDartDirectives(file.readAsStringSync());
         for (final d in directives) {
-          if (d.kind != 'import') continue;
+          if (d.kind != 'import' && d.kind != 'export') continue;
           final resolved = _resolveLibImport(rel, d.uri);
           if (resolved.startsWith('lib/theme/') ||
               resolved.startsWith('lib/widgets/') ||
@@ -793,7 +860,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       for (final file in themeFiles) {
         final rel = _toPosixRelative(root, file);
         for (final d in _extractDartDirectives(file.readAsStringSync())) {
-          if (d.kind != 'import') continue;
+          if (d.kind != 'import' && d.kind != 'export') continue;
           final resolved = _resolveLibImport(rel, d.uri);
           final baseName = _fileNameOf(resolved);
           if (resolved.startsWith('lib/widgets/') ||
@@ -831,7 +898,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         final rel = _toPosixRelative(root, file);
         final raw = file.readAsStringSync();
         for (final d in _extractDartDirectives(raw)) {
-          if (d.kind != 'import') continue;
+          if (d.kind != 'import' && d.kind != 'export') continue;
           final resolved = _resolveLibImport(rel, d.uri);
           final baseName = _fileNameOf(resolved);
           if (resolved.startsWith('lib/pages/') ||
@@ -906,7 +973,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         graph[rel] = edges;
 
         for (final d in _extractDartDirectives(raw)) {
-          if (d.kind != 'import') continue;
+          if (d.kind != 'import' && d.kind != 'export') continue;
           final resolved = _resolveLibImport(rel, d.uri);
           final baseName = _fileNameOf(resolved);
           if (resolved == 'dart:io' ||
@@ -1014,12 +1081,20 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         reason: 'lib/src/reschedule.dart was retired in Stage 2.2; use schedule_engine',
       );
 
-      final scheduleImports = _extractDartDirectives(
-        readRel('lib/src/state/schedule_controller.dart'),
-      ).where((d) => d.kind == 'import').map((d) => d.uri).toList();
-      final academicImports = _extractDartDirectives(
-        readRel('lib/src/state/academic_controller.dart'),
-      ).where((d) => d.kind == 'import').map((d) => d.uri).toList();
+      final scheduleImports =
+          _extractDartDirectives(
+                readRel('lib/src/state/schedule_controller.dart'),
+              )
+              .where((d) => d.kind == 'import' || d.kind == 'export')
+              .map((d) => d.uri)
+              .toList();
+      final academicImports =
+          _extractDartDirectives(
+                readRel('lib/src/state/academic_controller.dart'),
+              )
+              .where((d) => d.kind == 'import' || d.kind == 'export')
+              .map((d) => d.uri)
+              .toList();
 
       expect(
         scheduleImports.any((u) => u.contains('academic_controller.dart')),
@@ -1252,7 +1327,10 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         r'\b(?:fluidUntilEnd|reminderFluidUntilEnd)\b',
       );
       for (final file in allSources) {
-        final code = stripDartCommentsAndStrings(file.readAsStringSync());
+        final code = _scanDartSource(
+          file.readAsStringSync(),
+          stripStrings: false,
+        );
         if (legacyFluidPattern.hasMatch(code)) {
           legacyFluidHits.add(_toPosixRelative(root, file));
         }
@@ -1399,7 +1477,10 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
 
       final missing = <String>[];
       for (final rel in expectedPaths) {
-        if (!fileMap.contains(rel)) {
+        final boundaryPattern = RegExp(
+          '(?<![A-Za-z0-9_./-])${RegExp.escape(rel)}(?![A-Za-z0-9_./-])',
+        );
+        if (!boundaryPattern.hasMatch(fileMap)) {
           missing.add(rel);
         }
       }
@@ -1517,8 +1598,9 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
             'to fine-grained controller notifiers instead.',
       );
       final forwarderPattern = RegExp(
-        r'^\s*(?:[\w<>,?\[\]\s]+?\s+)?(?:get\s+|set\s+)?[a-zA-Z_]\w*(?:\([^)]*\))?\s*=>\s*'
-        r'(?:prefs|session|scheduleState|academic|hints|updateFlow)\.[A-Za-z_]\w*(?:\([^)]*\))?;',
+        r'^\s*(?:[\w<>,?\[\]\s]+?\s+)?(?:get\s+|set\s+)?[a-zA-Z_]\w*(?:\([^)]*\))?\s*'
+        r'(?:async\s*)?(?:=>\s*|\{\s*return\s+)'
+        r'(?:prefs|session|scheduleState|scheduleOverlay|academic|hints|updateFlow|diagnostics|routeNotifier)\.[A-Za-z_]\w*(?:\([^).:]*\))?\s*;',
         multiLine: true,
       );
       final count = forwarderPattern.allMatches(appModelCode).length;
@@ -1579,12 +1661,15 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       for (final rel in const <String>[
         'lib/widgets/tactile_button.dart',
         'lib/widgets/app_menu.dart',
+        'lib/widgets/floating_dock.dart',
         'lib/pages/home_shell.dart',
+        'lib/pages/update_dialog.dart',
       ]) {
         final code = stripDartCommentsAndStrings(readRel(rel));
-        if (RegExp(r'\bModalRoute\.of\s*\(').hasMatch(code)) {
+        if (RegExp(r'\bModalRoute\.(?:of|maybeOf)\s*(?:<[^>]+>)?\s*\(')
+            .hasMatch(code)) {
           violations.add(
-            '$rel calls ModalRoute.of(...) directly (use PageInteractionScope or peekModalRoute)',
+            '$rel calls ModalRoute.of/maybeOf(...) directly (use PageInteractionScope or peekModalRoute)',
           );
         }
       }

@@ -102,9 +102,13 @@ class ScheduleService {
   int _reloginEpoch = 0;
   int _lastFailureRecordedReloginEpoch = -1;
 
-  /// 会话凭证版本号：每次登录成功、切校或退出递增；
-  /// 慢半拍并发请求返回 sessionExpired 时若检测到版本号已前进，直接复用新凭证重试而不再发起二次重登。
+  /// 会话凭证版本号：每次登录成功、切校、清 Cookie 或退出递增；
+  /// 结合 [_resetVersion] 区分「并发请求已完成重登」与「破坏性重置」。
   int _sessionVersion = 0;
+
+  /// 破坏性会话重置世代号：仅在 `signOut` / `switchSchool` / `clearSessionCookiesForDebug` / `dispose` 递增，
+  /// 防止破坏性重置后在途请求把 `_sessionVersion` 变化误判为“其他并发任务已重登成功”。
+  int _resetVersion = 0;
 
   /// 同批次自动重登失败防重入记录：防止慢半拍并发请求在 `_reloginFlight` 刚失败后
   /// 对同一旧会话再发起二次重登（或把原错误覆盖为熔断报错）。
@@ -198,6 +202,7 @@ class ScheduleService {
     _reloginFlight = null;
     _reloginStageNotified = false;
     _sessionVersion++;
+    _resetVersion++;
     await cookieStorage.clear();
     onDebugEvent?.call('auth:cookies-cleared', <String, Object?>{
       'sessionVersion': _sessionVersion,
@@ -218,6 +223,7 @@ class ScheduleService {
     _reloginFlight = null;
     _reloginStageNotified = false;
     _sessionVersion++;
+    _resetVersion++;
   }
 
   /// 用户换了学校：丢掉旧客户端与旧 Cookie（快照与主机绑定，不能跨校复用）。
@@ -234,6 +240,7 @@ class ScheduleService {
     _reloginFlight = null;
     _reloginStageNotified = false;
     _sessionVersion++;
+    _resetVersion++;
     _breakerOpen = false;
     _autoLoginFailures.clear();
     _lastFailureRecordedReloginEpoch = -1;
@@ -292,12 +299,14 @@ class ScheduleService {
       onAfterReloginBeforeRetry?.call();
     }
     final versionAtStart = _sessionVersion;
+    final resetAtStart = _resetVersion;
     final reloginAttemptAtStart = _reloginAttemptSeq;
     final client = await _ensureClient();
     try {
       return await run(client);
     } on AcademicError catch (error) {
       if (error.code != ErrorCode.sessionExpired) rethrow;
+      if (_disposed || _resetVersion != resetAtStart) rethrow;
     }
 
     int reloginEpoch;
@@ -305,6 +314,9 @@ class ScheduleService {
       // 并发时间差防重复重登：出发后已有其他任务完成重登并更新会话版本号，
       // 直接等待可能存在的新一轮重登后拿现成新凭证重试 1 次，绝不发起二次重登。
       await _waitForRelogin(reportReloginStage: reportReloginStage);
+      if (_disposed || _resetVersion != resetAtStart) {
+        throw const AcademicError(ErrorCode.cancelled, '会话已重置或服务已释放');
+      }
       reloginEpoch = _reloginEpoch;
     } else if (_reloginFlight == null &&
         _reloginAttemptSeq != reloginAttemptAtStart &&
@@ -316,6 +328,9 @@ class ScheduleService {
       reloginEpoch = await _reloginWithSavedCredentials(
         reportReloginStage: reportReloginStage,
       );
+      if (_disposed || _resetVersion != resetAtStart) {
+        throw const AcademicError(ErrorCode.cancelled, '会话已重置或服务已释放');
+      }
     }
     onAfterReloginBeforeRetry?.call();
 
@@ -449,11 +464,14 @@ class ScheduleService {
       );
     }
 
-    if (_client != client) {
+    if (_disposed || !identical(_client, client)) {
       throw const AcademicError(ErrorCode.sessionExpired, '登录已取消或客户端已重置');
     }
 
     await _persist(client);
+    if (_disposed || !identical(_client, client)) {
+      throw const AcademicError(ErrorCode.sessionExpired, '登录已取消或客户端已重置');
+    }
     _sessionVersion++;
     final epoch = ++_reloginEpoch;
     onDebugEvent?.call('relogin:succeeded', <String, Object?>{
@@ -671,6 +689,7 @@ class ScheduleService {
     _reloginFlight = null;
     _reloginStageNotified = false;
     _sessionVersion++;
+    _resetVersion++;
     _pendingSignIn = null;
     accountHint = null;
     await cookieStorage.clear();
@@ -789,10 +808,16 @@ class ScheduleService {
     await cookieStorage.save(client.exportCookies());
   }
 
-  /// 恢复旧 Cookie（重登失败的回滚）。快照作废后 generation 会变，上层回调据此丢弃。
+  /// 恢复旧 Cookie（重登失败的回滚）。快照作废或客户端已关闭时安全跳过，避免掩盖原异常。
   void _restore(ScheduleBackend client, CookieStoreSnapshot snapshot) {
-    if (snapshot.cookies.isEmpty) return;
-    client.importCookies(snapshot);
+    if (_disposed || !identical(_client, client) || snapshot.cookies.isEmpty) {
+      return;
+    }
+    try {
+      client.importCookies(snapshot);
+    } on AcademicError {
+      // 并发重置/释放期间客户端已关闭，忽略回滚异常避免吞掉上层错误。
+    }
   }
 
   /// 窗口内的自动登录是否还允许。超限时打开熔断并返回 false。

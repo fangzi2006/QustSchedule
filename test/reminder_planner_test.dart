@@ -391,6 +391,31 @@ void main() {
         ],
       );
       expect(base.fingerprint, isNot(withExtraCourse.fingerprint));
+
+      // 仅修改课程名称、地点、教师或结束节次也必须使指纹变化，避免原生沿用旧卡片文案。
+      expect(
+        base.fingerprint,
+        isNot(
+          plan(entries: <ScheduleEntry>[entryOf(name: '高等数学A')]).fingerprint,
+        ),
+      );
+      expect(
+        base.fingerprint,
+        isNot(
+          plan(entries: <ScheduleEntry>[entryOf(location: '崂山校区 弘毅楼402')])
+              .fingerprint,
+        ),
+      );
+      expect(
+        base.fingerprint,
+        isNot(
+          plan(entries: <ScheduleEntry>[entryOf(teacher: '李四')]).fingerprint,
+        ),
+      );
+      expect(
+        base.fingerprint,
+        isNot(plan(entries: <ScheduleEntry>[entryOf(end: 3)]).fingerprint),
+      );
     });
 
     test('payload 结构：版本、提前量、事件字段齐全，无事件时为空数组', () {

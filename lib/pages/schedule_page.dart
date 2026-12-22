@@ -584,6 +584,7 @@ class _MoreMenu extends StatelessWidget {
               model,
               effectiveCellHeight: effectiveCellHeight,
               onDraggingChanged: (dragging) {
+                if (!pageContext.mounted) return;
                 if (appearanceDragging.value != dragging) {
                   appearanceDragging.value = dragging;
                 }
@@ -873,6 +874,10 @@ class _WeekPagerState extends State<_WeekPager> {
   @override
   void didUpdateWidget(covariant _WeekPager oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.model != widget.model) {
+      oldWidget.model.scheduleState.weekNotifier.removeListener(_onWeekChanged);
+      widget.model.scheduleState.weekNotifier.addListener(_onWeekChanged);
+    }
     if (oldWidget.shownWeek != widget.shownWeek) {
       oldWidget.shownWeek.removeListener(_onShownWeekChanged);
       widget.shownWeek.addListener(_onShownWeekChanged);
@@ -1421,7 +1426,10 @@ class _WeekView extends StatelessWidget {
     final dockMetrics = FloatingDockMetrics.maybeOf(context);
 
     Widget buildGridArea(BuildContext context) {
-      final dockOccupied = FloatingDock.occupiedHeightOf(context);
+      final dockOccupied = FloatingDock.occupiedHeightOf(
+        context,
+        listen: false,
+      );
       final scrollBottomInset = dockOccupied + FloatingDock.scrollBottomGap;
       return LayoutBuilder(
         builder: (context, constraints) {

@@ -46,20 +46,32 @@ class DartIoTransport {
 
   Future<RawHttpResponse> call(RawHttpRequest request) async {
     HttpClientRequest? httpRequest;
-    HttpClientResponse? response;
+    StreamSubscription<List<int>>? responseSub;
+    var timedOut = false;
     final timeout = Duration(milliseconds: requestTimeoutMs);
 
     Future<RawHttpResponse> execute() async {
-      httpRequest = await client.openUrl(request.method, request.url);
-      final req = httpRequest!;
+      final req = await client.openUrl(request.method, request.url);
+      if (timedOut) {
+        try {
+          req.abort();
+        } catch (_) {}
+        throw TimeoutException('教务请求已超时', timeout);
+      }
+      httpRequest = req;
       req.followRedirects = false;
       request.headers.forEach(req.headers.set);
       if (request.body != null) {
         req.add(utf8.encode(request.body!));
       }
 
-      response = await req.close();
-      final res = response!;
+      final res = await req.close();
+      if (timedOut) {
+        try {
+          unawaited(res.drain<void>().catchError((Object _) {}));
+        } catch (_) {}
+        throw TimeoutException('教务请求已超时', timeout);
+      }
       final headers = <String, List<String>>{};
       res.headers.forEach((name, values) {
         headers[name.toLowerCase()] = List<String>.of(values);
@@ -67,23 +79,41 @@ class DartIoTransport {
 
       final builder = BytesBuilder(copy: false);
       var total = 0;
-      await for (final chunk in res) {
-        total += chunk.length;
-        if (total > maxBodyBytes) {
-          // 立刻断开连接，避免 drain() 把超大响应体完整读完浪费带宽与时间。
-          try {
-            final socket = await res.detachSocket();
-            socket.destroy();
-          } catch (_) {}
-          throw AcademicError(ErrorCode.pageChanged, '教务响应过大，已中止');
-        }
-        builder.add(chunk);
-      }
+      final completer = Completer<Uint8List>();
+      late StreamSubscription<List<int>> sub;
+      sub = res.listen(
+        (chunk) {
+          if (completer.isCompleted) return;
+          total += chunk.length;
+          if (total > maxBodyBytes) {
+            // 立刻取消流订阅，避免继续读取超大响应体浪费带宽与内存。
+            unawaited(sub.cancel().catchError((Object _) {}));
+            completer.completeError(
+              const AcademicError(ErrorCode.pageChanged, '教务响应过大，已中止'),
+            );
+            return;
+          }
+          builder.add(chunk);
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!completer.isCompleted) {
+            completer.completeError(error, stackTrace);
+          }
+        },
+        onDone: () {
+          if (!completer.isCompleted) {
+            completer.complete(builder.takeBytes());
+          }
+        },
+        cancelOnError: true,
+      );
+      responseSub = sub;
+      final bytes = await completer.future;
 
       return RawHttpResponse(
         status: res.statusCode,
         url: request.url.toString(),
-        bytes: builder.takeBytes(),
+        bytes: bytes,
         headers: headers,
       );
     }
@@ -91,15 +121,13 @@ class DartIoTransport {
     try {
       return await execute().timeout(timeout);
     } on TimeoutException {
+      timedOut = true;
       try {
         httpRequest?.abort();
       } catch (_) {}
-      final res = response;
-      if (res != null) {
-        try {
-          final socket = await res.detachSocket();
-          socket.destroy();
-        } catch (_) {}
+      final sub = responseSub;
+      if (sub != null) {
+        unawaited(sub.cancel().catchError((Object _) {}));
       }
       rethrow;
     }

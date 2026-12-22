@@ -363,11 +363,14 @@ class _CalendarMonthGrid extends StatelessWidget {
                   children: <Widget>[
                     SizedBox(
                       width: _weekColWidth,
-                      child: Text(
-                        rowWeeks[r] > 0 ? '第${rowWeeks[r]}周' : '',
-                        textAlign: TextAlign.center,
-                        maxLines: 1,
-                        style: weekLabelStyle,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          rowWeeks[r] > 0 ? '第${rowWeeks[r]}周' : '',
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          style: weekLabelStyle,
+                        ),
                       ),
                     ),
                     for (final date in rows[r])

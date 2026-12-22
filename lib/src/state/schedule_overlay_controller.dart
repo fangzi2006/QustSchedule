@@ -47,10 +47,10 @@ class ScheduleOverlayController extends ChangeNotifier {
     required String accountKey,
     required String termId,
   }) async {
+    final seq = ++_bucketSeq;
     if (_overlay.accountKey == accountKey && _overlay.termId == termId) {
       return;
     }
-    final seq = ++_bucketSeq;
     final loaded = await _store.load(accountKey: accountKey, termId: termId);
     if (_disposed || seq != _bucketSeq) return;
     _overlay = loaded;
@@ -65,10 +65,10 @@ class ScheduleOverlayController extends ChangeNotifier {
     required String termId,
   }) {
     if (_disposed) return;
+    _bucketSeq++;
     if (_overlay.accountKey == accountKey && _overlay.termId == termId) {
       return;
     }
-    _bucketSeq++;
     _overlay = ScheduleOverlay.empty(accountKey: accountKey, termId: termId);
     _lastUndoSnapshot = null;
     _revision++;

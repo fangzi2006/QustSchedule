@@ -686,6 +686,7 @@ class AcademicController extends ChangeNotifier {
     _clearCurrentTermExams();
     await _examCache.clear();
     await _gradesCache.clear();
+    if (_disposed) return;
     _academicDataClearedForDebug = true;
     _hints.clearAcademicHint();
     notifyListeners();
