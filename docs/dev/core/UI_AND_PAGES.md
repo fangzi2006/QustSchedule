@@ -23,7 +23,7 @@
 | `lib/theme/zh_localizations.dart` | `kZhLocalizationsDelegates`, `ZhMaterialLocalizations`, `ZhCupertinoLocalizations` | 轻量简体中文 Material/Cupertino 本地化代理（替代 `flutter_localizations`/`intl` 119 语种表，首帧 `SynchronousFuture` 同步） | `ui_components_widget_test`, `architecture_guard_test` |
 | `lib/widgets/interaction_scope.dart` | `DockHitRegion`, `DockRegionRegistry`, `DockRegionScope`, `MenuDragHandoff`, `MenuAnchorHandle`, `PageInteractionController`, `PageInteractionScope` | Dock/按钮/菜单跨三组件显式局部契约、零全局单例、单点路由活跃与覆盖 (`routeCoveredListenable`) 门控 | `interaction_scope_test`, `dock_transition_test` |
 | `lib/widgets/floating_dock.dart` | `FloatingDockItem`, `FloatingDockMetrics`, `FloatingDock`, `FloatingDockState` | 58dp 胶囊、单 `Ticker` 五通道物理引擎、Q1=A 全圆角 `RRect` 单层透镜、`InheritedNotifier` 高度订阅、`DockHitRegion` | `dock_transition_test`, `auth_and_shell_widget_test`, `rebuild_scope_test` |
-| `lib/widgets/tactile_button.dart` | `TactileSurfaceStyle`, `TactileSurfaceButton`, `TactileIconButton`, `TactileBackButton`, `TactileActionVariant`, `TactileActionButton`, `TactileAppBar`, `TactileOptionPill` | 单 `Ticker` 懒物理引擎、Q2=A `0.5dp` 描边零模糊静影、`MenuAnchorHandle` 点对点交互、轻量操作按钮、单一语义选项胶囊 | `ui_components_widget_test`, `dock_transition_test` |
+| `lib/widgets/tactile_button.dart` | `TactileSurfaceStyle`, `TactileSurfaceButton`, `TactileIconButton`, `TactileBackButton`, `TactileActionVariant`, `TactileActionButton`, `TactileAppBar`, `TactileOptionPill` | 单 `Ticker` 懒物理引擎、纯白无描边轻柔阴影零劫持直绘、`MenuAnchorHandle` 点对点交互、轻量操作按钮、单一语义选项胶囊 | `ui_components_widget_test`, `dock_transition_test` |
 | `lib/widgets/app_menu.dart` | `AppMenuItem`, `AppMenuScopeController`, `AppMenuScope`, `showAppMenu()`, `RenderMenuMorphBox`, `isRouteActiveForAppMenu()` | 单阶段布局定位、单 `Ticker` 七通道引擎、同按钮原地反转、固定 sigma 解析式 RRect 阴影、单 `RepaintBoundary`、零全局单例、`OverlayState` `Expando` 隔离 | `dock_transition_test`, `rebuild_scope_test`, `ui_components_widget_test`, `schedule_menu_and_appearance_widget_test` |
 | `lib/widgets/week_pager.dart` | `WeekPagerController`, `_WeekPagerPosition`, `_SkipJumpScrollActivity`, `_IgnoredHold`, `_DeferredDrag` | 锚点单页翻页、`1/3` 阈值、不冻结在途、零死区延迟拖、跨 4 周借位滑入 | `schedule_grid_widget_test` |
 | `lib/widgets/course_tile.dart` | `CourseBlockLayoutSnapshot`, `CourseBlock`, `_BlockPlan` | `letterSpacing: 0` + 预合并、4 步预算求解、`1e-4` 容差、1536 方案 LRU + 1024 字段测量缓存、`borderWidthFor()`、`prewarmEntry()` | `schedule_grid_widget_test`, `rebuild_scope_test` |
@@ -152,7 +152,7 @@
 
 ### 4.2 `TactileButton`、`TactileAppBar` 与 `_ZOrderedRow`
 
-- **`TactileSurfaceStyle`（Q2=A，已彻底删除 `TactileSurfaceScope` 四层 RenderObject 劫持）**：`elevated`（`surfaceContainerLowest` + `0.5dp` `outlineVariant` 描边 + 零模糊静态偏移阴影 `BoxShadow(rgba(0,0,0,0.045), blur:0, offset:(0,1))`）、`tinted`（`surfaceContainerHigh` alpha `0.56`/禁用 `0.28`，无阴影无描边）、`transparent`（无底无阴影）。
+- **`TactileSurfaceStyle`（已彻底删除 `TactileSurfaceScope` 四层 RenderObject 劫持）**：`elevated`（`surfaceContainerLowest` 无描边 + 轻柔模糊阴影 `BoxShadow(rgba(0,0,0,0.045), blur:8, offset:(0,2))`，禁用态 alpha `0.02`）、`tinted`（`surfaceContainerHigh` alpha `0.56`/禁用 `0.28`，无阴影无描边）、`transparent`（无底无阴影）。
 - **单 `Ticker` 懒物理引擎（`_TactileMotionEngine`）**：
   - 静止态 **0 `Ticker`、0 `AnimationController`、0 `RouteActivitySubscription`、0 `PageInteractionScope` 依赖、0 `Scrollable` 祖先扫描、0 `MediaQuery` 依赖、0 `TickerMode` 活跃监听**；首次悬停/按下懒建单一 `Ticker` 同帧步进按压与微拖回弹，收敛即停帧并退订 `TickerMode`。
   - 按压 `_pressSpring(1, 1100, 40)`、释放 `_releaseSpring(1, 760, 46)`；按下 `1.0`、悬停 `0.22`；`pressAmplitude = (0.07 + 8.4 / max(24, extent)).clamp(0.095, 0.26)`，`scale = 1 + pressAmplitude * effectiveP`（36dp 约 `+26%`）。

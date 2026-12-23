@@ -1,11 +1,11 @@
-/// 带轻描边与物理手感的灵动触控按钮：支持按压回弹、跟手微拖拽以及"按住下拉直接滑入菜单"。
+/// 带轻柔阴影与物理手感的灵动触控按钮：支持按压回弹、跟手微拖拽以及"按住下拉直接滑入菜单"。
 ///
 /// 设计要点：
 ///  - 底层 [Listener] 追踪按压/拖拽形变，不与内嵌 [IconButton] / [BackButton] 抢夺手势竞技场；
 ///  - 单 [Ticker] 懒创建物理引擎（静止态 0 Ticker、0 AnimationController、0 路由/滚动订阅）；
 ///  - 仅通过 `interaction_scope.dart` 的 [MenuAnchorHandle] / [PageInteractionScope] 与菜单协作，
 ///    零模块级全局单例、零 `ModalRoute.of(context)` 订阅泄漏；
-///  - Q2=A：顶栏纯白按钮采用 `0.5dp` 极细描边 + 零模糊轻静态阴影，彻底移除 `TactileSurfaceScope`。
+///  - 彻底移除 `TactileSurfaceScope` 全顶栏劫持，纯白按钮采用轻柔 `blurRadius: 8` 阴影直绘。
 library;
 
 import 'dart:async' show Timer;
@@ -46,7 +46,7 @@ typedef TactileMenuTrigger = void Function(
 );
 
 /// 触控按钮的表面风格：
-///  - [elevated]：直接落在画布背景（如顶栏）上的纯白按钮，`0.5dp` 极细描边 + 轻静态偏移阴影；
+///  - [elevated]：直接落在画布背景（如顶栏）上的纯白按钮，带一圈轻柔阴影与白色弹出菜单无缝衔接；
 ///  - [tinted]：落在纯白卡片内部（如卡片操作、设置页步进器）的柔和浅灰底按钮，避免白底融成一片；
 ///  - [transparent]：外层仅保留触控缩放手感，不绘制额外底色与阴影（如彩色 FAB、[TactileActionButton]）。
 enum TactileSurfaceStyle { elevated, tinted, transparent }
@@ -54,16 +54,16 @@ enum TactileSurfaceStyle { elevated, tinted, transparent }
 const List<BoxShadow> _kElevatedEnabledShadows = <BoxShadow>[
   BoxShadow(
     color: Color.fromRGBO(0, 0, 0, 0.045),
-    blurRadius: 0,
-    offset: Offset(0, 1),
+    blurRadius: 8,
+    offset: Offset(0, 2),
   ),
 ];
 
 const List<BoxShadow> _kElevatedDisabledShadows = <BoxShadow>[
   BoxShadow(
     color: Color.fromRGBO(0, 0, 0, 0.02),
-    blurRadius: 0,
-    offset: Offset(0, 1),
+    blurRadius: 8,
+    offset: Offset(0, 2),
   ),
 ];
 
@@ -873,16 +873,10 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
       final BoxDecoration decoration;
       switch (style) {
         case TactileSurfaceStyle.elevated:
-          // Q2=A：0.5dp 极细描边 + 零模糊轻静态偏移阴影，彻底避免全顶栏重绘与模糊开销。
+          // 纯白按钮 + 轻柔模糊阴影（无外描边），保留单层直绘、零 TactileSurfaceScope 劫持。
           decoration = BoxDecoration(
             color: scheme.surfaceContainerLowest,
             borderRadius: radius,
-            border: Border.all(
-              color: scheme.outlineVariant.withValues(
-                alpha: _interactive ? 0.45 : 0.28,
-              ),
-              width: 0.5,
-            ),
             boxShadow: _interactive
                 ? _kElevatedEnabledShadows
                 : _kElevatedDisabledShadows,

@@ -44,7 +44,7 @@
 | `test/term_calendar_test.dart` | L1 | `mondayOf`、`estimateTermStart`（秋 9/1、春 2/23 周一）、`weekOf`/`dateOf` 互逆、`termStartFromWeek`、`occursInWeek`/`entriesOfWeek`、`weekRangeLabel`、`compressWeeks`、`formatIsoDate` |
 | `test/term_selector_helper_test.dart` | L1 | `parseEnrollmentYear`（10 位学号前 2 位，修 `2021010101` 误判）、`estimateCurrentAcademicYear`、`filterTerms`（滤入学前/未来/第 3 小学期，保当前）、`formatTermPrimaryLabel` |
 | `test/timetable_test.dart` | L1 | `buildSections` 三段累加+大课间、月日生效与跨年回绕、`reconcileSections`、`roomOnly`、`Preferences` schema 1..17 迁移、边界夹取 |
-| `test/ui_components_widget_test.dart` | L3 | `AppSnackBar` 悬浮胶囊、触控按钮/长按菜单与 `TactileAppBar`（Q2=A `0.5dp` 描边+零模糊静影、零 `TactileSurfaceScope`）、单层 `SelectionArea`、底部弹窗公用容器与 `kZhLocalizationsDelegates` 首帧同步中文文案 |
+| `test/ui_components_widget_test.dart` | L3 | `AppSnackBar` 悬浮胶囊、触控按钮/长按菜单与 `TactileAppBar`（纯白无描边轻柔阴影、零 `TactileSurfaceScope`）、单层 `SelectionArea`、底部弹窗公用容器与 `kZhLocalizationsDelegates` 首帧同步中文文案 |
 | `test/updater_test.dart` | L2/L3 | `isVersionNewer`/SemVer 2.0 预发布排序、`buildProxiedUrl`、`ReleaseInfo.cleanReleaseBody`、`cleanOldUpdateFiles`（含活跃 `.part` 引用计数保护）、`sanitizeAssetFileName`/`escapeWindowsCmdArg`、Win 安装/便携匹配、`UpdateFlowController`（`UpdaterGateway` 注入、Android 权限/安装/取消 `_downloadEpoch` 与 `_isTriggeringInstall` 防竞态、单次出口通知）单弹窗流转、顶栏更新图标与 SnackBar、`SHA256SUMS`、Win 便携 `robocopy /E /IS /IT` + VBS、分片下载异常/取消即时中止清句柄 |
 | `test/widget_planner_test.dart` | L1 | `buildWidgetSnapshot` 14 天日程+双周网格、课/考混排、`rescheduled: true`、近期考试周次、指纹稳定、`conflictIndex/conflictTotal`、未登录空快照与异常节次防御 |
 | `test/widget_service_test.dart` | L2 | `DesktopWidgetService`：`preferencesLoaded==false` 守卫、指纹去重/`force: true`、改样式防抖、跨学期考试隔离、退登下发空快照、`clearAll` 等在途 `syncSnapshot` 防竞态回写 |
