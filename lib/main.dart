@@ -40,11 +40,16 @@ void main() {
   // 但**不能在 runApp 之前 await**：那等于让首帧先去读一次 asset，白等一个
   // 资源往返。它只是设置页里的一行字，让它和首帧并行读，读不到就显示 `-`。
   unawaited(loadAppVersion());
-  runApp(const CourseApp());
+  // 与 MaterialApp / ThemeData 首帧建树并行起跑本地磁盘恢复，缩短冷启动至课表就绪耗时。
+  final model = AppModel();
+  unawaited(model.boot());
+  runApp(CourseApp(model: model));
 }
 
 class CourseApp extends StatelessWidget {
-  const CourseApp({super.key});
+  const CourseApp({super.key, this.model});
+
+  final AppModel? model;
 
   /// 缓存浅色主题实例，避免顶层重建时重复派生 ColorScheme 与 ThemeData。
   static final ThemeData _lightTheme = buildLightTheme(
@@ -66,21 +71,24 @@ class CourseApp extends StatelessWidget {
       // 根级 RepaintBoundary 隔绝路由转场动画向上触发整棵应用树重绘。
       builder: (BuildContext context, Widget? child) =>
           RepaintBoundary(child: child ?? const SizedBox.shrink()),
-      home: const _AppShell(),
+      home: _AppShell(model: model),
     );
   }
 }
 
 /// 按状态切换「登录 / 验证码 / 三页外壳」。
 class _AppShell extends StatefulWidget {
-  const _AppShell();
+  const _AppShell({this.model});
+
+  final AppModel? model;
 
   @override
   State<_AppShell> createState() => _AppShellState();
 }
 
 class _AppShellState extends State<_AppShell> {
-  final AppModel _model = AppModel();
+  late final AppModel _model = widget.model ?? AppModel();
+  late final bool _ownsModel = widget.model == null;
 
   /// 课程提醒编排层：只有 Android 有原生闹钟通道，桌面端不建。
   ///
@@ -128,7 +136,11 @@ class _AppShellState extends State<_AppShell> {
     _lastForegroundForceSyncAt = DateTime.now();
     _model.hints.addListener(_onModelChanged);
     _model.routeNotifier.addListener(_onModelChanged);
-    unawaited(_model.boot());
+    if (_ownsModel) {
+      unawaited(_model.boot());
+    } else if (_model.status != AppStatus.booting) {
+      _onModelChanged();
+    }
     _lifecycle = AppLifecycleListener(
       onShow: () => unawaited(_onShown()),
       onResume: _scheduleForegroundSyncIfNeeded,
@@ -284,7 +296,9 @@ class _AppShellState extends State<_AppShell> {
     // 先停编排（它监听 model），再销毁 model。
     _reminders?.dispose();
     _desktopWidgets?.dispose();
-    _model.dispose();
+    if (_ownsModel) {
+      _model.dispose();
+    }
     super.dispose();
   }
 

@@ -55,8 +55,25 @@ class _TermJsonCacheStore<T> {
   }
 
   Future<T?> load(String termId) async {
-    final all = await loadAll();
-    return all[termId];
+    if (termId.isEmpty) return null;
+    try {
+      final res = await _store.readJson(isValid: _isValidRoot);
+      if (res.data == null) {
+        if (res.hadUnrecoverableCorruption) {
+          await _store.clear();
+        }
+        return null;
+      }
+      final decoded = res.data;
+      if (decoded is! Map<String, dynamic>) return null;
+      final termsMap = decoded['terms'];
+      if (termsMap is! Map<String, dynamic>) return null;
+      final raw = termsMap[termId];
+      if (raw is! Map<String, dynamic>) return null;
+      return fromJson(raw);
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<Map<String, T>> loadAll() async {

@@ -262,10 +262,9 @@ Win32Window::MessageHandler(HWND hwnd,
     case WM_SIZE: {
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {
-        // Size and position the child window; avoid repainting while hidden.
-        const BOOL visible = IsWindowVisible(child_content_);
+        // Size and position the child window.
         MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
-                   rect.bottom - rect.top, visible);
+                   rect.bottom - rect.top, TRUE);
       }
       return 0;
     }
@@ -327,39 +326,21 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
       GetWindowLongPtr(window, GWLP_USERDATA));
 }
 
-void Win32Window::SetChildContent(HWND content, bool show_immediately) {
+void Win32Window::SetChildContent(HWND content) {
   child_content_ = content;
-  if (!show_immediately) {
-    ShowWindow(content, SW_HIDE);
-  }
   SetParent(content, window_handle_);
   RECT frame = GetClientArea();
 
   MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
-             frame.bottom - frame.top, show_immediately);
+             frame.bottom - frame.top, true);
 
-  if (show_immediately) {
-    SetFocus(child_content_);
-  }
+  SetFocus(child_content_);
 }
 
-void Win32Window::RevealChildContent() {
-  if (child_content_ == nullptr || window_handle_ == nullptr) {
-    return;
-  }
-  RECT frame = GetClientArea();
-  const int width = frame.right - frame.left;
-  const int height = frame.bottom - frame.top;
-  if (width > 0 && height > 0) {
-    MoveWindow(child_content_, frame.left, frame.top, width, height, FALSE);
-  }
-  if (!IsWindowVisible(child_content_)) {
-    ShowWindow(child_content_, SW_SHOW);
-    UpdateWindow(child_content_);
-  }
-  if (!IsIconic(window_handle_) && GetForegroundWindow() == window_handle_) {
-    SetFocus(child_content_);
-  }
+bool Win32Window::IsInitialShowMinimized() const {
+  return initial_show_command_ == SW_SHOWMINIMIZED ||
+         initial_show_command_ == SW_MINIMIZE ||
+         initial_show_command_ == SW_SHOWMINNOACTIVE;
 }
 
 RECT Win32Window::GetClientArea() {

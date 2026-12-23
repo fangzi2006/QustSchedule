@@ -218,15 +218,25 @@ class AcademicController extends ChangeNotifier {
   }
 
   /// 恢复学期离线学业缓存（0 延迟展示；若期间已有更新的网络同步落盘则不覆盖）。
-  Future<void> restoreCachedData(String termId) async {
+  ///
+  /// [includeGrades] 为 `false` 时仅恢复当前学期考试缓存（用于冷启动首屏课表关键路径），
+  /// 成绩缓存由 [restoreCachedGrades] 在进入 `ready` 后异步补齐。
+  Future<void> restoreCachedData(
+    String termId, {
+    bool includeGrades = true,
+  }) async {
     if (termId.isEmpty) return;
     final seq = _academicLoadSeq;
     final syncRev = _networkSyncedRevision;
     try {
       final cachedExamsFuture = _examCache.load(termId);
-      final cachedGradesFuture = _gradesCache.load(termId);
+      final cachedGradesFuture = includeGrades
+          ? _gradesCache.load(termId)
+          : null;
       final cachedExams = await cachedExamsFuture;
-      final cachedGrades = await cachedGradesFuture;
+      final cachedGrades = cachedGradesFuture == null
+          ? null
+          : await cachedGradesFuture;
       if (_disposed ||
           seq != _academicLoadSeq ||
           syncRev != _networkSyncedRevision ||
@@ -252,6 +262,36 @@ class AcademicController extends ChangeNotifier {
         );
         notifyListeners();
       }
+    } catch (_) {}
+  }
+
+  /// 异步补齐指定学期的离线成绩缓存（不阻塞冷启动课表首帧）。
+  Future<void> restoreCachedGrades(String termId) async {
+    if (termId.isEmpty) return;
+    final seq = _academicLoadSeq;
+    final syncRev = _networkSyncedRevision;
+    try {
+      final cachedGrades = await _gradesCache.load(termId);
+      if (_disposed ||
+          seq != _academicLoadSeq ||
+          syncRev != _networkSyncedRevision ||
+          _sessionBlocked ||
+          cachedGrades == null) {
+        return;
+      }
+      if (_loadedAcademicTerm.isNotEmpty && _loadedAcademicTerm != termId) {
+        return;
+      }
+      final existingExams = _loadedAcademicTerm == termId
+          ? _exams
+          : const <ExamItem>[];
+      _applySnapshot(
+        termId: termId,
+        exams: existingExams,
+        grades: cachedGrades.items,
+        isNotEvaluated: cachedGrades.isNotEvaluated,
+      );
+      notifyListeners();
     } catch (_) {}
   }
 

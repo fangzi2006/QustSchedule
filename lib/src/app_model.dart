@@ -554,11 +554,15 @@ class AppModel {
       academic.syncScheduleContext(termId: termId, terms: scheduleState.terms);
       await Future.wait<void>(<Future<void>>[
         _syncOverlayBucket(termId),
-        if (termId.isNotEmpty) academic.restoreCachedData(termId),
+        if (termId.isNotEmpty)
+          academic.restoreCachedData(termId, includeGrades: false),
       ]);
     }, shouldCommit: () => !_disposed);
     if (_disposed) return;
     _setStatus(AppStatus.ready);
+    if (termId.isNotEmpty) {
+      unawaited(academic.restoreCachedGrades(termId));
+    }
   }
 
   Future<void> _syncOverlayBucket(String termId) async {
