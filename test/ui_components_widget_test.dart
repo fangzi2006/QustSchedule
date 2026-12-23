@@ -1,10 +1,13 @@
 /// 界面测试：AppSnackBar、TactileButton、AppMenu、TactileAppBar、单层 SelectionArea 与底部弹窗容器。
 library;
 
+import 'dart:ui' show PictureRecorder;
+
 import 'package:flutter/cupertino.dart' show CupertinoLocalizations;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show OffsetLayer;
 import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qustschedule/pages/about_page.dart';
@@ -1237,154 +1240,192 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('TactileAppBar 解除硬裁剪且零劫持直绘，TactileOptionPill 单一语义零冗余动画控制器', (
-      tester,
-    ) async {
-      // 1. 验证二级页顶栏：解除 56dp 硬裁剪，且三个 elevated 按钮均为纯白无描边 + blurRadius 8 轻柔阴影。
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: buildLightTheme(),
-          home: Scaffold(
-            appBar: TactileAppBar(
-              leading: TactileBackButton(onPressed: () {}),
-              title: const Text('测试页面标题'),
-              actions: <Widget>[
-                TactileIconButton(
-                  icon: const Icon(Icons.speed_rounded),
-                  onPressed: () {},
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(left: 6, right: 10),
-                  child: TactileIconButton(
-                    icon: const Icon(Icons.add_rounded),
+    testWidgets(
+      'TactileAppBar 解除硬裁剪且四层合绘消除阴影压盖，TactileOptionPill 单一语义零冗余动画控制器',
+      (tester) async {
+        // 1. 验证二级页顶栏：解除 56dp 硬裁剪，且三个 elevated 按钮经 TactileSurfaceScope
+        // 四层合绘（所有阴影均在所有纯白底面之前绘制，彻底避免相邻阴影压盖造成视觉分层）。
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildLightTheme(),
+            home: Scaffold(
+              appBar: TactileAppBar(
+                leading: TactileBackButton(onPressed: () {}),
+                title: const Text('测试页面标题'),
+                actions: <Widget>[
+                  TactileIconButton(
+                    icon: const Icon(Icons.speed_rounded),
                     onPressed: () {},
                   ),
-                ),
-              ],
-            ),
-            body: Center(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  TactileOptionPill(
-                    label: '10 分钟',
-                    selected: true,
-                    onTap: () {},
-                  ),
-                  TactileOptionPill(
-                    label: '15 分钟',
-                    selected: false,
-                    onTap: () {},
+                  Padding(
+                    padding: const EdgeInsets.only(left: 6, right: 10),
+                    child: TactileIconButton(
+                      icon: const Icon(Icons.add_rounded),
+                      onPressed: () {},
+                    ),
                   ),
                 ],
               ),
+              body: Center(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    TactileOptionPill(
+                      label: '10 分钟',
+                      selected: true,
+                      onTap: () {},
+                    ),
+                    TactileOptionPill(
+                      label: '15 分钟',
+                      selected: false,
+                      onTap: () {},
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(
-        tester.widget<AppBar>(find.byType(AppBar)).clipBehavior,
-        Clip.none,
-      );
-
-      final appBarButtons = find.descendant(
-        of: find.byType(TactileAppBar),
-        matching: find.byType(TactileSurfaceButton),
-      );
-      expect(appBarButtons, findsNWidgets(3));
-      for (final btnElement in appBarButtons.evaluate()) {
-        final decor = tester.widget<DecoratedBox>(
-          find
-              .descendant(
-                of: find.byElementPredicate((e) => identical(e, btnElement)),
-                matching: find.byType(DecoratedBox),
-              )
-              .first,
         );
-        final box = decor.decoration as BoxDecoration;
-        expect(box.color, Colors.white);
-        expect(box.border, isNull);
-        expect(box.boxShadow?.single.blurRadius, 8.0);
-      }
+        await tester.pumpAndSettle();
 
-      // 验证 TactileOptionPill 仅输出单层 button+selected Semantics，且不包含 AnimatedContainer。
-      final selectedPill = find.widgetWithText(TactileOptionPill, '10 分钟');
-      expect(
-        find.descendant(
-          of: selectedPill,
-          matching: find.byType(AnimatedContainer),
-        ),
-        findsNothing,
-      );
-      final pillSemantics = tester
-          .widgetList<Semantics>(
-            find.descendant(of: selectedPill, matching: find.byType(Semantics)),
-          )
-          .where((s) => s.properties.button == true)
-          .toList();
-      expect(pillSemantics, hasLength(1));
-      expect(pillSemantics.single.properties.selected, isTrue);
+        expect(
+          tester.widget<AppBar>(find.byType(AppBar)).clipBehavior,
+          Clip.none,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(TactileAppBar),
+            matching: find.byType(TactileSurfaceScope),
+          ),
+          findsOneWidget,
+        );
 
-      // 2. 验证课表页顶栏：拖拽微偏与反复开合周次/更多菜单后恢复完整不透明度且零异常。
-      final model = buildModel();
-      model.hydrateForTest(schedule: sparseSchedule(), week: 1);
-      await tester.pumpWidget(wrap(SchedulePage(model: model)));
-      await tester.pumpAndSettle();
+        final appBarButtons = find.descendant(
+          of: find.byType(TactileAppBar),
+          matching: find.byType(TactileSurfaceButton),
+        );
+        expect(appBarButtons, findsNWidgets(3));
 
-      expect(
-        tester.widget<AppBar>(find.byType(AppBar)).clipBehavior,
-        Clip.none,
-      );
+        // 验证四层合绘实际绘制顺序：全部 3 个按钮阴影均先于全部 3 个纯白圆角填充绘制。
+        final scopeRo = tester.renderObject(
+          find.descendant(
+            of: find.byType(TactileAppBar),
+            matching: find.byType(TactileSurfaceScope),
+          ),
+        );
+        expect(scopeRo.isRepaintBoundary, isTrue);
 
-      final nextBtn = find.widgetWithIcon(
-        TactileIconButton,
-        Icons.chevron_right_rounded,
-      );
-      final gesture = await tester.startGesture(tester.getCenter(nextBtn));
-      await tester.pump(const Duration(milliseconds: 40));
-      await gesture.moveBy(const Offset(18, 8));
-      await tester.pump();
-      await gesture.up();
-      await tester.pumpAndSettle();
+        final drawOrder = <String>[];
+        final recorder = _RecordingCanvas(drawOrder);
+        final layer = OffsetLayer();
+        final ctx = _RecordingPaintingContext(
+          layer,
+          scopeRo.paintBounds,
+          recorder,
+        );
+        scopeRo.paint(ctx, Offset.zero);
+        ctx.finish();
+        recorder.finish();
+        layer.dispose();
 
-      final weekTrigger = find.descendant(
-        of: find.byType(TactileAppBar),
-        matching: find.text('第 1 周'),
-      );
-      await tester.tap(weekTrigger);
-      await tester.pumpAndSettle();
-      expect(
-        TactileSurfaceButton.debugMorphOpacityOf(tester.element(weekTrigger)),
-        closeTo(0.0, 0.01),
-      );
-      await tester.tapAt(const Offset(12, 12));
-      await tester.pumpAndSettle();
-      expect(
-        TactileSurfaceButton.debugMorphOpacityOf(tester.element(weekTrigger)),
-        1.0,
-      );
+        final shadowIndices = <int>[];
+        final surfaceIndices = <int>[];
+        for (var i = 0; i < drawOrder.length; i++) {
+          if (drawOrder[i] == 'shadow') shadowIndices.add(i);
+          if (drawOrder[i] == 'surface') surfaceIndices.add(i);
+        }
+        expect(shadowIndices, hasLength(3));
+        expect(surfaceIndices, hasLength(3));
+        expect(shadowIndices.last, lessThan(surfaceIndices.first));
 
-      await tester.tap(find.byIcon(Icons.more_horiz_rounded));
-      await tester.pumpAndSettle();
-      expect(find.text('校准当前周次'), findsOneWidget);
-      expect(
-        TactileSurfaceButton.debugMorphOpacityOf(
-          tester.element(find.byIcon(Icons.more_horiz_rounded)),
-        ),
-        closeTo(0.0, 0.01),
-      );
-      await tester.tapAt(const Offset(12, 12));
-      await tester.pumpAndSettle();
-      expect(
-        TactileSurfaceButton.debugMorphOpacityOf(
-          tester.element(find.byIcon(Icons.more_horiz_rounded)),
-        ),
-        1.0,
-      );
-      expect(tester.takeException(), isNull);
-    });
+        // 验证 TactileOptionPill 仅输出单层 button+selected Semantics，且不包含 AnimatedContainer。
+        final selectedPill = find.widgetWithText(TactileOptionPill, '10 分钟');
+        expect(
+          find.descendant(
+            of: selectedPill,
+            matching: find.byType(AnimatedContainer),
+          ),
+          findsNothing,
+        );
+        final pillSemantics = tester
+            .widgetList<Semantics>(
+              find.descendant(
+                of: selectedPill,
+                matching: find.byType(Semantics),
+              ),
+            )
+            .where((s) => s.properties.button == true)
+            .toList();
+        expect(pillSemantics, hasLength(1));
+        expect(pillSemantics.single.properties.selected, isTrue);
+
+        // 2. 验证课表页顶栏：拖拽微偏与反复开合周次/更多菜单后恢复完整不透明度且零异常，
+        // 且 TactileSurfaceScope 内不包裹 FadeTransition（避免前景图层偏移）。
+        final model = buildModel();
+        model.hydrateForTest(schedule: sparseSchedule(), week: 1);
+        await tester.pumpWidget(wrap(SchedulePage(model: model)));
+        await tester.pumpAndSettle();
+
+        expect(
+          tester.widget<AppBar>(find.byType(AppBar)).clipBehavior,
+          Clip.none,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(TactileAppBar),
+            matching: find.byType(FadeTransition),
+          ),
+          findsNothing,
+        );
+
+        final nextBtn = find.widgetWithIcon(
+          TactileIconButton,
+          Icons.chevron_right_rounded,
+        );
+        final gesture = await tester.startGesture(tester.getCenter(nextBtn));
+        await tester.pump(const Duration(milliseconds: 40));
+        await gesture.moveBy(const Offset(18, 8));
+        await tester.pump();
+        await gesture.up();
+        await tester.pumpAndSettle();
+
+        final weekTrigger = find.descendant(
+          of: find.byType(TactileAppBar),
+          matching: find.text('第 1 周'),
+        );
+        await tester.tap(weekTrigger);
+        await tester.pumpAndSettle();
+        expect(
+          TactileSurfaceButton.debugMorphOpacityOf(tester.element(weekTrigger)),
+          closeTo(0.0, 0.01),
+        );
+        await tester.tapAt(const Offset(12, 12));
+        await tester.pumpAndSettle();
+        expect(
+          TactileSurfaceButton.debugMorphOpacityOf(tester.element(weekTrigger)),
+          1.0,
+        );
+
+        await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+        await tester.pumpAndSettle();
+        expect(find.text('校准当前周次'), findsOneWidget);
+        expect(
+          TactileSurfaceButton.debugMorphOpacityOf(
+            tester.element(find.byIcon(Icons.more_horiz_rounded)),
+          ),
+          closeTo(0.0, 0.01),
+        );
+        await tester.tapAt(const Offset(12, 12));
+        await tester.pumpAndSettle();
+        expect(
+          TactileSurfaceButton.debugMorphOpacityOf(
+            tester.element(find.byIcon(Icons.more_horiz_rounded)),
+          ),
+          1.0,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
 
     testWidgets(
       'MenuAnchorHandle 点对点下拉交接与形变淡出、PageInteractionScope 失活门控、禁用操作按钮语义与 TickerMode 立即收敛',
@@ -1794,4 +1835,58 @@ class _DisposeNotifyHelperState extends State<_DisposeNotifyHelper> {
 
   @override
   Widget build(BuildContext context) => const SizedBox.shrink();
+}
+
+class _RecordingPaintingContext extends PaintingContext {
+  _RecordingPaintingContext(
+    super.containerLayer,
+    super.estimatedBounds,
+    this._canvas,
+  );
+
+  final Canvas _canvas;
+
+  @override
+  Canvas get canvas => _canvas;
+
+  void finish() => stopRecordingIfNeeded();
+}
+
+class _RecordingCanvas implements Canvas {
+  _RecordingCanvas._(this._recorder, this._inner, this._events);
+
+  factory _RecordingCanvas(List<String> events) {
+    final recorder = PictureRecorder();
+    return _RecordingCanvas._(recorder, Canvas(recorder), events);
+  }
+
+  final PictureRecorder _recorder;
+  final Canvas _inner;
+  final List<String> _events;
+
+  void finish() {
+    _recorder.endRecording().dispose();
+  }
+
+  @override
+  void drawRRect(RRect rrect, Paint paint) {
+    if (paint.maskFilter != null) {
+      _events.add('shadow');
+    } else if (paint.color == Colors.white) {
+      _events.add('surface');
+    }
+    _inner.drawRRect(rrect, paint);
+  }
+
+  @override
+  int getSaveCount() => _inner.getSaveCount();
+
+  @override
+  Rect getLocalClipBounds() => _inner.getLocalClipBounds();
+
+  @override
+  Rect getDestinationClipBounds() => _inner.getDestinationClipBounds();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }

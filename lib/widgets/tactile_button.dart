@@ -5,7 +5,8 @@
 ///  - 单 [Ticker] 懒创建物理引擎（静止态 0 Ticker、0 AnimationController、0 路由/滚动订阅）；
 ///  - 仅通过 `interaction_scope.dart` 的 [MenuAnchorHandle] / [PageInteractionScope] 与菜单协作，
 ///    零模块级全局单例、零 `ModalRoute.of(context)` 订阅泄漏；
-///  - 彻底移除 `TactileSurfaceScope` 全顶栏劫持，纯白按钮采用轻柔 `blurRadius: 8` 阴影直绘。
+///  - 组内相邻 `elevated` 纯白按钮经 [TactileSurfaceScope]（内置于 [TactileAppBar] 等容器）
+///    统一四层合绘（底板文字 → 全部阴影 → 全部纯白填充 → 全部前景），消除相邻模糊阴影压盖与分层感。
 library;
 
 import 'dart:async' show Timer;
@@ -22,6 +23,7 @@ import 'package:flutter/gestures.dart'
         kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
+import 'package:flutter/rendering.dart' show PipelineOwner, RenderProxyBox;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, Ticker;
 
 import '../src/route_settled.dart'
@@ -51,19 +53,29 @@ typedef TactileMenuTrigger = void Function(
 ///  - [transparent]：外层仅保留触控缩放手感，不绘制额外底色与阴影（如彩色 FAB、[TactileActionButton]）。
 enum TactileSurfaceStyle { elevated, tinted, transparent }
 
+const double _kElevatedShadowBlurRadius = 8.0;
+// 与 BoxShadow.convertRadiusToSigma(8.0) 一致：8.0 * 0.57735 + 0.5。
+const double _kElevatedShadowBlurSigma =
+    _kElevatedShadowBlurRadius * 0.57735 + 0.5;
+const MaskFilter _kElevatedShadowMaskFilter = MaskFilter.blur(
+  BlurStyle.normal,
+  _kElevatedShadowBlurSigma,
+);
+const Offset _kElevatedShadowOffset = Offset(0, 2);
+
 const List<BoxShadow> _kElevatedEnabledShadows = <BoxShadow>[
   BoxShadow(
     color: Color.fromRGBO(0, 0, 0, 0.045),
-    blurRadius: 8,
-    offset: Offset(0, 2),
+    blurRadius: _kElevatedShadowBlurRadius,
+    offset: _kElevatedShadowOffset,
   ),
 ];
 
 const List<BoxShadow> _kElevatedDisabledShadows = <BoxShadow>[
   BoxShadow(
     color: Color.fromRGBO(0, 0, 0, 0.02),
-    blurRadius: 8,
-    offset: Offset(0, 2),
+    blurRadius: _kElevatedShadowBlurRadius,
+    offset: _kElevatedShadowOffset,
   ),
 ];
 
@@ -869,11 +881,32 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     }
 
     final style = widget.effectiveSurfaceStyle;
-    if (style != TactileSurfaceStyle.transparent) {
+    final hasMenuTrigger = _hasMenuTrigger;
+    final coordinator = style == TactileSurfaceStyle.elevated
+        ? _TactileSurfaceScopeInherited.maybeOf(context)
+        : null;
+    final morphOpacityAnim = hasMenuTrigger
+        ? (_morphOpacityAnim ??= _MutableValueAnimation(1.0))
+        : null;
+
+    if (coordinator != null) {
+      // 处于 TactileSurfaceScope 内时，将阴影、纯白填充与前景统一交给外层四层合绘：
+      // 1) 避免相邻按钮的模糊阴影压在彼此白底上造成视觉分层；
+      // 2) 直接把 morphOpacityAnim 交给 Slot 监听，菜单隐退期间 0 rebuild 且不包裹
+      //    FadeTransition（避免 RenderAnimatedOpacity 动态 isRepaintBoundary 引起前景偏移）。
+      content = _TactileSurfaceSlotWidget(
+        coordinator: coordinator,
+        borderRadius: radius,
+        textDirection: Directionality.maybeOf(context) ?? TextDirection.ltr,
+        surfaceColor: scheme.surfaceContainerLowest,
+        interactive: _interactive,
+        morphOpacityListenable: morphOpacityAnim,
+        child: content,
+      );
+    } else if (style != TactileSurfaceStyle.transparent) {
       final BoxDecoration decoration;
       switch (style) {
         case TactileSurfaceStyle.elevated:
-          // 纯白按钮 + 轻柔模糊阴影（无外描边），保留单层直绘、零 TactileSurfaceScope 劫持。
           decoration = BoxDecoration(
             color: scheme.surfaceContainerLowest,
             borderRadius: radius,
@@ -893,8 +926,6 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
       }
       content = DecoratedBox(decoration: decoration, child: content);
     }
-
-    final hasMenuTrigger = _hasMenuTrigger;
 
     // 静态表面与子内容作为 child 透传，动画帧仅更新单一 Transform 矩阵，零内容 rebuild。
     Widget surface = AnimatedBuilder(
@@ -930,11 +961,8 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
       child: content,
     );
 
-    if (hasMenuTrigger) {
-      surface = FadeTransition(
-        opacity: _morphOpacityAnim ??= _MutableValueAnimation(1.0),
-        child: surface,
-      );
+    if (hasMenuTrigger && coordinator == null) {
+      surface = FadeTransition(opacity: morphOpacityAnim!, child: surface);
     }
 
     final hasSelfHandler = widget.onTap != null || hasMenuTrigger;
@@ -1316,7 +1344,352 @@ class TactileActionButton extends StatelessWidget {
   }
 }
 
-/// 解除默认 56dp 硬裁剪的顶栏容器（内部保留原生 [AppBar]，经 [RepaintBoundary] 隔离正文重绘）。
+/// 为相邻 `elevated` 纯白按钮统一分四层合绘的局部作用域组件（自带重绘边界）：
+///   1. 底层背景与静态标题文字（如顶栏标题）；
+///   2. 组内全部 `elevated` 按钮阴影（低于全部白底，彼此永不压到对方表面产生视觉分层）；
+///   3. 组内全部 `elevated` 按钮纯白填充（按压放大 / 微拖拽重叠时自然同色融合）；
+///   4. 组内全部按钮前景图标与文字（按固定顺序清晰绘制在纯白填充之上）。
+class TactileSurfaceScope extends StatefulWidget {
+  const TactileSurfaceScope({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<TactileSurfaceScope> createState() => _TactileSurfaceScopeState();
+}
+
+class _TactileSurfaceScopeState extends State<TactileSurfaceScope> {
+  final _TactileSurfaceCoordinator _coordinator = _TactileSurfaceCoordinator();
+
+  @override
+  Widget build(BuildContext context) {
+    return _TactileSurfaceScopeInherited(
+      coordinator: _coordinator,
+      child: _TactileSurfaceScopeRenderWidget(
+        coordinator: _coordinator,
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+class _TactileSurfaceCoordinator {
+  RenderObject? scopeRenderObject;
+  final List<_RenderTactileSurfaceSlot> frameSlots =
+      <_RenderTactileSurfaceSlot>[];
+
+  void registerFrameSlot(_RenderTactileSurfaceSlot slot) {
+    frameSlots.add(slot);
+  }
+
+  void markScopeNeedsPaint() {
+    final ro = scopeRenderObject;
+    if (ro != null && ro.debugDisposed != true && ro.attached) {
+      ro.markNeedsPaint();
+    }
+  }
+}
+
+class _TactileSurfaceScopeInherited extends InheritedWidget {
+  const _TactileSurfaceScopeInherited({
+    required this.coordinator,
+    required super.child,
+  });
+
+  final _TactileSurfaceCoordinator coordinator;
+
+  static _TactileSurfaceCoordinator? maybeOf(BuildContext context) {
+    return context
+        .dependOnInheritedWidgetOfExactType<_TactileSurfaceScopeInherited>()
+        ?.coordinator;
+  }
+
+  @override
+  bool updateShouldNotify(_TactileSurfaceScopeInherited oldWidget) =>
+      coordinator != oldWidget.coordinator;
+}
+
+class _TactileSurfaceScopeRenderWidget extends SingleChildRenderObjectWidget {
+  const _TactileSurfaceScopeRenderWidget({
+    required this.coordinator,
+    required super.child,
+  });
+
+  final _TactileSurfaceCoordinator coordinator;
+
+  @override
+  _RenderTactileSurfaceScope createRenderObject(BuildContext context) =>
+      _RenderTactileSurfaceScope(coordinator);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderTactileSurfaceScope renderObject,
+  ) {
+    renderObject.coordinator = coordinator;
+  }
+}
+
+class _RenderTactileSurfaceScope extends RenderProxyBox {
+  _RenderTactileSurfaceScope(this._coordinator);
+
+  _TactileSurfaceCoordinator _coordinator;
+
+  set coordinator(_TactileSurfaceCoordinator value) {
+    if (identical(_coordinator, value)) return;
+    if (identical(_coordinator.scopeRenderObject, this)) {
+      _coordinator.scopeRenderObject = null;
+    }
+    _coordinator = value;
+    _coordinator.scopeRenderObject = this;
+    markNeedsPaint();
+  }
+
+  @override
+  bool get isRepaintBoundary => true;
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _coordinator.scopeRenderObject = this;
+  }
+
+  @override
+  void detach() {
+    if (identical(_coordinator.scopeRenderObject, this)) {
+      _coordinator.scopeRenderObject = null;
+    }
+    super.detach();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final slots = _coordinator.frameSlots;
+    slots.clear();
+    try {
+      // 第 1 层：普通背景与静态标题文字（组内按钮在此时仅登记顺序、跳过直接绘制）。
+      super.paint(context, offset);
+      if (slots.isEmpty) return;
+
+      final entries = <(_RenderTactileSurfaceSlot, Matrix4)>[];
+      for (final slot in slots) {
+        if (!slot.attached || !slot.hasSize || slot.size.isEmpty) continue;
+        if (slot.morphOpacity <= 0.001) continue;
+        entries.add((slot, slot.getTransformTo(this)));
+      }
+      if (entries.isEmpty) return;
+
+      final canvas = context.canvas;
+      // 第 2 层：全部按钮的轻柔模糊阴影（低于所有白底，彻底消除相邻阴影压盖）。
+      for (final (slot, matrix) in entries) {
+        canvas.save();
+        canvas.translate(offset.dx, offset.dy);
+        canvas.transform(matrix.storage);
+        slot.paintShadows(canvas);
+        canvas.restore();
+      }
+
+      // 第 3 层：全部按钮的纯白底面（同色重叠时无缝融合）。
+      for (final (slot, matrix) in entries) {
+        canvas.save();
+        canvas.translate(offset.dx, offset.dy);
+        canvas.transform(matrix.storage);
+        slot.paintSurface(canvas);
+        canvas.restore();
+      }
+
+      // 第 4 层：固定顺序的按钮前景（图标与文字）。
+      for (final (slot, matrix) in entries) {
+        context.pushTransform(slot.needsCompositing, offset, matrix, (
+          PaintingContext innerContext,
+          Offset innerOffset,
+        ) {
+          final opacity = slot.morphOpacity;
+          if (opacity < 0.999) {
+            innerContext.canvas.saveLayer(
+              innerOffset & slot.size,
+              Paint()
+                ..color = Color.fromARGB(
+                  (opacity * 255).round().clamp(0, 255),
+                  255,
+                  255,
+                  255,
+                ),
+            );
+            slot.paintForeground(innerContext, innerOffset);
+            innerContext.canvas.restore();
+          } else {
+            slot.paintForeground(innerContext, innerOffset);
+          }
+        });
+      }
+    } finally {
+      slots.clear();
+    }
+  }
+}
+
+class _TactileSurfaceSlotWidget extends SingleChildRenderObjectWidget {
+  const _TactileSurfaceSlotWidget({
+    required this.coordinator,
+    required this.borderRadius,
+    required this.textDirection,
+    required this.surfaceColor,
+    required this.interactive,
+    required this.morphOpacityListenable,
+    required super.child,
+  });
+
+  final _TactileSurfaceCoordinator coordinator;
+  final BorderRadius borderRadius;
+  final TextDirection textDirection;
+  final Color surfaceColor;
+  final bool interactive;
+  final ValueListenable<double>? morphOpacityListenable;
+
+  @override
+  _RenderTactileSurfaceSlot createRenderObject(BuildContext context) {
+    return _RenderTactileSurfaceSlot(
+      coordinator,
+      borderRadius,
+      textDirection,
+      surfaceColor,
+      interactive,
+      morphOpacityListenable,
+    );
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderTactileSurfaceSlot renderObject,
+  ) {
+    renderObject
+      ..coordinator = coordinator
+      ..borderRadius = borderRadius
+      ..textDirection = textDirection
+      ..surfaceColor = surfaceColor
+      ..interactive = interactive
+      ..morphOpacityListenable = morphOpacityListenable;
+  }
+}
+
+class _RenderTactileSurfaceSlot extends RenderProxyBox {
+  _RenderTactileSurfaceSlot(
+    this._coordinator,
+    this._borderRadius,
+    this._textDirection,
+    this._surfaceColor,
+    this._interactive,
+    this._morphOpacityListenable,
+  );
+
+  _TactileSurfaceCoordinator _coordinator;
+  set coordinator(_TactileSurfaceCoordinator value) {
+    if (identical(_coordinator, value)) return;
+    _coordinator = value;
+    markNeedsPaint();
+  }
+
+  BorderRadius _borderRadius;
+  set borderRadius(BorderRadius value) {
+    if (_borderRadius == value) return;
+    _borderRadius = value;
+    markNeedsPaint();
+  }
+
+  TextDirection _textDirection;
+  set textDirection(TextDirection value) {
+    if (_textDirection == value) return;
+    _textDirection = value;
+    markNeedsPaint();
+  }
+
+  Color _surfaceColor;
+  set surfaceColor(Color value) {
+    if (_surfaceColor == value) return;
+    _surfaceColor = value;
+    markNeedsPaint();
+  }
+
+  bool _interactive;
+  set interactive(bool value) {
+    if (_interactive == value) return;
+    _interactive = value;
+    markNeedsPaint();
+  }
+
+  ValueListenable<double>? _morphOpacityListenable;
+  set morphOpacityListenable(ValueListenable<double>? value) {
+    if (identical(_morphOpacityListenable, value)) return;
+    if (attached) {
+      _morphOpacityListenable?.removeListener(_onMorphOpacityChanged);
+    }
+    _morphOpacityListenable = value;
+    if (attached) {
+      _morphOpacityListenable?.addListener(_onMorphOpacityChanged);
+    }
+    markNeedsPaint();
+  }
+
+  double get morphOpacity => _morphOpacityListenable?.value ?? 1.0;
+
+  void _onMorphOpacityChanged() {
+    markNeedsPaint();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _morphOpacityListenable?.addListener(_onMorphOpacityChanged);
+  }
+
+  @override
+  void detach() {
+    _morphOpacityListenable?.removeListener(_onMorphOpacityChanged);
+    _coordinator.markScopeNeedsPaint();
+    super.detach();
+  }
+
+  @override
+  void markNeedsPaint() {
+    super.markNeedsPaint();
+    _coordinator.markScopeNeedsPaint();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    _coordinator.registerFrameSlot(this);
+  }
+
+  RRect _resolvedRRect() =>
+      _borderRadius.resolve(_textDirection).toRRect(Offset.zero & size);
+
+  void paintShadows(Canvas canvas) {
+    final baseAlpha = _interactive ? 0.045 : 0.02;
+    final opacity = morphOpacity;
+    final paint = Paint()
+      ..color = Color.fromRGBO(0, 0, 0, baseAlpha * opacity)
+      ..maskFilter = _kElevatedShadowMaskFilter;
+    canvas.drawRRect(_resolvedRRect().shift(_kElevatedShadowOffset), paint);
+  }
+
+  void paintSurface(Canvas canvas) {
+    final opacity = morphOpacity;
+    final paint = Paint()
+      ..color = opacity < 0.999
+          ? _surfaceColor.withValues(alpha: _surfaceColor.a * opacity)
+          : _surfaceColor;
+    canvas.drawRRect(_resolvedRRect(), paint);
+  }
+
+  void paintForeground(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+  }
+}
+
+/// 统一带阴影按钮四层合绘且解除默认 56dp 硬裁剪的顶栏容器（内部保留原生 [AppBar]，
+/// 并由 [TactileSurfaceScope] 自身作为重绘边界隔离正文重绘）。
 class TactileAppBar extends StatelessWidget implements PreferredSizeWidget {
   const TactileAppBar({
     super.key,
@@ -1348,7 +1721,7 @@ class TactileAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   @override
   Widget build(BuildContext context) {
-    return RepaintBoundary(
+    return TactileSurfaceScope(
       child: AppBar(
         leading: leading,
         title: title,

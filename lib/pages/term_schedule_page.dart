@@ -693,78 +693,82 @@ class _CompactWeekControl extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return FittedBox(
-      fit: BoxFit.scaleDown,
-      alignment: Alignment.centerLeft,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          TactileIconButton(
-            icon: const Icon(Icons.chevron_left_rounded),
-            tooltip: '上一周',
-            onPressed: week > 1 ? () => onGoToWeek(week - 1) : null,
-          ),
-          const SizedBox(width: 2),
-          TactileSurfaceButton(
-            key: const ValueKey<String>('term-week-picker-button'),
-            minSize: const Size(0, 34),
-            borderRadius: BorderRadius.circular(17),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            onMenuOpen: (anchorContext, dragPointer) => showAppMenu<int>(
-              context: anchorContext,
-              maxHeight: 320,
-              anchorRadius: 17,
-              minWidth: 0,
-              centerHorizontally: true,
-              dragPointer: dragPointer,
-              items: <AppMenuItem<int>>[
-                for (var w = 1; w <= maxWeek; w++)
-                  AppMenuItem<int>(
-                    value: w,
-                    label: '第 $w 周',
-                    selected: w == week,
-                    trailing: w == week
-                        ? Icon(
-                            Icons.check_rounded,
-                            size: 16,
-                            color: Theme.of(anchorContext).colorScheme.primary,
-                          )
-                        : null,
-                  ),
-              ],
-              onSelected: onGoToWeek,
+    return TactileSurfaceScope(
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            TactileIconButton(
+              icon: const Icon(Icons.chevron_left_rounded),
+              tooltip: '上一周',
+              onPressed: week > 1 ? () => onGoToWeek(week - 1) : null,
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  '第 $week 周',
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w500,
+            const SizedBox(width: 2),
+            TactileSurfaceButton(
+              key: const ValueKey<String>('term-week-picker-button'),
+              minSize: const Size(0, 34),
+              borderRadius: BorderRadius.circular(17),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              onMenuOpen: (anchorContext, dragPointer) => showAppMenu<int>(
+                context: anchorContext,
+                maxHeight: 320,
+                anchorRadius: 17,
+                minWidth: 0,
+                centerHorizontally: true,
+                dragPointer: dragPointer,
+                items: <AppMenuItem<int>>[
+                  for (var w = 1; w <= maxWeek; w++)
+                    AppMenuItem<int>(
+                      value: w,
+                      label: '第 $w 周',
+                      selected: w == week,
+                      trailing: w == week
+                          ? Icon(
+                              Icons.check_rounded,
+                              size: 16,
+                              color: Theme.of(anchorContext)
+                                  .colorScheme
+                                  .primary,
+                            )
+                          : null,
+                    ),
+                ],
+                onSelected: onGoToWeek,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    '第 $week 周',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
-                ),
-                Text(
-                  ' / 共 $maxWeek 周',
-                  style: theme.textTheme.bodySmall?.copyWith(
+                  Text(
+                    ' / 共 $maxWeek 周',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.hintColor,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  Icon(
+                    Icons.arrow_drop_down_rounded,
+                    size: 18,
                     color: theme.hintColor,
                   ),
-                ),
-                const SizedBox(width: 2),
-                Icon(
-                  Icons.arrow_drop_down_rounded,
-                  size: 18,
-                  color: theme.hintColor,
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 2),
-          TactileIconButton(
-            icon: const Icon(Icons.chevron_right_rounded),
-            tooltip: '下一周',
-            onPressed: week < maxWeek ? () => onGoToWeek(week + 1) : null,
-          ),
-        ],
+            const SizedBox(width: 2),
+            TactileIconButton(
+              icon: const Icon(Icons.chevron_right_rounded),
+              tooltip: '下一周',
+              onPressed: week < maxWeek ? () => onGoToWeek(week + 1) : null,
+            ),
+          ],
+        ),
       ),
     );
   }

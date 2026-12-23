@@ -1625,7 +1625,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         'lib/pages/home_shell.dart',
       ];
       final legacySingletonPattern = RegExp(
-        r'\b(?:_activeInstances|_activeSession|activeAppMenuMorph|activeTactileDragStart|handoffClosingSession|TactileSurfaceScope)\b',
+        r'\b(?:_activeInstances|_activeSession|activeAppMenuMorph|activeTactileDragStart|handoffClosingSession)\b',
       );
 
       final violations = <String>[];
