@@ -149,5 +149,119 @@ void main() {
       expect(summary.courses.single.aliasNames, <String>['离散数学(习题)']);
       expect(summary.courses.single.slots.length, 2);
     });
+
+    test('考核方式归一化：过滤「未安排」占位词并固定排序多有效值，杜绝倒序分裂', () {
+      const schedule = Schedule(
+        termId: '2026-2027-1',
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[
+          // 课程 A：先「未安排」后「考试」 -> 应收敛为「考试」
+          ScheduleEntry(
+            id: 'a1',
+            name: '大学物理',
+            day: 1,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[1, 2],
+            courseCode: 'P001',
+            examMethod: '未安排',
+          ),
+          ScheduleEntry(
+            id: 'a2',
+            name: '大学物理',
+            day: 3,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[1, 2],
+            courseCode: 'P001',
+            examMethod: '考试',
+          ),
+          // 课程 B：先「考试」后「未安排」 -> 应收敛为「考试」
+          ScheduleEntry(
+            id: 'b1',
+            name: '高等数学',
+            day: 2,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[1, 2],
+            courseCode: 'P002',
+            examMethod: '考试',
+          ),
+          ScheduleEntry(
+            id: 'b2',
+            name: '高等数学',
+            day: 4,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[1, 2],
+            courseCode: 'P002',
+            examMethod: '未安排',
+          ),
+          // 课程 C：全部都是「未安排」 -> 归入未安排（examMethod 为空）
+          ScheduleEntry(
+            id: 'c1',
+            name: '体育',
+            day: 5,
+            startPeriod: 3,
+            endPeriod: 4,
+            weeks: <int>[1, 2],
+            courseCode: 'P003',
+            examMethod: '未安排',
+          ),
+          // 课程 D / E：同时有「考试」「考查」但先后顺序相反 -> 统一固定序不分裂
+          ScheduleEntry(
+            id: 'd1',
+            name: '混合课1',
+            day: 1,
+            startPeriod: 5,
+            endPeriod: 6,
+            weeks: <int>[1],
+            courseCode: 'P004',
+            examMethod: '考试',
+          ),
+          ScheduleEntry(
+            id: 'd2',
+            name: '混合课1',
+            day: 2,
+            startPeriod: 5,
+            endPeriod: 6,
+            weeks: <int>[1],
+            courseCode: 'P004',
+            examMethod: '考查',
+          ),
+          ScheduleEntry(
+            id: 'e1',
+            name: '混合课2',
+            day: 3,
+            startPeriod: 5,
+            endPeriod: 6,
+            weeks: <int>[1],
+            courseCode: 'P005',
+            examMethod: '考查',
+          ),
+          ScheduleEntry(
+            id: 'e2',
+            name: '混合课2',
+            day: 4,
+            startPeriod: 5,
+            endPeriod: 6,
+            weeks: <int>[1],
+            courseCode: 'P005',
+            examMethod: '考试',
+          ),
+        ],
+      );
+
+      final summary = groupTermCourses(schedule);
+      expect(summary.courseCount, 5);
+      expect(summary.courses[0].examMethod, '考试');
+      expect(summary.courses[1].examMethod, '考试');
+      expect(summary.courses[2].examMethod, '');
+      expect(summary.courses[3].examMethod, summary.courses[4].examMethod);
+      expect(summary.unmarkedExamCount, 1);
+      expect(summary.examMethodCounts['考试'], 2);
+      expect(summary.examMethodCounts[summary.courses[3].examMethod], 2);
+      expect(summary.examMethodCounts.length, 2);
+    });
   });
 }

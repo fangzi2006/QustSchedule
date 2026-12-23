@@ -633,20 +633,9 @@ class _ControlBar extends StatelessWidget {
         valueListenable: viewMode,
         builder: (context, mode, _) => Row(
           children: <Widget>[
-            SchedulePillSwitch(
-              leftLabel: '课表',
-              rightLabel: '课程',
-              leftIcon: Icons.calendar_view_week_rounded,
-              rightIcon: Icons.menu_book_rounded,
-              isRightSelected: mode == _TermViewMode.courses,
-              onChanged: (isCourses) => onModeChanged(
-                isCourses ? _TermViewMode.courses : _TermViewMode.week,
-              ),
-            ),
-            const SizedBox(width: 8),
             Expanded(
               child: Align(
-                alignment: Alignment.centerRight,
+                alignment: Alignment.centerLeft,
                 child: ListenableBuilder(
                   listenable: controller,
                   builder: (context, _) {
@@ -672,6 +661,17 @@ class _ControlBar extends StatelessWidget {
                 ),
               ),
             ),
+            const SizedBox(width: 8),
+            SchedulePillSwitch(
+              leftLabel: '课表',
+              rightLabel: '课程',
+              leftIcon: Icons.calendar_view_week_rounded,
+              rightIcon: Icons.menu_book_rounded,
+              isRightSelected: mode == _TermViewMode.courses,
+              onChanged: (isCourses) => onModeChanged(
+                isCourses ? _TermViewMode.courses : _TermViewMode.week,
+              ),
+            ),
           ],
         ),
       ),
@@ -695,7 +695,7 @@ class _CompactWeekControl extends StatelessWidget {
     final theme = Theme.of(context);
     return FittedBox(
       fit: BoxFit.scaleDown,
-      alignment: Alignment.centerRight,
+      alignment: Alignment.centerLeft,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
@@ -1410,7 +1410,7 @@ class _TermCourseListView extends StatelessWidget {
       for (final entry in summary.examMethodCounts.entries)
         (key: entry.key, label: entry.key, count: entry.value),
       if (summary.unmarkedExamCount > 0)
-        (key: _kFilterUnmarked, label: '未标注', count: summary.unmarkedExamCount),
+        (key: _kFilterUnmarked, label: '未安排', count: summary.unmarkedExamCount),
     ];
   }
 }
@@ -1427,7 +1427,7 @@ class _CourseSummaryCard extends StatelessWidget {
 
     final methodSummary = <String>[
       for (final e in summary.examMethodCounts.entries) '${e.key} ${e.value}',
-      if (summary.unmarkedExamCount > 0) '未标注 ${summary.unmarkedExamCount}',
+      if (summary.unmarkedExamCount > 0) '未安排 ${summary.unmarkedExamCount}',
     ];
 
     return Card(
@@ -1582,20 +1582,24 @@ class _GroupedCourseCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () => showGroupedCourseDetails(context, course: course),
-        // 使用 Stack + Positioned 绘制左侧主题色带，完全消除 IntrinsicHeight 双趟布局开销。
+        // 紧凑内缩圆头胶囊色条：距左缘 7dp、上下留白 12dp 避开 20dp 卡片大圆角，
+        // 既不占过多横宽又无硬裁切毛刺，且保留 Stack 单趟布局零 IntrinsicHeight 开销。
         child: Stack(
           children: <Widget>[
             Positioned(
-              left: 0,
-              top: 0,
-              bottom: 0,
-              width: 4.5,
-              child: ColoredBox(
-                color: palette.foreground.withValues(alpha: 0.72),
+              left: 7,
+              top: 12,
+              bottom: 12,
+              width: 3.5,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: palette.foreground.withValues(alpha: 0.72),
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                ),
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(17.5, 12, 14, 12),
+              padding: const EdgeInsets.fromLTRB(19, 12, 12, 12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -1624,54 +1628,52 @@ class _GroupedCourseCard extends StatelessWidget {
                       ),
                     ),
                   ],
-                  if (teacherWeekParts.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 4),
+                  if (teacherWeekParts.isNotEmpty ||
+                      course.slots.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 5),
                     Row(
                       children: <Widget>[
-                        Icon(
-                          Icons.person_outline_rounded,
-                          size: 13.5,
-                          color: theme.hintColor,
-                        ),
-                        const SizedBox(width: 4),
-                        Expanded(
-                          child: Text(
-                            teacherWeekParts.join(' · '),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.hintColor,
+                        if (teacherWeekParts.isNotEmpty) ...<Widget>[
+                          Icon(
+                            Icons.person_outline_rounded,
+                            size: 13.5,
+                            color: theme.hintColor,
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              teacherWeekParts.join(' · '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.hintColor,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                  ],
-                  if (course.slots.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 8),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerHighest.withValues(
-                          alpha: 0.35,
-                        ),
-                        borderRadius: BorderRadius.circular(AppRadius.small),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          for (
-                            var i = 0;
-                            i < course.slots.length;
-                            i++
-                          ) ...<Widget>[
-                            if (i > 0) const SizedBox(height: 4),
-                            _SlotLine(slot: course.slots[i]),
-                          ],
+                        ] else
+                          const Spacer(),
+                        if (course.slots.isNotEmpty) ...<Widget>[
+                          const SizedBox(width: 8),
+                          SelectionContainer.disabled(
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Text(
+                                  '${course.slots.length}段',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: theme.hintColor,
+                                  ),
+                                ),
+                                Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 15,
+                                  color: theme.hintColor,
+                                ),
+                              ],
+                            ),
+                          ),
                         ],
-                      ),
+                      ],
                     ),
                   ],
                 ],
@@ -1679,30 +1681,6 @@ class _GroupedCourseCard extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _SlotLine extends StatelessWidget {
-  const _SlotLine({required this.slot});
-
-  final GroupedCourseSlot slot;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final parts = <String>[
-      '周${kDayLabels[slot.day - 1]} 第 ${slot.startPeriod}-${slot.endPeriod} 节',
-      if (slot.weeksLabel.isNotEmpty) slot.weeksLabel,
-      if (slot.location.isNotEmpty) slot.location,
-    ];
-    return Text(
-      parts.join(' · '),
-      style: theme.textTheme.labelSmall?.copyWith(
-        color: scheme.onSurface.withValues(alpha: 0.82),
-        height: 1.35,
       ),
     );
   }
@@ -1752,7 +1730,7 @@ class _ExamMethodBadge extends StatelessWidget {
   ) {
     if (value.isEmpty) {
       return (
-        '考核未标注',
+        '未安排',
         scheme.surfaceContainerHighest.withValues(alpha: 0.55),
         scheme.onSurfaceVariant,
       );

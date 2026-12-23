@@ -9,6 +9,9 @@ import 'package:zf_academic/zf_academic.dart';
 
 final RegExp _creditsNumberRe = RegExp(r'\d+(?:\.\d+)?');
 
+/// 正方教务未录入考核方式时的占位文案（同课程存在有效考核方式时忽略该占位词）。
+const String _unscheduledExamPlaceholder = '未安排';
+
 /// 将升序/无序周次列表压缩为紧凑中文区间（如 `[1,2,3,4,6,8]` → `1-4, 6, 8 周`）。
 String formatCompressedWeeks(List<int> weeks) {
   if (weeks.isEmpty) return '';
@@ -252,7 +255,9 @@ TermCourseSummary groupTermCourses(Schedule schedule) {
       final n = entry.name.trim();
       if (n.isNotEmpty) names.add(n);
       final exam = entry.examMethod?.trim() ?? '';
-      if (exam.isNotEmpty) examMethods.add(exam);
+      if (exam.isNotEmpty && exam != _unscheduledExamPlaceholder) {
+        examMethods.add(exam);
+      }
       final nature = entry.courseNature?.trim() ?? '';
       if (nature.isNotEmpty) courseNatures.add(nature);
       final teacher = entry.teacher?.trim() ?? '';
@@ -321,13 +326,15 @@ TermCourseSummary groupTermCourses(Schedule schedule) {
         ? List<String>.unmodifiable(nameList.sublist(1))
         : const <String>[];
 
+    final sortedExamMethods = examMethods.toList()..sort();
+
     courses.add(
       GroupedTermCourse(
         groupKey: key,
         courseCode: courseCode,
         name: primaryName,
         aliasNames: aliasNames,
-        examMethod: examMethods.join(' / '),
+        examMethod: sortedExamMethods.join(' / '),
         courseNature: courseNatures.join(' / '),
         creditsText: creditsText,
         creditsValue: creditsValue,

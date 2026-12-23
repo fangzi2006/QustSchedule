@@ -263,7 +263,7 @@ class _GroupedCourseDetailSheet extends StatelessWidget {
     final rows = <(String, String)>[
       if (course.courseCode.isNotEmpty) ('课程号', course.courseCode),
       if (course.aliasNames.isNotEmpty) ('关联课名', course.aliasNames.join(' / ')),
-      ('考核方式', course.examMethod.isNotEmpty ? course.examMethod : '教务未标注'),
+      ('考核方式', course.examMethod.isNotEmpty ? course.examMethod : '未安排'),
       if (course.courseNature.isNotEmpty) ('课程性质', course.courseNature),
       if (course.creditsText.isNotEmpty) ('学分', course.creditsText),
       if (course.teachers.isNotEmpty) ('任课教师', course.teachers.join('、')),

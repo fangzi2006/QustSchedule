@@ -126,12 +126,17 @@ void main() {
 
       expect(find.byType(TermSchedulePage), findsOneWidget);
 
-      // 2. 周课表视图：显示周次与星期，不显示任何日期或「今」按钮
+      // 2. 周课表视图：周次条在左、课表/课程切换在右；无任何日期或「今」按钮
       expect(find.text('第 1 周'), findsOneWidget);
       expect(find.text('周一'), findsOneWidget);
       expect(find.text('今'), findsNothing);
       expect(find.text('校准周次'), findsNothing);
       expect(find.textContaining('数据结构'), findsWidgets);
+      final weekPickerRect = tester.getRect(
+        find.byKey(const ValueKey<String>('term-week-picker-button')),
+      );
+      final coursesSwitchRect = tester.getRect(find.text('课程'));
+      expect(weekPickerRect.left, lessThan(coursesSwitchRect.left));
 
       // 点开课程块只读详情应显示考核方式与课程性质（无编辑/隐藏按钮）
       await tester.tap(find.textContaining('数据结构').first);
@@ -142,12 +147,14 @@ void main() {
       await tester.tapAt(const Offset(10, 10));
       await tester.pumpAndSettle();
 
-      // 3. 切换到「课程」视图：按课程号归类（数据结构 2 段合并为 1 门）+ 显示考核方式与筛选
+      // 3. 切换到「课程」视图：按课程号归类（数据结构 2 段合并为 1 门）+ 精简卡片不摊开具体时段
       await tester.tap(find.text('课程'));
       await tester.pumpAndSettle();
 
       expect(find.text('课程号 CS201 · 4.0 学分 · 必修'), findsOneWidget);
       expect(find.text('课程号 GE102 · 1.5 学分 · 选修'), findsOneWidget);
+      expect(find.text('2段'), findsOneWidget);
+      expect(find.textContaining('周一 第 1-2 节'), findsNothing);
       expect(find.text('考试'), findsWidgets);
       expect(find.text('考查'), findsWidgets);
       expect(find.text('考核分布：考查 1 · 考试 1'), findsOneWidget);
