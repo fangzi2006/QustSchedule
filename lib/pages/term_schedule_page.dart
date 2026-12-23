@@ -1013,8 +1013,6 @@ class _TermWeekViewState extends State<_TermWeekView> {
           onOpenEntry: (item) => showEntryDetails(
             context,
             scheduleBlockEntryFromResolved(item),
-            week,
-            showThisWeekRow: true,
             showEntryId: false,
           ),
         ),
@@ -1151,7 +1149,6 @@ class _TermWeekViewState extends State<_TermWeekView> {
     required double rowHeight,
   }) {
     final model = widget.model;
-    final week = widget.week;
     final cellWidth = math.max(24.0, dayWidth - 4);
     final placements = computeWeekBlockPlacements(
       resolved,
@@ -1200,8 +1197,6 @@ class _TermWeekViewState extends State<_TermWeekView> {
                   onPick: (picked) => showEntryDetails(
                     context,
                     scheduleBlockEntryFromResolved(picked),
-                    week,
-                    showThisWeekRow: true,
                     showEntryId: false,
                   ),
                 );
@@ -1209,8 +1204,6 @@ class _TermWeekViewState extends State<_TermWeekView> {
                 showEntryDetails(
                   context,
                   scheduleBlockEntryFromResolved(p.item),
-                  week,
-                  showThisWeekRow: true,
                   showEntryId: false,
                 );
               }

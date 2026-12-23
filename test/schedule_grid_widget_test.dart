@@ -813,7 +813,6 @@ void main() {
       expect(find.text('周次'), findsOneWidget);
       expect(find.text('1-2 周'), findsWidgets);
       expect(find.text('张老师'), findsNWidgets(2));
-      expect(find.text('本周'), findsOneWidget);
     });
 
     testWidgets('最小格子高度 + 系统字号放大：时间轴不溢出（黄黑条纹回归）', (tester) async {

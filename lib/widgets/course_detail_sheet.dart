@@ -109,19 +109,13 @@ String compressWeeks(List<int> weeks) {
 
 void showEntryDetails(
   BuildContext context,
-  ScheduleEntry entry,
-  int week, {
-  bool showThisWeekRow = true,
+  ScheduleEntry entry, {
   bool showEntryId = true,
 }) {
   showAppModalBottomSheet<void>(
     context: context,
-    builder: (context) => _CourseDetailSheet(
-      entry: entry,
-      week: week,
-      showThisWeekRow: showThisWeekRow,
-      showEntryId: showEntryId,
-    ),
+    builder: (context) =>
+        _CourseDetailSheet(entry: entry, showEntryId: showEntryId),
   );
 }
 
@@ -190,16 +184,9 @@ void showResolvedCourseDetails(
 }
 
 class _CourseDetailSheet extends StatelessWidget {
-  const _CourseDetailSheet({
-    required this.entry,
-    required this.week,
-    required this.showThisWeekRow,
-    required this.showEntryId,
-  });
+  const _CourseDetailSheet({required this.entry, required this.showEntryId});
 
   final ScheduleEntry entry;
-  final int week;
-  final bool showThisWeekRow;
   final bool showEntryId;
 
   @override
@@ -216,8 +203,6 @@ class _CourseDetailSheet extends StatelessWidget {
         '周${kDayLabels[entry.day - 1]} 第 ${entry.startPeriod}-${entry.endPeriod} 节',
       ),
       ('周次', entry.weeks.isEmpty ? '每周（未解析到周次）' : compressWeeks(entry.weeks)),
-      if (showThisWeekRow && entry.weeks.isNotEmpty)
-        ('本周', entry.weeks.contains(week) ? '上（第 $week 周）' : '不上'),
       if (entry.teacher != null) ('教师', entry.teacher!),
       if (entry.location != null) ('地点', entry.location!),
       if (examMethod.isNotEmpty) ('考核方式', examMethod),
@@ -579,7 +564,6 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
         '周次',
         item.originalWeeks.isEmpty ? '每周' : compressWeeks(item.originalWeeks),
       ),
-      ('本周', '上（第 ${item.week} 周）'),
       if (item.teacher.isNotEmpty) ('教师', item.teacher),
       if (item.location.isNotEmpty) ('地点', item.location),
       if (item.examMethod.isNotEmpty) ('考核方式', item.examMethod),

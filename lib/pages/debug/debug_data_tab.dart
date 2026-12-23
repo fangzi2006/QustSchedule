@@ -286,7 +286,7 @@ class _DataTabState extends State<_DataTab> {
                   '${entry.location ?? '-'} ${entry.teacher ?? '-'}',
                   style: const TextStyle(fontSize: 11),
                 ),
-                onTap: () => showEntryDetails(context, entry, selectedWeek),
+                onTap: () => showEntryDetails(context, entry),
               ),
             );
           }
