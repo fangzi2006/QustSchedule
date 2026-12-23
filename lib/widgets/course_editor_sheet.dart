@@ -1,7 +1,10 @@
 /// 统一课程编辑抽屉：严格对齐本软件纯白留白 + 细描边圆角 + 双列滚轮视觉体系。
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../src/app_model.dart';
 import '../src/route_settled.dart';
@@ -12,7 +15,11 @@ import '../theme/app_theme.dart';
 import 'app_bottom_sheet.dart';
 import 'app_snack_bar.dart';
 import 'course_detail_sheet.dart'
-    show compressWeeks, kDayLabels, resolveOfficialBase;
+    show
+        compressWeeks,
+        kDayLabels,
+        resolveOfficialBase,
+        resolveOfficialCourseBase;
 import 'semester_calendar_picker.dart';
 import 'tactile_button.dart';
 import 'time_wheel_picker.dart' show showPeriodRangeWheel;
@@ -118,17 +125,16 @@ class _OfficialCourseEditorSheetState
   }
 
   Future<void> _pickDate() async {
-    final termStart = widget.model.termStart;
+    final termStart = widget.model.scheduleState.termStart;
     if (termStart == null) return;
     final current = dateOf(termStart, _week, _day);
     final picked = await showSemesterDatePicker(
       context,
       initialDate: current,
       termStart: termStart,
-      maxWeek: widget.model.maxWeek,
+      maxWeek: widget.model.scheduleState.maxWeek,
       title: '选择上课日期',
-      hasCourseOnDate: (d) =>
-          widget.model.scheduleState.previewDay(d).count > 0,
+      hasCourseOnDate: widget.model.scheduleState.hasCourseOnDate,
     );
     if (picked == null || !mounted) return;
     final newWeek = weekOf(termStart, picked);
@@ -142,7 +148,7 @@ class _OfficialCourseEditorSheetState
       context,
       startPeriod: _startPeriod,
       endPeriod: _endPeriod,
-      maxSection: widget.model.gridSectionCount,
+      maxSection: widget.model.scheduleState.gridSectionCount,
     );
     if (picked == null || !mounted) return;
     _startPeriod = picked.start;
@@ -165,15 +171,25 @@ class _OfficialCourseEditorSheetState
       final existing = overlay.overlay.coursePatches
           .where((p) => p.courseUid == it.courseUid)
           .firstOrNull;
-      final baseName = existing?.baseName ?? rawBase.name;
-      final baseTeacher = existing?.baseTeacher ?? rawBase.teacher;
-      final baseLocation = existing?.baseLocation ?? rawBase.location;
+      final courseBase = resolveOfficialCourseBase(widget.model, it);
+      final baseName = existing?.baseName ?? courseBase.name;
+      final baseTeacher = existing?.baseTeacher ?? courseBase.teacher;
+      final baseLocation = existing?.baseLocation ?? courseBase.location;
+      final nameChanged = existing?.name != null
+          ? newName != baseName
+          : newName != rawBase.name;
+      final teacherChanged = existing?.teacher != null
+          ? newTeacher != baseTeacher
+          : newTeacher != rawBase.teacher;
+      final locationChanged = existing?.location != null
+          ? newLoc != baseLocation
+          : newLoc != rawBase.location;
       final patch = CoursePatch(
         id: existing?.id ?? overlay.generatePatchId('cp'),
         courseUid: it.courseUid,
-        name: newName != baseName ? newName : null,
-        teacher: newTeacher != baseTeacher ? newTeacher : null,
-        location: newLoc != baseLocation ? newLoc : null,
+        name: nameChanged ? newName : null,
+        teacher: teacherChanged ? newTeacher : null,
+        location: locationChanged ? newLoc : null,
         note: newNote.isEmpty ? null : newNote,
         baseName: baseName,
         baseTeacher: baseTeacher,
@@ -251,14 +267,15 @@ class _OfficialCourseEditorSheetState
       await overlay.removeCoursePatch(it.courseUid);
     }
     if (!mounted) return;
-    Navigator.of(context).pop();
+    final nav = Navigator.of(context);
     showAppSnackBar(context, message: '已还原为教务原样', aboveDock: true);
+    nav.pop();
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final termStart = widget.model.termStart;
+    final termStart = widget.model.scheduleState.termStart;
 
     return ScrollableBottomSheetFrame(
       child: Column(
@@ -416,13 +433,20 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
     _nameCtrl,
     _slotRevision,
   ]);
-  Map<int, List<({int day, String name})>> _occupiedByWeek =
-      const <int, List<({int day, String name})>>{};
-  Set<int> _occupiedWeeks = const <int>{};
-  bool _occupiedDirty = true;
-  bool _allWeeksWarmed = false;
+  final Map<int, List<({int day, String name})>> _occupiedByWeek =
+      <int, List<({int day, String name})>>{};
+  final Set<int> _occupiedWeeks = <int>{};
+  final Set<int> _computedWeeks = <int>{};
+  int _occupiedEpoch = 0;
+  int _warmCursor = 1;
+  bool _routeSettled = false;
+  bool _warmSliceScheduled = false;
   bool _showConflictDetails = false;
   RouteSettledHandle? _settleHandle;
+
+  /// 每帧分片预热周数上限与时间预算：避免落稳或切星期瞬间同步投影 20–52 个冷周。
+  static const int _warmChunkWeeks = 4;
+  static const int _warmBudgetMicros = 2000;
 
   bool get _isEditing => widget.initial != null;
 
@@ -430,7 +454,7 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
   void initState() {
     super.initState();
     final init = widget.initial;
-    final maxW = widget.model.maxWeek;
+    final maxW = widget.model.scheduleState.maxWeek;
     if (init != null) {
       _followDayOverride = init.followDayOverride;
       _days = <int>{init.day};
@@ -446,8 +470,11 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
       _days = <int>{widget.prefillDay ?? DateTime.now().weekday};
       final start = widget.prefillStartPeriod ?? 1;
       _startPeriod = start;
-      _endPeriod = (start + 1).clamp(start, widget.model.gridSectionCount);
-      final curWeek = widget.prefillWeek ?? widget.model.week;
+      _endPeriod = (start + 1).clamp(
+        start,
+        widget.model.scheduleState.gridSectionCount,
+      );
+      final curWeek = widget.prefillWeek ?? widget.model.scheduleState.week;
       _weeks = <int>{curWeek.clamp(1, maxW)};
       _nameCtrl = TextEditingController();
       _locationCtrl = TextEditingController();
@@ -464,16 +491,16 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
       context: context,
       isMounted: () => mounted,
       task: () {
-        if (_allWeeksWarmed) return;
-        _allWeeksWarmed = true;
-        _occupiedDirty = true;
-        _slotRevision.value++;
+        if (_routeSettled) return;
+        _routeSettled = true;
+        _scheduleWarmSlice();
       },
     );
   }
 
   @override
   void dispose() {
+    _occupiedEpoch++;
     _settleHandle?.cancel();
     _slotRevision.dispose();
     _nameCtrl.dispose();
@@ -483,18 +510,102 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
     super.dispose();
   }
 
+  void _invalidateOccupiedCache() {
+    _occupiedEpoch++;
+    _occupiedByWeek.clear();
+    _occupiedWeeks.clear();
+    _computedWeeks.clear();
+    _warmCursor = 1;
+    if (_routeSettled && _days.isNotEmpty) {
+      _scheduleWarmSlice();
+    }
+  }
+
+  /// 计算单个周次在当前 `(_days, _startPeriod, _endPeriod)` 下的冲突命中，返回是否新增占用标记。
+  bool _computeWeekOccupied(int week) {
+    if (_computedWeeks.contains(week)) return false;
+    _computedWeeks.add(week);
+    if (_days.isEmpty) return false;
+    final editId = widget.initial?.id;
+    final hits = <({int day, String name})>[
+      for (final other
+          in widget.model.scheduleState.resolvedWeekFor(week).items)
+        if ((editId == null || other.customCourseId != editId) &&
+            _days.contains(other.day) &&
+            !(other.endPeriod < _startPeriod || other.startPeriod > _endPeriod))
+          (day: other.day, name: other.name),
+    ];
+    if (hits.isNotEmpty) {
+      _occupiedByWeek[week] = hits;
+      return _occupiedWeeks.add(week);
+    }
+    return false;
+  }
+
+  /// 仅同步确保当前已选 [_weeks] 完成计算（供冲突状态行即时反馈），未选周交给分帧切片。
+  void _ensureSelectedWeeksComputed() {
+    if (_days.isEmpty) return;
+    for (final w in _weeks) {
+      _computeWeekOccupied(w);
+    }
+  }
+
+  /// 在帧尾以每帧 ≤ [_warmChunkWeeks] 周 / 2ms 预算渐进补全未选周次的占用黄点。
+  void _scheduleWarmSlice() {
+    if (!_routeSettled || _warmSliceScheduled || !mounted || _days.isEmpty) {
+      return;
+    }
+    if (_warmCursor > _displayMaxWeek) return;
+    _warmSliceScheduled = true;
+    final epoch = _occupiedEpoch;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _warmSliceScheduled = false;
+      if (!mounted || _days.isEmpty) return;
+      if (epoch != _occupiedEpoch) {
+        if (_routeSettled && _warmCursor <= _displayMaxWeek) {
+          _scheduleWarmSlice();
+        }
+        return;
+      }
+
+      final sw = Stopwatch()..start();
+      var computedInSlice = 0;
+      var foundNewOccupied = false;
+
+      while (_warmCursor <= _displayMaxWeek) {
+        final w = _warmCursor++;
+        if (_computedWeeks.contains(w)) continue;
+        if (_computeWeekOccupied(w)) {
+          foundNewOccupied = true;
+        }
+        computedInSlice++;
+        if (computedInSlice >= _warmChunkWeeks ||
+            sw.elapsedMicroseconds >= _warmBudgetMicros) {
+          break;
+        }
+      }
+
+      if (foundNewOccupied) {
+        _slotRevision.value++;
+      }
+      if (_warmCursor <= _displayMaxWeek) {
+        _scheduleWarmSlice();
+      }
+    });
+    SchedulerBinding.instance.ensureVisualUpdate();
+  }
+
   Future<void> _pickPeriod() async {
     final picked = await showPeriodRangeWheel(
       context,
       startPeriod: _startPeriod,
       endPeriod: _endPeriod,
-      maxSection: widget.model.gridSectionCount,
+      maxSection: widget.model.scheduleState.gridSectionCount,
     );
     if (picked == null || !mounted) return;
     _startPeriod = picked.start;
     _endPeriod = picked.end;
-    _allWeeksWarmed = true;
-    _occupiedDirty = true;
+    _invalidateOccupiedCache();
     _slotRevision.value++;
   }
 
@@ -506,8 +617,7 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
     } else {
       _days.add(d);
     }
-    _allWeeksWarmed = true;
-    _occupiedDirty = true;
+    _invalidateOccupiedCache();
     _slotRevision.value++;
   }
 
@@ -517,62 +627,27 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
     } else {
       _weeks.add(w);
     }
-    if (!_allWeeksWarmed) {
-      _allWeeksWarmed = true;
-      _occupiedDirty = true;
-    }
     _slotRevision.value++;
   }
 
   void _setWeeks(Set<int> next) {
     _weeks = next;
-    if (!_allWeeksWarmed) {
-      _allWeeksWarmed = true;
-      _occupiedDirty = true;
-    }
     _slotRevision.value++;
   }
 
   void _expandWeek() {
     if (_displayMaxWeek >= maxExtendedWeekCap) return;
     _displayMaxWeek++;
-    _allWeeksWarmed = true;
-    _occupiedDirty = true;
+    if (_warmCursor > _displayMaxWeek) {
+      _warmCursor = _displayMaxWeek;
+    }
+    _scheduleWarmSlice();
     _slotRevision.value++;
-  }
-
-  void _ensureOccupiedCache() {
-    if (!_occupiedDirty) return;
-    _occupiedDirty = false;
-    if (_days.isEmpty) {
-      _occupiedByWeek = const <int, List<({int day, String name})>>{};
-      _occupiedWeeks = const <int>{};
-      return;
-    }
-    final byWeek = <int, List<({int day, String name})>>{};
-    final editId = widget.initial?.id;
-    // 首帧滑入期间仅查已选周次（通常即当前已缓存周），避开入场动画期集中投影全学期。
-    final targetWeeks = _allWeeksWarmed
-        ? Iterable<int>.generate(_displayMaxWeek, (i) => i + 1)
-        : _weeks;
-    for (final w in targetWeeks) {
-      final hits = <({int day, String name})>[
-        for (final other in widget.model.scheduleState.resolvedWeekFor(w).items)
-          if ((editId == null || other.customCourseId != editId) &&
-              _days.contains(other.day) &&
-              !(other.endPeriod < _startPeriod ||
-                  other.startPeriod > _endPeriod))
-            (day: other.day, name: other.name),
-      ];
-      if (hits.isNotEmpty) byWeek[w] = hits;
-    }
-    _occupiedByWeek = byWeek;
-    _occupiedWeeks = byWeek.keys.toSet();
   }
 
   ({String text, _SlotTone tone, bool hasConflict, List<String> details})
   _buildConflictFeedback() {
-    _ensureOccupiedCache();
+    _ensureSelectedWeeksComputed();
     if (_days.isEmpty || _weeks.isEmpty) {
       return (
         text: _days.isEmpty && _weeks.isEmpty
@@ -806,7 +881,8 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
                       const Spacer(),
                       _TextQuickAction(
                         label: '本周',
-                        onTap: () => _setWeeks(<int>{widget.model.week}),
+                        onTap: () =>
+                            _setWeeks(<int>{widget.model.scheduleState.week}),
                       ),
                       _TextQuickAction(
                         label: '全选',
@@ -1085,11 +1161,16 @@ class _DaySelectorRow extends StatelessWidget {
 
   static const int _count = 7;
   static const double _gap = 6.0;
-  static const double _height = 36.0;
+  static const double _minHeight = 36.0;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final scaledFont = MediaQuery.textScalerOf(context).scale(13.0);
+    final cellHeight = math.max(
+      _minHeight,
+      (scaledFont * 1.45 + 12.0).ceilToDouble(),
+    );
     final radius = BorderRadius.circular(AppRadius.small);
     final selectedDec = BoxDecoration(
       color: scheme.primary,
@@ -1134,18 +1215,29 @@ class _DaySelectorRow extends StatelessWidget {
             for (var d = 1; d <= _count; d++) ...<Widget>[
               if (d > 1) const SizedBox(width: _gap),
               Expanded(
-                child: DecoratedBox(
-                  decoration: selectedDays.contains(d)
-                      ? selectedDec
-                      : normalDec,
-                  child: SizedBox(
-                    height: _height,
-                    child: Center(
-                      child: Text(
-                        kDayLabels[d - 1],
-                        style: selectedDays.contains(d)
-                            ? selectedStyle
-                            : normalStyle,
+                child: Semantics(
+                  container: true,
+                  button: true,
+                  selected: selectedDays.contains(d),
+                  label: '周${kDayLabels[d - 1]}',
+                  onTap: () => onToggleDay(d),
+                  child: ExcludeSemantics(
+                    child: DecoratedBox(
+                      decoration: selectedDays.contains(d)
+                          ? selectedDec
+                          : normalDec,
+                      child: SizedBox(
+                        height: cellHeight,
+                        child: Center(
+                          child: Text(
+                            kDayLabels[d - 1],
+                            maxLines: 1,
+                            softWrap: false,
+                            style: selectedDays.contains(d)
+                                ? selectedStyle
+                                : normalStyle,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -1180,12 +1272,17 @@ class _WeekGrid extends StatelessWidget {
 
   static const int _columns = 6;
   static const double _gap = 6.0;
-  static const double _cellHeight = 32.0;
+  static const double _minCellHeight = 32.0;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final colors = AppColors.of(context);
+    final scaledFont = MediaQuery.textScalerOf(context).scale(12.0);
+    final cellHeight = math.max(
+      _minCellHeight,
+      (scaledFont * 1.45 + 12.0).ceilToDouble(),
+    );
     final radius = BorderRadius.circular(AppRadius.small);
     final selectedDec = BoxDecoration(
       color: scheme.primary,
@@ -1237,13 +1334,34 @@ class _WeekGrid extends StatelessWidget {
     final rows = (total + _columns - 1) ~/ _columns;
 
     Widget buildCell(int index) {
-      if (index >= total) return const SizedBox(height: _cellHeight);
+      if (index >= total) return SizedBox(height: cellHeight);
       if (index == displayMaxWeek) {
-        return DecoratedBox(
-          decoration: accentDec,
-          child: SizedBox(
-            height: _cellHeight,
-            child: Center(child: Text('+1周', style: accentStyle)),
+        return Semantics(
+          container: true,
+          button: true,
+          label: '增加一周至第${displayMaxWeek + 1}周',
+          onTap: onExpandWeek,
+          child: ExcludeSemantics(
+            child: DecoratedBox(
+              decoration: accentDec,
+              child: SizedBox(
+                height: cellHeight,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: Center(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        '+1周',
+                        maxLines: 1,
+                        softWrap: false,
+                        style: accentStyle,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
         );
       }
@@ -1251,24 +1369,38 @@ class _WeekGrid extends StatelessWidget {
       final selected = selectedWeeks.contains(w);
       final occupied = occupiedWeeks.contains(w);
       final label = Center(
-        child: Text('$w', style: selected ? selectedStyle : normalStyle),
+        child: Text(
+          '$w',
+          maxLines: 1,
+          softWrap: false,
+          style: selected ? selectedStyle : normalStyle,
+        ),
       );
-      return DecoratedBox(
-        decoration: selected ? selectedDec : normalDec,
-        child: SizedBox(
-          height: _cellHeight,
-          child: occupied
-              ? Stack(
-                  children: <Widget>[
-                    label,
-                    Positioned(
-                      top: 3,
-                      right: 3,
-                      child: selected ? selectedDot : normalDot,
-                    ),
-                  ],
-                )
-              : label,
+      return Semantics(
+        container: true,
+        button: true,
+        selected: selected,
+        label: occupied ? '第$w周，该时段有课' : '第$w周',
+        onTap: () => onToggleWeek(w),
+        child: ExcludeSemantics(
+          child: DecoratedBox(
+            decoration: selected ? selectedDec : normalDec,
+            child: SizedBox(
+              height: cellHeight,
+              child: occupied
+                  ? Stack(
+                      children: <Widget>[
+                        label,
+                        Positioned(
+                          top: 3,
+                          right: 3,
+                          child: selected ? selectedDot : normalDot,
+                        ),
+                      ],
+                    )
+                  : label,
+            ),
+          ),
         ),
       );
     }
@@ -1283,13 +1415,13 @@ class _WeekGrid extends StatelessWidget {
           final cellWidth = (totalWidth - _gap * (_columns - 1)) / _columns;
           if (cellWidth <= 0) return;
           final stepX = cellWidth + _gap;
-          final stepY = _cellHeight + _gap;
+          final stepY = cellHeight + _gap;
           final col = (details.localPosition.dx / stepX).floor();
           final row = (details.localPosition.dy / stepY).floor();
           if (col < 0 || col >= _columns || row < 0 || row >= rows) return;
           final localX = details.localPosition.dx - col * stepX;
           final localY = details.localPosition.dy - row * stepY;
-          if (localX > cellWidth || localY > _cellHeight) return;
+          if (localX > cellWidth || localY > cellHeight) return;
           final index = row * _columns + col;
           if (index >= total) return;
           if (index == displayMaxWeek) {

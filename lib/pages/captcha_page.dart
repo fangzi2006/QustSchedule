@@ -38,7 +38,7 @@ class _CaptchaPageState extends State<CaptchaPage> {
   @override
   void initState() {
     super.initState();
-    _syncCaptchaBytes(model.captcha?.imageBase64);
+    _syncCaptchaBytes(model.session.captcha?.imageBase64);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _focus.requestFocus();
     });
@@ -47,7 +47,7 @@ class _CaptchaPageState extends State<CaptchaPage> {
   @override
   void didUpdateWidget(covariant CaptchaPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _syncCaptchaBytes(model.captcha?.imageBase64);
+    _syncCaptchaBytes(model.session.captcha?.imageBase64);
   }
 
   @override
@@ -125,7 +125,7 @@ class _CaptchaPageState extends State<CaptchaPage> {
               child: ListenableBuilder(
                 listenable: model.routeNotifier,
                 builder: (context, _) {
-                  final captcha = model.captcha;
+                  final captcha = model.session.captcha;
                   return Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,

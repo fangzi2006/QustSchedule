@@ -1,21 +1,40 @@
-/// 密码加密。
+/// 密码加密（纯 Dart 实现，零第三方加密库依赖）。
 ///
 /// 新正方有两种密码提交方式：
 ///
 ///  1. **表单登录**：`xtgl/login_getPublicKey.html` 返回 base64 的 modulus / exponent
-///     → RSA/ECB/PKCS1Padding（PKCS#1 v1.5 随机填充）→ base64。
+///     → RSA/ECB/PKCS1Padding（RFC 8017 §7.2.1，PKCS#1 v1.5 随机填充）→ base64。
 ///  2. **统一认证（CAS）**：`v2/getPubKey` 返回 hex 公钥 → 无填充裸 RSA + 自定义分块。
 ///
-/// pointycastle 可以直接用 BigInt 构造 `RSAPublicKey(modulus, exponent)`，
-/// 不必手写 DER 拼 SPKI；两条链路的数学结果由黄金向量测试锁定。
+/// 两条链路的数学结果均由黄金向量单测锁定。
 library;
 
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:pointycastle/export.dart';
-
 import 'errors.dart';
+
+final RegExp _hexOnlyRe = RegExp(r'^[0-9a-fA-F]+$');
+final RegExp _casModulusRe = RegExp(r'^[0-9a-fA-F]{128,1024}$');
+final RegExp _casExponentRe = RegExp(r'^[0-9a-fA-F]{1,8}$');
+final Random _secureRandom = Random.secure();
+
+/// 纯 Dart RSA 公钥。
+final class RsaPublicKey {
+  final BigInt modulus;
+  final BigInt exponent;
+
+  const RsaPublicKey(this.modulus, this.exponent);
+}
+
+/// 纯 Dart RSA 私钥（测试 / 排障解密验证用）。
+final class RsaPrivateKey {
+  final BigInt modulus;
+  final BigInt privateExponent;
+
+  const RsaPrivateKey(this.modulus, this.privateExponent);
+}
 
 // ---------------------------------------------------------------------------
 // 编码助手
@@ -34,7 +53,7 @@ String base64FromBytes(Uint8List bytes) => base64.encode(bytes);
 
 /// hex 解码。奇数长度自动前面补零；非 hex 字符抛 PAGE_CHANGED。
 Uint8List hexToBytes(String value) {
-  if (!RegExp(r'^[0-9a-fA-F]+$').hasMatch(value)) {
+  if (!_hexOnlyRe.hasMatch(value)) {
     throw AcademicError(ErrorCode.pageChanged, '学校公钥格式无效');
   }
   final padded = value.length.isOdd ? '0$value' : value;
@@ -69,30 +88,89 @@ Uint8List bigIntToBytes(BigInt value) {
   return Uint8List.fromList(bytes);
 }
 
+/// BigInt → 固定 [length] 字节的大端表示（不足高位补 0，对齐 RSAES-PKCS1-v1_5 定长密文）。
+Uint8List _bigIntToFixedBytes(BigInt value, int length) {
+  final out = Uint8List(length);
+  var rest = value;
+  for (var i = length - 1; i >= 0; i--) {
+    out[i] = (rest & BigInt.from(0xff)).toInt();
+    rest >>= 8;
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // RSA
 // ---------------------------------------------------------------------------
 
 /// 学校表单登录公钥：base64 的 modulus / exponent。
-RSAPublicKey rsaPublicKeyFromBase64(String modulus, String exponent) =>
-    RSAPublicKey(
-      bigIntFromBytes(bytesFromBase64(modulus)),
-      bigIntFromBytes(bytesFromBase64(exponent)),
-    );
-
-/// RSA/ECB/PKCS1Padding 加密（PKCS#1 v1.5 随机填充），输出 base64。
-/// 对应 Java 的 `Cipher.getInstance("RSA/ECB/PKCS1Padding")`。
-String rsaEncryptPkcs1(RSAPublicKey publicKey, String text) {
-  final cipher = PKCS1Encoding(RSAEngine())
-    ..init(true, PublicKeyParameter<RSAPublicKey>(publicKey));
-  return base64.encode(cipher.process(Uint8List.fromList(utf8.encode(text))));
+RsaPublicKey rsaPublicKeyFromBase64(String modulus, String exponent) {
+  final n = bigIntFromBytes(bytesFromBase64(modulus));
+  final e = bigIntFromBytes(bytesFromBase64(exponent));
+  if (n <= BigInt.one || e <= BigInt.zero) {
+    throw const AcademicError(ErrorCode.pageChanged, '学校公钥格式无效');
+  }
+  return RsaPublicKey(n, e);
 }
 
-/// 校验 / 排障用：用私钥解回 PKCS1 密文。
-String rsaDecryptPkcs1(RSAPrivateKey privateKey, String cipherBase64) {
-  final cipher = PKCS1Encoding(RSAEngine())
-    ..init(false, PrivateKeyParameter<RSAPrivateKey>(privateKey));
-  return utf8.decode(cipher.process(bytesFromBase64(cipherBase64)));
+/// RSA/ECB/PKCS1Padding 加密（RFC 8017 §7.2.1，PKCS#1 v1.5 随机填充），输出 base64。
+/// 对应 Java 的 `Cipher.getInstance("RSA/ECB/PKCS1Padding")`。
+String rsaEncryptPkcs1(
+  RsaPublicKey publicKey,
+  String text, {
+  Random? random,
+}) {
+  final n = publicKey.modulus;
+  final e = publicKey.exponent;
+  final k = (n.bitLength + 7) ~/ 8;
+  final message = utf8.encode(text);
+  if (n <= BigInt.one || e <= BigInt.zero || k < 11) {
+    throw const AcademicError(ErrorCode.pageChanged, '学校公钥模数长度无效');
+  }
+  if (message.length > k - 11) {
+    throw const AcademicError(ErrorCode.validationFailed, '密码长度超出公钥加密上限');
+  }
+
+  // EM = 0x00 || 0x02 || PS (k - mLen - 3 个非零随机字节) || 0x00 || M
+  final psLen = k - message.length - 3;
+  final em = Uint8List(k);
+  em[0] = 0x00;
+  em[1] = 0x02;
+  final rng = random ?? _secureRandom;
+  for (var i = 0; i < psLen; i++) {
+    em[2 + i] = 1 + rng.nextInt(255);
+  }
+  em[2 + psLen] = 0x00;
+  em.setRange(3 + psLen, k, message);
+
+  final encrypted = bigIntFromBytes(em).modPow(e, n);
+  return base64.encode(_bigIntToFixedBytes(encrypted, k));
+}
+
+/// 校验 / 排障用：用私钥解回 PKCS#1 v1.5 密文。
+String rsaDecryptPkcs1(RsaPrivateKey privateKey, String cipherBase64) {
+  final n = privateKey.modulus;
+  final k = (n.bitLength + 7) ~/ 8;
+  final cipherBytes = bytesFromBase64(cipherBase64);
+  if (cipherBytes.isEmpty || cipherBytes.length > k) {
+    throw const FormatException('PKCS#1 密文长度无效');
+  }
+  final m = bigIntFromBytes(cipherBytes).modPow(privateKey.privateExponent, n);
+  final em = _bigIntToFixedBytes(m, k);
+  if (em.length < 11 || em[0] != 0x00 || em[1] != 0x02) {
+    throw const FormatException('PKCS#1 填充头校验失败');
+  }
+  var sep = -1;
+  for (var i = 2; i < em.length; i++) {
+    if (em[i] == 0x00) {
+      sep = i;
+      break;
+    }
+  }
+  if (sep < 10) {
+    throw const FormatException('PKCS#1 填充长度不足');
+  }
+  return utf8.decode(em.sublist(sep + 1));
 }
 
 /// 新正方表单登录：学校直接给 base64 的 modulus / exponent。
@@ -108,8 +186,8 @@ String zfFormEncryptPassword(
 /// chunk = 2 ×（模数的 16 位数字个数 - 1），与密钥长度联动，必须动态计算。
 String zfCasEncryptPassword(
     String password, String modulusHex, String exponentHex) {
-  if (!RegExp(r'^[0-9a-fA-F]{128,1024}$').hasMatch(modulusHex) ||
-      !RegExp(r'^[0-9a-fA-F]{1,8}$').hasMatch(exponentHex) ||
+  if (!_casModulusRe.hasMatch(modulusHex) ||
+      !_casExponentRe.hasMatch(exponentHex) ||
       password.length > 512) {
     throw AcademicError(ErrorCode.pageChanged, '统一认证公钥或密码长度无效');
   }

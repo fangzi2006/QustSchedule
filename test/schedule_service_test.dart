@@ -306,7 +306,8 @@ void main() {
 
       await expectLater(h.service.getSchedule(), throwsA(isA<AcademicError>()));
       expect(h.backend.loginCount, 1);
-      expect(h.service.breakerOpen, isFalse);
+      // autoLoginLimit=1：首次失败达阈值即刻打开熔断。
+      expect(h.service.breakerOpen, isTrue);
 
       h.backend.fetchBehavior = (call, termId) async => throw expired();
       await expectLater(
@@ -820,10 +821,10 @@ void main() {
       expect(h.backend.loginCount, 1);
       expect(h.service.breakerOpen, isFalse);
 
-      // 第 2 轮：仍允许尝试第 2 次重登（未因并发被错误算成 2 次而提前熔断）
+      // 第 2 轮：仍允许尝试第 2 次重登（未因并发被错误算成 2 次而提前熔断），第 2 次失败后即刻打开熔断
       await expectLater(h.service.fetchExams(), throwsA(isA<AcademicError>()));
       expect(h.backend.loginCount, 2);
-      expect(h.service.breakerOpen, isFalse);
+      expect(h.service.breakerOpen, isTrue);
 
       // 第 3 轮：达到 2 次上限，正式熔断拦截
       await expectLater(
@@ -834,6 +835,38 @@ void main() {
               .having((e) => e.message, 'message', contains('自动登录次数过多')),
         ),
       );
+      expect(h.backend.loginCount, 2);
+      expect(h.service.breakerOpen, isTrue);
+    });
+
+    test('同一重登世代若部分请求报 postRetrySessionExpired、另一请求成功，不误清空失败计数', () async {
+      final h = _Harness(autoLoginLimit: 2);
+      await h.credentials.save(
+        _Harness.accountKey,
+        const Credentials('20240001', 'pw'),
+      );
+      h.backend.examsBehavior = (call, termId) async => throw expired();
+      var gradesCall = 0;
+      h.backend.gradesBehavior = (call, termId) async {
+        if (++gradesCall == 1) throw expired();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        return sampleGrades();
+      };
+      h.backend.loginBehavior = (call, credentials) async {
+        h.backend.cookies = snapshotOf(_baseUrl, value: 'partial-$call');
+        return const AuthenticatedState(studentId: '1', studentName: 'n');
+      };
+
+      await Future.wait<void>(<Future<void>>[
+        expectLater(h.service.fetchExams(), throwsA(isA<AcademicError>())),
+        h.service.fetchGrades().then((_) {}),
+      ]);
+      expect(h.backend.loginCount, 1);
+      expect(h.service.autoLoginFailuresForDebug, hasLength(1));
+      expect(h.service.breakerOpen, isFalse);
+
+      // 下一轮再次重登后立即失效即达阈值 2，正确打开熔断而非永远停在 1
+      await expectLater(h.service.fetchExams(), throwsA(isA<AcademicError>()));
       expect(h.backend.loginCount, 2);
       expect(h.service.breakerOpen, isTrue);
     });
@@ -942,6 +975,8 @@ void main() {
         );
       };
       final loginsBeforeLoop = backend.loginCount;
+      final debugEvents = <String>[];
+      service.onDebugEvent = (event, _) => debugEvents.add(event);
       for (var round = 1; round <= 3; round++) {
         await expectLater(
           service.getSchedule(),
@@ -954,8 +989,10 @@ void main() {
           ),
         );
         expect(backend.loginCount, loginsBeforeLoop + round);
-        expect(service.breakerOpen, isFalse);
+        // 达到阈值第 3 次失败后即刻打开熔断并触发埋点（不再等到下一次调用才翻旗）。
+        expect(service.breakerOpen, round >= 3);
       }
+      expect(debugEvents, contains('relogin:breaker-opened'));
 
       // 第 4 次被熔断拦截，不再请求 login
       await expectLater(
@@ -1010,53 +1047,50 @@ void main() {
       expect(h.backend.cookies.cookies.single.value, 'fresh');
     });
 
-    test('静默重登不广播 relogin；若半路有可见任务加入等待则立即升格广播，结束自行摘牌', () async {
-      final h = _Harness();
-      await h.credentials.save(
-        _Harness.accountKey,
-        const Credentials('20240001', 'pw'),
-      );
-      final stages = <String>[];
-      h.service.onStage = stages.add;
+    test(
+      '并发学业与课表请求触发自动重登时统一广播 relogin → relogin_finished → fetching_schedule',
+      () async {
+        final h = _Harness();
+        await h.credentials.save(
+          _Harness.accountKey,
+          const Credentials('20240001', 'pw'),
+        );
+        final stages = <String>[];
+        h.service.onStage = stages.add;
 
-      // 1. 纯静默请求（reportReloginStage: false）重登全程不发任何阶段回调
-      var examsCall = 0;
-      h.backend.examsBehavior = (_, _) async {
-        if (++examsCall == 1) throw expired();
-        return sampleExams();
-      };
-      await h.service.fetchExams(null, false);
-      expect(h.backend.loginCount, 1);
-      expect(stages, isEmpty);
+        final loginGate = Completer<void>();
+        h.backend.loginBehavior = (_, _) async {
+          await loginGate.future;
+          h.backend.cookies = snapshotOf(_baseUrl, value: 'fresh-unified');
+          return const AuthenticatedState(studentId: '1', studentName: 'n');
+        };
+        var examsCall = 0;
+        h.backend.examsBehavior = (_, _) async {
+          if (++examsCall == 1) throw expired();
+          return sampleExams();
+        };
 
-      // 2. 静默请求先触发重登，半路课表可见请求加入等待 → 立即升格广播 relogin，结束自行广播 relogin_finished
-      final loginGate = Completer<void>();
-      h.backend.loginBehavior = (_, _) async {
-        await loginGate.future;
-        h.backend.cookies = snapshotOf(_baseUrl, value: 'fresh-2');
-        return const AuthenticatedState(studentId: '1', studentName: 'n');
-      };
-      examsCall = 0;
-      final silentFuture = h.service.fetchExams(null, false);
-      await Future<void>.delayed(Duration.zero);
-      expect(h.service.reloginFlightForTest, isNotNull);
-      expect(stages, isEmpty);
+        final examsFuture = h.service.fetchExams();
+        await Future<void>.delayed(Duration.zero);
+        expect(h.service.reloginFlightForTest, isNotNull);
+        expect(stages, <String>[ScheduleService.stageRelogin]);
 
-      final visibleSchedule = h.service.getSchedule();
-      await Future<void>.delayed(Duration.zero);
-      expect(stages, [ScheduleService.stageRelogin]);
+        final scheduleFuture = h.service.getSchedule();
+        await Future<void>.delayed(Duration.zero);
+        expect(stages, <String>[ScheduleService.stageRelogin]);
 
-      loginGate.complete();
-      await Future.wait<dynamic>(<Future<dynamic>>[
-        silentFuture,
-        visibleSchedule,
-      ]);
-      expect(stages, [
-        ScheduleService.stageRelogin,
-        ScheduleService.stageReloginFinished,
-        ScheduleService.stageFetchingSchedule,
-      ]);
-    });
+        loginGate.complete();
+        await Future.wait<dynamic>(<Future<dynamic>>[
+          examsFuture,
+          scheduleFuture,
+        ]);
+        expect(stages, <String>[
+          ScheduleService.stageRelogin,
+          ScheduleService.stageReloginFinished,
+          ScheduleService.stageFetchingSchedule,
+        ]);
+      },
+    );
 
     test('同批次并发慢请求在重登失败后不重复触发二次重登或覆盖原错，新批次仍可重试', () async {
       final h = _Harness();
@@ -1117,5 +1151,151 @@ void main() {
       expect(recovered.entries, isNotEmpty);
       expect(h.backend.loginCount, 2);
     });
+
+    test('getSchedule(termId:) 按学期分桶单 flight，不同学期互不串用，同学期合并共享', () async {
+      final h = _Harness();
+      final gateA = Completer<void>();
+      final gateB = Completer<void>();
+      final requestedTerms = <String?>[];
+      h.backend.fetchBehavior = (call, termId) async {
+        requestedTerms.add(termId);
+        if (termId == '2025-2026-1') {
+          await gateA.future;
+          return sampleSchedule('2025-2026-1');
+        }
+        await gateB.future;
+        return sampleSchedule('2025-2026-2');
+      };
+
+      final fA1 = h.service.getSchedule(termId: '2025-2026-1');
+      final fA2 = h.service.getSchedule(termId: '2025-2026-1');
+      final fB = h.service.getSchedule(termId: '2025-2026-2');
+
+      gateA.complete();
+      gateB.complete();
+
+      final results = await Future.wait<Schedule>(<Future<Schedule>>[
+        fA1,
+        fA2,
+        fB,
+      ]);
+      expect(results[0].termId, '2025-2026-1');
+      expect(results[1].termId, '2025-2026-1');
+      expect(results[2].termId, '2025-2026-2');
+      expect(requestedTerms, <String?>['2025-2026-1', '2025-2026-2']);
+    });
+
+    test(
+      '_createClient 跨 await bootstrap 遭遇切校或 dispose 时抛取消且不污染新客户端',
+      () async {
+        final loadGate = Completer<CookieStoreSnapshot?>();
+        final gatedStorage = _GatedSessionRepository(() => loadGate.future);
+        final createdBases = <String>[];
+        final service = ScheduleService(
+          credentials: InMemoryCredentialStore(),
+          cookieStorage: gatedStorage,
+          baseUrl: _baseUrl,
+          backendFactory: (cfg) {
+            createdBases.add(cfg.baseUrl);
+            return FakeBackend();
+          },
+        );
+        addTearDown(service.dispose);
+
+        final staleFetch = service.getSchedule();
+        await Future<void>.delayed(Duration.zero);
+
+        // bootstrap 挂起期间切换学校，旧 _createClient 必须被作废且不构造旧校客户端。
+        const nextUrl = 'https://jw-next.example.edu.cn/jwglxt';
+        service.switchSchool(nextUrl);
+        loadGate.complete(snapshotOf(_baseUrl, value: 'old-cookie'));
+
+        await expectLater(
+          staleFetch,
+          throwsA(
+            isA<AcademicError>().having(
+              (e) => e.code,
+              'code',
+              ErrorCode.cancelled,
+            ),
+          ),
+        );
+        expect(createdBases, isEmpty);
+
+        // 释放后再调用同样被拦截。
+        service.dispose();
+        await expectLater(
+          service.getSchedule(),
+          throwsA(
+            isA<AcademicError>().having(
+              (e) => e.code,
+              'code',
+              ErrorCode.cancelled,
+            ),
+          ),
+        );
+      },
+    );
+
+    test('ensureIdentity 缓存命中无客户端时按需构建并拉取身份，跨 await 切校时放弃过期引用', () async {
+      // 1. 从未调用 getSchedule()（模拟冷启动缓存命中路径）直接调 ensureIdentity()
+      final h = _Harness();
+      h.backend
+        ..studentId = ''
+        ..studentName = '';
+      await h.service.ensureIdentity();
+      expect(h.backend.checkSessionCount, 1);
+      expect(h.service.sessionInfo?.studentName, '测试学生');
+
+      // 2. 等待 _reloginFlight 期间发生切校，旧客户端不再调用 checkSession
+      final reloginGate = Completer<void>();
+      final firstBackend = FakeBackend(studentId: '', studentName: '')
+        ..fetchBehavior = (call, _) async {
+          if (call == 1) throw expired();
+          return sampleSchedule();
+        }
+        ..loginBehavior = (_, _) async {
+          await reloginGate.future;
+          return const AuthenticatedState(studentId: '1', studentName: 'A');
+        };
+      final secondBackend = FakeBackend(studentId: '', studentName: '');
+      var factoryCalls = 0;
+      final creds = InMemoryCredentialStore();
+      await creds.save(
+        _Harness.accountKey,
+        const Credentials('20240001', 'pw'),
+      );
+      final service = ScheduleService(
+        credentials: creds,
+        cookieStorage: FakeSessionRepository(snapshotOf(_baseUrl)),
+        baseUrl: _baseUrl,
+        backendFactory: (_) =>
+            factoryCalls++ == 0 ? firstBackend : secondBackend,
+      );
+      addTearDown(service.dispose);
+      service.accountHint = '20240001';
+
+      final fetchFuture = service.getSchedule();
+      await Future<void>.delayed(Duration.zero);
+      final identityFuture = service.ensureIdentity();
+      await Future<void>.delayed(Duration.zero);
+
+      service.switchSchool('https://jw-other.example.edu.cn/jwglxt');
+      reloginGate.complete();
+      try {
+        await fetchFuture;
+      } catch (_) {}
+      await identityFuture;
+      expect(firstBackend.checkSessionCount, 0);
+    });
   });
+}
+
+class _GatedSessionRepository extends FakeSessionRepository {
+  _GatedSessionRepository(this._loader);
+
+  final Future<CookieStoreSnapshot?> Function() _loader;
+
+  @override
+  Future<CookieStoreSnapshot?> load() => _loader();
 }

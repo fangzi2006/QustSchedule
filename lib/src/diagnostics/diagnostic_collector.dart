@@ -47,7 +47,9 @@ class DiagnosticSnapshot {
     bool includePreviousSession = true,
   }) {
     final s = model.session;
-    final stats = model.grades.isEmpty ? null : model.gradeStats;
+    final stats = model.academic.grades.isEmpty
+        ? null
+        : model.academic.gradeStats;
     String? rawOrNull(String? v) =>
         (includeRawBodies && v != null) ? redactSensitiveText(v) : null;
 
@@ -56,23 +58,23 @@ class DiagnosticSnapshot {
       'appVersion': appVersionFull,
       'platform': platform,
       'environment': <String, Object?>{
-        'schoolBaseUrl': model.schoolBaseUrl,
+        'schoolBaseUrl': model.session.schoolBaseUrl,
         'status': model.status.name,
         'errorCode': model.errorCode,
         'message': redactSensitiveText(model.message),
         'studentId': redactPersonalInfo
-            ? redactStudentId(model.studentId)
-            : model.studentId,
+            ? redactStudentId(model.session.studentId)
+            : model.session.studentId,
         'studentName': redactPersonalInfo
-            ? redactStudentName(model.studentName)
-            : model.studentName,
-        'termId': model.termId,
-        'week': model.week,
-        'maxWeek': model.maxWeek,
-        'termStart': model.termStart == null
+            ? redactStudentName(model.session.studentName)
+            : model.session.studentName,
+        'termId': model.scheduleState.termId,
+        'week': model.scheduleState.week,
+        'maxWeek': model.scheduleState.maxWeek,
+        'termStart': model.scheduleState.termStart == null
             ? null
-            : formatIsoDate(model.termStart!),
-        'authEpoch': model.authEpochForDebug,
+            : formatIsoDate(model.scheduleState.termStart!),
+        'authEpoch': model.session.authEpoch,
         'sessionVersion': s.sessionVersion,
         'reloginEpoch': s.reloginEpoch,
         'breakerOpen': s.breakerOpen,
@@ -83,12 +85,12 @@ class DiagnosticSnapshot {
       ],
       'cookies': s.cookieMeta,
       'academic': <String, Object?>{
-        'academicTermId': model.academicTermId,
-        'loadedAcademicTerm': model.loadedAcademicTerm,
-        'isNotEvaluated': model.isNotEvaluated,
-        'academicError': model.academicError,
-        'examsCount': model.exams.length,
-        'gradesCount': model.grades.length,
+        'academicTermId': model.academic.academicTermId,
+        'loadedAcademicTerm': model.academic.loadedAcademicTerm,
+        'isNotEvaluated': model.academic.isNotEvaluated,
+        'academicError': model.academic.academicError,
+        'examsCount': model.academic.exams.length,
+        'gradesCount': model.academic.grades.length,
         if (stats != null)
           'gradeStats': <String, Object?>{
             'averageGpa': stats.averageGpa,
@@ -126,7 +128,7 @@ class DiagnosticSnapshot {
       'storage': ?storageReport,
       'preferences': model.prefs.raw.toDebugJson(redact: redactPersonalInfo),
       'requestLog': <Map<String, Object?>>[
-        for (final r in model.requestLog)
+        for (final r in model.session.requestLog)
           <String, Object?>{
             'timestampMs': ?r.timestampMs,
             'method': r.method,
@@ -174,7 +176,7 @@ DiagnosticSnapshot collectDiagnosticSnapshot({
   Map<String, Object?>? storageReport,
   ReminderRuntimeStatus? reminderStatus,
 }) {
-  final termId = model.termId;
+  final termId = model.scheduleState.termId;
   final reminderPlan = reminders?.buildPlan();
   final effectiveStatus = reminderStatus ?? reminders?.lastStatus;
   final pinned = desktopWidgets?.livePinnedCounts.value;
@@ -194,28 +196,29 @@ DiagnosticSnapshot collectDiagnosticSnapshot({
         desktopWidgets?.lastSnapshot?.fingerprint,
     healthChecks: evaluateHealthChecks(
       signedIn: model.signedIn,
-      hasCookies: model.cookieNames.isNotEmpty,
+      hasCookies: model.session.cookieNames.isNotEmpty,
       breakerOpen: model.session.breakerOpen,
       recentAuthFailures: model.session.autoLoginFailures.length,
       credentialMatchedKind:
           (storageReport?['credentialMatchedKind'] as String?) ?? 'unknown',
       scheduleTermId: termId,
-      academicTermId: model.academicTermId,
-      loadedAcademicTerm: model.loadedAcademicTerm,
-      hasTermStart: model.termStart != null,
+      academicTermId: model.academic.academicTermId,
+      loadedAcademicTerm: model.academic.loadedAcademicTerm,
+      hasTermStart: model.scheduleState.termStart != null,
       termStartSaved:
           termId.isNotEmpty && model.prefs.raw.hasSavedTermStart(termId),
-      hasSectionsBeyondTimetable: model.hasSectionsBeyondTimetable,
+      hasSectionsBeyondTimetable:
+          model.scheduleState.hasSectionsBeyondTimetable,
       preferencesCorrupted: model.prefs.raw.didResetFromCorruption,
       reminderStatus: effectiveStatus,
-      reminderEnabled: model.reminderEnabled,
+      reminderEnabled: model.prefs.reminderEnabled,
       reminderDartFingerprint:
           reminderPlan?.fingerprint ?? reminders?.lastFingerprint,
       widgetPinnedCounts: pinnedMap,
       widgetHasExams:
           termId.isNotEmpty &&
-          model.loadedAcademicTerm == termId &&
-          model.exams.isNotEmpty,
+          model.academic.loadedAcademicTerm == termId &&
+          model.academic.exams.isNotEmpty,
     ),
   );
 }

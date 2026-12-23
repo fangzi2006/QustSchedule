@@ -57,6 +57,14 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# path_provider_android transitively pulls the `jni` FFI plugin, whose pubspec
+# declares a Windows target even though Windows never invokes JNI. Skip
+# building and bundling unused dartjni.dll on Windows.
+if(TARGET jni)
+  set_target_properties(jni PROPERTIES EXCLUDE_FROM_ALL TRUE)
+endif()
+list(FILTER PLUGIN_BUNDLED_LIBRARIES EXCLUDE REGEX "(TARGET_FILE:jni>|dartjni)")
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can

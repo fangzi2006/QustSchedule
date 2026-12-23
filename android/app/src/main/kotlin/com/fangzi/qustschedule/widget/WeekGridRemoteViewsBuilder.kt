@@ -1,7 +1,6 @@
 package com.fangzi.qustschedule.widget
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.Layout
@@ -59,6 +58,30 @@ internal object WeekGridRemoteViewsBuilder {
         R.id.widget_week_col_7,
     )
 
+    internal const val MIN_WEEK_SECTION = 6
+    internal const val MAX_WEEK_SPAN = 14
+    internal const val BLOCK_OUTER_PAD_DP = 1.0f
+    internal const val BLOCK_INNER_PAD_H_DP = 2.0f
+    internal const val BLOCK_INNER_PAD_V_DP = 1.5f
+    internal const val BLOCK_DEDUCT_W_DP = (BLOCK_OUTER_PAD_DP + BLOCK_INNER_PAD_H_DP) * 2f
+    internal const val BLOCK_DEDUCT_H_DP = (BLOCK_OUTER_PAD_DP + BLOCK_INNER_PAD_V_DP) * 2f
+    internal const val BLOCK_FIELD_GAP_DP = 1.0f
+    internal const val TITLE_LINE_MULT = 1.12f
+    internal const val DETAIL_LINE_MULT = 1.10f
+
+    internal fun weekAxisWidthDp(showTime: Boolean, fontScale: Float): Float =
+        if (showTime) maxOf(18f, 12f * fontScale + 4f) else 0f
+
+    internal fun computeAvailableBlockSizeDp(
+        colWidthDp: Float,
+        rowHeightDp: Float,
+        span: Int,
+    ): Pair<Float, Float> {
+        val availWDp = (colWidthDp - BLOCK_DEDUCT_W_DP).coerceAtLeast(8.0f)
+        val availHDp = (rowHeightDp * span - BLOCK_DEDUCT_H_DP).coerceAtLeast(6.0f)
+        return availWDp to availHDp
+    }
+
     private val DAY_LABELS = arrayOf("一", "二", "三", "四", "五", "六", "日")
 
     fun build(
@@ -75,15 +98,12 @@ internal object WeekGridRemoteViewsBuilder {
         fun dpPx(v: Float): Int = (v * density).roundToInt()
 
         val hasVisibleCard = style.backgroundOpacity > 0.01f
-        if (hasVisibleCard) {
-            views.setViewVisibility(android.R.id.background, View.VISIBLE)
-            views.setImageViewResource(android.R.id.background, cardShapeDrawableRes(style.cornerRadius))
-            views.setInt(android.R.id.background, "setColorFilter", theme.surfaceColor or 0xFF000000.toInt())
-            views.setInt(android.R.id.background, "setImageAlpha", Color.alpha(theme.surfaceColor))
-        } else {
-            views.setViewVisibility(android.R.id.background, View.GONE)
-            views.setImageViewResource(android.R.id.background, 0)
-        }
+        WidgetBackgroundRenderer.applyCardBackground(
+            views = views,
+            viewId = android.R.id.background,
+            style = style,
+            theme = theme,
+        )
 
         val compact = style.density == "compact"
         val clearance = WidgetBackgroundRenderer.cornerClearanceDp(style)
@@ -136,7 +156,7 @@ internal object WeekGridRemoteViewsBuilder {
         }
 
         val dayCount = if (viewModel.showWeekend) 7 else 5
-        val maxSection = weekPlan.maxSection.coerceIn(6, 14)
+        val maxSection = weekPlan.maxSection.coerceIn(MIN_WEEK_SECTION, MAX_WEEK_SPAN)
 
         // 1. 顶部标题栏
         if (style.showHeader) {
@@ -257,7 +277,7 @@ internal object WeekGridRemoteViewsBuilder {
         // 4. 估算单格可用像素尺寸，用于沿用原三段式课程块行数求解器
         val safeWDp = widthDp.coerceAtLeast(160).toFloat()
         val safeHDp = heightDp.coerceAtLeast(140).toFloat()
-        val axisWidthDp = if (style.showTime) maxOf(18f, 12f * style.fontScale + 4f) else 0f
+        val axisWidthDp = weekAxisWidthDp(style.showTime, style.fontScale)
         val headerHeightDp = if (style.showHeader) {
             11f * style.fontScale * 1.25f + (if (compact) 2.5f else 4.5f)
         } else {
@@ -273,9 +293,9 @@ internal object WeekGridRemoteViewsBuilder {
         val detailSizeDp = (if (compact) 6.8f else 7.4f) * style.fontScale
         val titlePaint = newTextPaint(titleSizeDp * density, bold = true)
         val detailPaint = newTextPaint(detailSizeDp * density, bold = false)
-        val fieldGapPx = 1.0f * density
-        val titleLineMult = 1.12f
-        val detailLineMult = 1.10f
+        val fieldGapPx = BLOCK_FIELD_GAP_DP * density
+        val titleLineMult = TITLE_LINE_MULT
+        val detailLineMult = DETAIL_LINE_MULT
 
         val blocksByDay = Array(8) { ArrayList<WeekBlockData>() }
         for (block in weekPlan.blocks) {
@@ -317,35 +337,16 @@ internal object WeekGridRemoteViewsBuilder {
                 continue
             }
 
-            dayBlocks.sortWith(
-                compareBy<WeekBlockData>(
-                    { it.startPeriod },
-                    { it.conflictIndex },
-                    { it.endPeriod },
-                ),
-            )
-
-            // 合并存在节次重叠的课程簇
-            val clusters = ArrayList<BlockCluster>()
-            for (b in dayBlocks) {
-                val bEnd = b.endPeriod.coerceIn(b.startPeriod, maxSection)
-                val last = clusters.lastOrNull()
-                if (last != null && b.startPeriod <= last.endPeriod) {
-                    if (bEnd > last.endPeriod) last.endPeriod = bEnd
-                    last.blocks.add(b)
-                } else {
-                    val list = ArrayList<WeekBlockData>(2)
-                    list.add(b)
-                    clusters.add(BlockCluster(b.startPeriod, bEnd, list))
-                }
-            }
+            // 合并存在节次重叠的课程簇（支持完整 1..14 节，不再截断 >6 节或丢弃多栏）
+            val clusters = buildDayClusters(dayBlocks, maxSection)
 
             var cursor = 1
             for (cluster in clusters) {
                 if (cluster.startPeriod > cursor) {
                     addSpacers(views, colId, pkg, cluster.startPeriod - cursor)
                 }
-                val clusterSpan = cluster.endPeriod - cluster.startPeriod + 1
+                val clusterSpan = (cluster.endPeriod - cluster.startPeriod + 1)
+                    .coerceIn(1, MAX_WEEK_SPAN)
                 if (cluster.blocks.size == 1) {
                     val b = cluster.blocks[0]
                     addSingleBlockWithWeight(
@@ -367,7 +368,7 @@ internal object WeekGridRemoteViewsBuilder {
                         titleLineMult = titleLineMult,
                         detailLineMult = detailLineMult,
                     )
-                } else if (clusterSpan <= 6) {
+                } else {
                     val clusterViews = RemoteViews(pkg, clusterLayoutForSpan(clusterSpan))
                     val lanes = buildConflictLanes(cluster.blocks, maxSection)
                     val laneCount = lanes.size.coerceAtLeast(1)
@@ -409,40 +410,6 @@ internal object WeekGridRemoteViewsBuilder {
                         clusterViews.addView(R.id.widget_week_cluster, subCol)
                     }
                     views.addView(colId, clusterViews)
-                } else {
-                    // 极罕见的超长（>6 节）重叠簇：渲染第一条非重叠主泳道以保证总权重严格对齐。
-                    val primaryLane = buildConflictLanes(cluster.blocks, maxSection).firstOrNull().orEmpty()
-                    var laneCursor = cluster.startPeriod
-                    for (b in primaryLane) {
-                        val bStart = b.startPeriod.coerceIn(laneCursor, cluster.endPeriod)
-                        val bEnd = b.endPeriod.coerceIn(bStart, cluster.endPeriod)
-                        if (bStart > laneCursor) {
-                            addSpacers(views, colId, pkg, bStart - laneCursor)
-                        }
-                        addSingleBlockWithWeight(
-                            parentViews = views,
-                            parentId = colId,
-                            pkg = pkg,
-                            block = b,
-                            span = bEnd - bStart + 1,
-                            colWidthDp = colWidthDp,
-                            rowHeightDp = rowHeightDp,
-                            density = density,
-                            style = style,
-                            theme = theme,
-                            titleSizeDp = titleSizeDp,
-                            detailSizeDp = detailSizeDp,
-                            titlePaint = titlePaint,
-                            detailPaint = detailPaint,
-                            fieldGapPx = fieldGapPx,
-                            titleLineMult = titleLineMult,
-                            detailLineMult = detailLineMult,
-                        )
-                        laneCursor = bEnd + 1
-                    }
-                    if (laneCursor <= cluster.endPeriod) {
-                        addSpacers(views, colId, pkg, cluster.endPeriod - laneCursor + 1)
-                    }
                 }
                 cursor = cluster.endPeriod + 1
             }
@@ -454,13 +421,41 @@ internal object WeekGridRemoteViewsBuilder {
         return views
     }
 
-    private class BlockCluster(
+    internal class BlockCluster(
         val startPeriod: Int,
         var endPeriod: Int,
         val blocks: ArrayList<WeekBlockData>,
     )
 
-    private fun buildConflictLanes(
+    internal fun buildDayClusters(
+        dayBlocks: List<WeekBlockData>,
+        maxSection: Int,
+    ): List<BlockCluster> {
+        val sorted = dayBlocks.sortedWith(
+            compareBy<WeekBlockData>(
+                { it.startPeriod },
+                { it.conflictIndex },
+                { it.endPeriod },
+            ),
+        )
+        val clusters = ArrayList<BlockCluster>()
+        for (b in sorted) {
+            if (b.startPeriod !in 1..maxSection) continue
+            val bEnd = b.endPeriod.coerceIn(b.startPeriod, maxSection)
+            val last = clusters.lastOrNull()
+            if (last != null && b.startPeriod <= last.endPeriod) {
+                if (bEnd > last.endPeriod) last.endPeriod = bEnd
+                last.blocks.add(b)
+            } else {
+                val list = ArrayList<WeekBlockData>(2)
+                list.add(b)
+                clusters.add(BlockCluster(b.startPeriod, bEnd, list))
+            }
+        }
+        return clusters
+    }
+
+    internal fun buildConflictLanes(
         blocks: List<WeekBlockData>,
         maxSection: Int,
     ): List<List<WeekBlockData>> {
@@ -506,7 +501,7 @@ internal object WeekGridRemoteViewsBuilder {
         titleLineMult: Float,
         detailLineMult: Float,
     ) {
-        val clampedSpan = span.coerceIn(1, 6)
+        val clampedSpan = span.coerceIn(1, MAX_WEEK_SPAN)
         val blockViews = RemoteViews(pkg, blockLayoutForSpan(clampedSpan))
         val chip = if (block.isExam) {
             CourseChipColor(theme.examCardBgColor, theme.examFgColor)
@@ -534,9 +529,10 @@ internal object WeekGridRemoteViewsBuilder {
         }
         val locationText = if (style.showLocation) block.location.trim() else ""
 
-        // 扣除外层 1dp 间距与内层 2dp×1.5dp 内边距，严格按真实可用像素执行三段式行数预算求解
-        val availWPx = ((colWidthDp - 6.0f).coerceAtLeast(8.0f) * density).roundToInt().coerceAtLeast(4)
-        val availHPx = ((rowHeightDp * clampedSpan - 5.0f).coerceAtLeast(6.0f) * density)
+        // 扣除外层 1dp 间距与内层 2dp×1.5dp 内边距（宽扣 6dp / 高扣 5dp），与 Dart 预览 1:1 对齐
+        val (availWDp, availHDp) = computeAvailableBlockSizeDp(colWidthDp, rowHeightDp, clampedSpan)
+        val availWPx = (availWDp * density).roundToInt().coerceAtLeast(4)
+        val availHPx = availHDp * density
 
         val plan = solveCourseBlockPlan(
             titleText = titleText,
@@ -639,37 +635,41 @@ internal object WeekGridRemoteViewsBuilder {
         }
     }
 
-    private fun blockLayoutForSpan(span: Int): Int = when (span) {
+    internal fun blockLayoutForSpan(span: Int): Int = when (span.coerceIn(1, MAX_WEEK_SPAN)) {
         1 -> R.layout.widget_week_block_w1
         2 -> R.layout.widget_week_block_w2
         3 -> R.layout.widget_week_block_w3
         4 -> R.layout.widget_week_block_w4
         5 -> R.layout.widget_week_block_w5
-        else -> R.layout.widget_week_block_w6
+        6 -> R.layout.widget_week_block_w6
+        7 -> R.layout.widget_week_block_w7
+        8 -> R.layout.widget_week_block_w8
+        9 -> R.layout.widget_week_block_w9
+        10 -> R.layout.widget_week_block_w10
+        11 -> R.layout.widget_week_block_w11
+        12 -> R.layout.widget_week_block_w12
+        13 -> R.layout.widget_week_block_w13
+        else -> R.layout.widget_week_block_w14
     }
 
-    private fun clusterLayoutForSpan(span: Int): Int = when (span) {
+    internal fun clusterLayoutForSpan(span: Int): Int = when (span.coerceIn(1, MAX_WEEK_SPAN)) {
         1 -> R.layout.widget_week_cluster_w1
         2 -> R.layout.widget_week_cluster_w2
         3 -> R.layout.widget_week_cluster_w3
         4 -> R.layout.widget_week_cluster_w4
         5 -> R.layout.widget_week_cluster_w5
-        else -> R.layout.widget_week_cluster_w6
+        6 -> R.layout.widget_week_cluster_w6
+        7 -> R.layout.widget_week_cluster_w7
+        8 -> R.layout.widget_week_cluster_w8
+        9 -> R.layout.widget_week_cluster_w9
+        10 -> R.layout.widget_week_cluster_w10
+        11 -> R.layout.widget_week_cluster_w11
+        12 -> R.layout.widget_week_cluster_w12
+        13 -> R.layout.widget_week_cluster_w13
+        else -> R.layout.widget_week_cluster_w14
     }
 
-    private fun cardShapeDrawableRes(cornerRadiusDp: Float): Int {
-        val bucket = ((cornerRadiusDp - 8f) / 4f).roundToInt().coerceIn(0, 5)
-        return when (bucket) {
-            0 -> R.drawable.widget_week_card_r8
-            1 -> R.drawable.widget_week_card_r12
-            2 -> R.drawable.widget_week_card_r16
-            3 -> R.drawable.widget_week_card_r20
-            4 -> R.drawable.widget_week_card_r24
-            else -> R.drawable.widget_week_card_r28
-        }
-    }
-
-    private data class BlockPlan(
+    internal data class BlockPlan(
         val titleLines: Int,
         val teacherLines: Int,
         val locationLines: Int,
@@ -711,10 +711,6 @@ internal object WeekGridRemoteViewsBuilder {
         }
         val locationNeeded = locationUnbounded?.lineCount ?: 0
 
-        var titleLines = titleNeeded
-        var teacherLines = teacherNeeded
-        var locationLines = locationNeeded
-
         val titleHeightCache = HashMap<Int, Float>()
         val teacherHeightCache = HashMap<Int, Float>()
         val locationHeightCache = HashMap<Int, Float>()
@@ -742,6 +738,42 @@ internal object WeekGridRemoteViewsBuilder {
                 buildBlockLayout(locationText, detailPaint, widthPx, maxLines, detailLineMult).height.toFloat()
             }
         }
+
+        return solveCourseBlockPlanCore(
+            titleNeeded = titleNeeded,
+            titleSingleLineH = titleSingleLineH,
+            teacherNeeded = teacherNeeded,
+            locationNeeded = locationNeeded,
+            availH = availH,
+            fieldGap = fieldGap,
+            titleHeight = ::titleHeight,
+            teacherHeight = ::teacherHeight,
+            locationHeight = ::locationHeight,
+        )
+    }
+
+    /**
+     * 纯算法三段式课程块行数预算求解器（无 Android Framework 依赖，供 JVM 单测直测）。
+     *
+     * 严格遵循 §1.3 红线顺序：
+     * - 溢出砍行：课名压至 1 行 → 教师清零 → 地点逐行清零 → 课名清零；
+     * - 余量回填：地点 → 教师（整体）→ 课名；
+     * - 余量释放：追加至 `titleLines`（上限 12 行）杜绝有空间却出省略号。
+     */
+    internal fun solveCourseBlockPlanCore(
+        titleNeeded: Int,
+        titleSingleLineH: Float,
+        teacherNeeded: Int,
+        locationNeeded: Int,
+        availH: Float,
+        fieldGap: Float,
+        titleHeight: (Int) -> Float,
+        teacherHeight: (Int) -> Float,
+        locationHeight: (Int) -> Float,
+    ): BlockPlan {
+        var titleLines = titleNeeded
+        var teacherLines = teacherNeeded
+        var locationLines = locationNeeded
 
         fun usedHeight(): Float {
             var activeFields = 0

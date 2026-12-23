@@ -85,9 +85,9 @@ void main() {
     expect(identical(gateway.lastPayloadJson, firstPayload), isTrue);
 
     // 改小组件样式通过 prefsNotifier 防抖触发重新下发新载荷
-    await model.setWidgetStyle(
+    await model.prefs.setWidgetStyle(
       DesktopWidgetKind.today,
-      model
+      model.prefs
           .widgetStyleOf(DesktopWidgetKind.today)
           .applyPreset(WidgetStylePreset.frostedGlass),
     );

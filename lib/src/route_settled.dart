@@ -12,8 +12,15 @@ library;
 
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show ValueListenable, kIsWeb;
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
+import 'package:flutter/foundation.dart'
+    show
+        DiagnosticsNode,
+        DiagnosticsTreeStyle,
+        ErrorDescription,
+        FlutterError,
+        FlutterErrorDetails,
+        ValueListenable,
+        kIsWeb;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
@@ -42,6 +49,109 @@ bool _isTestWidgetsBinding() {
     // 纯 Dart 单元测试尚未初始化 WidgetsBinding，允许直接走真实 Isolate。
     return false;
   }
+}
+
+/// 无订阅读取 [context] 所属的 [ModalRoute]。
+///
+/// 通过不注册依赖的 [BuildContext] 视图转发给 [ModalRoute.of]，
+/// 避免将调用方永久挂入 `_ModalScopeStatus` 依赖表（否则每次弹出/关闭抽屉、
+/// 弹窗或上层路由都会因 `isCurrent` 变化强制重建下层整页）。
+ModalRoute<dynamic>? peekModalRoute(BuildContext context) =>
+    ModalRoute.of(_NonSubscribingBuildContext(context));
+
+class _NonSubscribingBuildContext implements BuildContext {
+  const _NonSubscribingBuildContext(this._inner);
+
+  final BuildContext _inner;
+
+  @override
+  Widget get widget => _inner.widget;
+
+  @override
+  BuildOwner? get owner => _inner.owner;
+
+  @override
+  bool get mounted => _inner.mounted;
+
+  @override
+  bool get debugDoingBuild => _inner.debugDoingBuild;
+
+  @override
+  RenderObject? findRenderObject() => _inner.findRenderObject();
+
+  @override
+  Size? get size => _inner.size;
+
+  @override
+  InheritedWidget dependOnInheritedElement(
+    InheritedElement ancestor, {
+    Object? aspect,
+  }) => ancestor.widget as InheritedWidget;
+
+  @override
+  T? dependOnInheritedWidgetOfExactType<T extends InheritedWidget>({
+    Object? aspect,
+  }) => _inner.getInheritedWidgetOfExactType<T>();
+
+  @override
+  T? getInheritedWidgetOfExactType<T extends InheritedWidget>() =>
+      _inner.getInheritedWidgetOfExactType<T>();
+
+  @override
+  InheritedElement?
+  getElementForInheritedWidgetOfExactType<T extends InheritedWidget>() =>
+      _inner.getElementForInheritedWidgetOfExactType<T>();
+
+  @override
+  T? findAncestorWidgetOfExactType<T extends Widget>() =>
+      _inner.findAncestorWidgetOfExactType<T>();
+
+  @override
+  T? findAncestorStateOfType<T extends State<StatefulWidget>>() =>
+      _inner.findAncestorStateOfType<T>();
+
+  @override
+  T? findRootAncestorStateOfType<T extends State<StatefulWidget>>() =>
+      _inner.findRootAncestorStateOfType<T>();
+
+  @override
+  T? findAncestorRenderObjectOfType<T extends RenderObject>() =>
+      _inner.findAncestorRenderObjectOfType<T>();
+
+  @override
+  void visitAncestorElements(ConditionalElementVisitor visitor) =>
+      _inner.visitAncestorElements(visitor);
+
+  @override
+  void visitChildElements(ElementVisitor visitor) =>
+      _inner.visitChildElements(visitor);
+
+  @override
+  void dispatchNotification(Notification notification) =>
+      _inner.dispatchNotification(notification);
+
+  @override
+  DiagnosticsNode describeElement(
+    String name, {
+    DiagnosticsTreeStyle style = DiagnosticsTreeStyle.errorProperty,
+  }) => _inner.describeElement(name, style: style);
+
+  @override
+  DiagnosticsNode describeWidget(
+    String name, {
+    DiagnosticsTreeStyle style = DiagnosticsTreeStyle.errorProperty,
+  }) => _inner.describeWidget(name, style: style);
+
+  @override
+  List<DiagnosticsNode> describeMissingAncestor({
+    required Type expectedAncestorType,
+  }) => _inner.describeMissingAncestor(
+    expectedAncestorType: expectedAncestorType,
+  );
+
+  @override
+  DiagnosticsNode describeOwnershipChain(String name) =>
+      _inner.describeOwnershipChain(name);
 }
 
 /// 路由落稳一次性任务句柄：供调用方在 `dispose` 时取消尚未触发的监听与回调。
@@ -82,7 +192,7 @@ RouteSettledHandle scheduleAfterRouteSettled({
   required bool Function() isMounted,
   required FutureOr<void> Function() task,
 }) {
-  final route = ModalRoute.of(context);
+  final route = peekModalRoute(context);
   final animation = route?.animation;
 
   late final RouteSettledHandle handle;
@@ -107,9 +217,37 @@ RouteSettledHandle scheduleAfterRouteSettled({
         return;
       }
       handle._markCompleted();
-      final result = task();
+      final FutureOr<void> result;
+      try {
+        result = task();
+      } catch (error, stackTrace) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stackTrace,
+            library: 'qustschedule.route_settled',
+            context: ErrorDescription(
+              'while executing scheduleAfterRouteSettled task',
+            ),
+          ),
+        );
+        return;
+      }
       if (result is Future<void>) {
-        unawaited(result.catchError((_) {}));
+        unawaited(
+          result.catchError((Object error, StackTrace stackTrace) {
+            FlutterError.reportError(
+              FlutterErrorDetails(
+                exception: error,
+                stack: stackTrace,
+                library: 'qustschedule.route_settled',
+                context: ErrorDescription(
+                  'while executing scheduleAfterRouteSettled task',
+                ),
+              ),
+            );
+          }),
+        );
       }
     });
   }
@@ -129,15 +267,20 @@ RouteSettledHandle scheduleAfterRouteSettled({
     return handle;
   }
 
+  var offstagePollScheduled = false;
+
   void scheduleOffstageCheck() {
-    if (route == null || handle.isDone) return;
+    if (route == null || handle.isDone || offstagePollScheduled) return;
+    offstagePollScheduled = true;
     void checkOffstage() {
+      offstagePollScheduled = false;
       if (handle.isDone) return;
       if (!isMounted()) {
         handle.cancel();
         return;
       }
       if (route.offstage) {
+        offstagePollScheduled = true;
         SchedulerBinding.instance.addPostFrameCallback((_) => checkOffstage());
         return;
       }
@@ -212,7 +355,7 @@ mixin RouteSettledStateMixin<T extends StatefulWidget> on State<T> {
     final wasInitialized = _hasInitializedRoute;
     _hasInitializedRoute = true;
 
-    final route = ModalRoute.of(context);
+    final route = peekModalRoute(context);
     final animation = route?.animation;
     if (!identical(_settledRoute, route) ||
         !identical(_settledAnimation, animation)) {
@@ -317,35 +460,6 @@ mixin RouteSettledStateMixin<T extends StatefulWidget> on State<T> {
   }
 }
 
-/// 路由入场期仅按可视视口渲染（`ScrollCacheExtent.pixels(0.0)`），动画落稳后恢复默认预缓存区（`null` / 250dp）。
-///
-/// 不隐藏任何首屏内容、不展示骨架屏，仅消除首帧在屏幕外预建与光栅化不可见条目的开销。
-class TransitionCacheExtentBuilder extends StatefulWidget {
-  const TransitionCacheExtentBuilder({super.key, required this.builder});
-
-  final Widget Function(
-    BuildContext context,
-    ScrollCacheExtent? scrollCacheExtent,
-  )
-  builder;
-
-  @override
-  State<TransitionCacheExtentBuilder> createState() =>
-      _TransitionCacheExtentBuilderState();
-}
-
-class _TransitionCacheExtentBuilderState
-    extends State<TransitionCacheExtentBuilder>
-    with RouteSettledStateMixin<TransitionCacheExtentBuilder> {
-  @override
-  Widget build(BuildContext context) {
-    return widget.builder(
-      context,
-      isRouteSettled ? null : const ScrollCacheExtent.pixels(0.0),
-    );
-  }
-}
-
 /// 判断 [route] 当前是否处于允许交互与展开锚定浮层的前台活跃状态。
 bool isRouteInteractive(ModalRoute<dynamic>? route) {
   if (route == null) return true;
@@ -365,18 +479,12 @@ bool isRouteInteractive(ModalRoute<dynamic>? route) {
 }
 
 /// 当前是否正处于框架构建/持久回调阶段（避免在 build 期同步修改 Overlay 或状态）。
-bool isWidgetInBuildPhase() {
-  if (SchedulerBinding.instance.schedulerPhase ==
-      SchedulerPhase.persistentCallbacks) {
-    return true;
-  }
-  var debugBuilding = false;
-  assert(() {
-    debugBuilding = WidgetsBinding.instance.buildOwner?.debugBuilding ?? false;
-    return true;
-  }());
-  return debugBuilding;
-}
+///
+/// debug 与 release 统一基于 [SchedulerPhase.persistentCallbacks] 判断，
+/// 消除 `assert` 分支带来的模式行为分叉。
+bool isWidgetInBuildPhase() =>
+    SchedulerBinding.instance.schedulerPhase ==
+    SchedulerPhase.persistentCallbacks;
 
 /// 统一订阅单个 [ModalRoute] 的三路活跃度信号（主动画、次动画、交互返回手势）。
 class RouteActivitySubscription {

@@ -95,14 +95,14 @@ void main() {
     test('改提前量或切换形态均更新指纹并重新下发', () async {
       final rig = buildRig();
       await rig.service.syncNow();
-      await rig.model.setReminderLeadMinutes(20);
+      await rig.model.prefs.setReminderLeadMinutes(20);
       await rig.service.syncNow();
 
       expect(rig.gateway.syncedPayloads.length, 2);
       expect(rig.gateway.lastPayload['leadMinutes'], 20);
       expect(rig.gateway.lastPayload['fingerprint'], isNotEmpty);
 
-      await rig.model.setReminderStyle(ReminderStyle.fluid);
+      await rig.model.prefs.setReminderStyle(ReminderStyle.fluid);
       await rig.service.syncNow();
 
       expect(rig.gateway.syncedPayloads.length, 3);
@@ -135,7 +135,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(rig.gateway.syncedPayloads.length, 1);
 
-      await rig.model.setReminderLeadMinutes(25);
+      await rig.model.prefs.setReminderLeadMinutes(25);
       final second = rig.service.syncNow(force: true);
       rig.gateway.syncGate = null;
       gate.complete();
@@ -153,7 +153,7 @@ void main() {
       await rig.service.syncNow();
       expect(rig.gateway.cancelCount, 0);
 
-      await rig.model.setReminderEnabled(false);
+      await rig.model.prefs.setReminderEnabled(false);
       final result = await rig.service.syncNow();
 
       expect(result, isNull);
@@ -193,7 +193,7 @@ void main() {
         model.dispose();
       });
 
-      expect(model.preferencesLoaded, isFalse);
+      expect(model.prefs.preferencesLoaded, isFalse);
       expect(await service.syncNow(), isNull);
       expect(gateway.syncedPayloads, isEmpty);
       expect(gateway.cancelCount, 0);
@@ -201,11 +201,17 @@ void main() {
   });
 
   group('防抖', () {
-    test('连续通知只合并成一次下发', () async {
+    test('连续通知只合并成一次下发，且纯课表显示开关不误触提醒重排', () async {
       final rig = buildRig(debounce: const Duration(milliseconds: 30));
-      // 还没有任何下发：这几次通知应当被合并。
-      unawaited(rig.model.setShowTeacher(false));
-      unawaited(rig.model.setShowLocation(false));
+      // 纯课表外观显示开关只走 appearanceNotifier，不唤醒提醒服务。
+      await rig.model.prefs.setShowTeacher(false);
+      await rig.model.prefs.setShowLocation(false);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(rig.gateway.syncedPayloads, isEmpty);
+
+      // 连续调整提醒提前量：合并防抖只下发一次。
+      unawaited(rig.model.prefs.setReminderLeadMinutes(15));
+      unawaited(rig.model.prefs.setReminderLeadMinutes(20));
       expect(rig.gateway.syncedPayloads, isEmpty);
 
       await Future<void>.delayed(const Duration(milliseconds: 120));
@@ -217,12 +223,12 @@ void main() {
     test('测试提醒与预览提醒按当前形态和提前量派发', () async {
       final rig = buildRig(lead: 25);
       await rig.service.previewReminder();
-      expect(rig.gateway.previewRequests, <String>['banner|25|false']);
+      expect(rig.gateway.previewRequests, <String>['banner|25']);
       expect(rig.gateway.testRequests, isEmpty);
       expect(rig.gateway.syncedPayloads, isEmpty);
 
       await rig.service.sendTestReminder();
-      await rig.model.setReminderStyle(ReminderStyle.fluid);
+      await rig.model.prefs.setReminderStyle(ReminderStyle.fluid);
       await rig.service.sendTestReminder(delaySeconds: 30);
 
       expect(rig.gateway.testRequests, <String>['banner|60', 'fluid|30']);
@@ -463,7 +469,7 @@ void main() {
       final first = service.syncNow();
       await Future<void>.delayed(Duration.zero);
 
-      await model.setReminderLeadMinutes(30);
+      await model.prefs.setReminderLeadMinutes(30);
       final second = service.syncNow(force: true);
 
       firstGate.complete();
@@ -611,7 +617,6 @@ void main() {
         final previewed = await gw.previewReminder(
           style: 'fluid',
           leadMinutes: 10,
-          untilEnd: true,
         );
         expect(previewed, isTrue);
 
@@ -622,7 +627,6 @@ void main() {
         expect(calls[1].arguments, <String, Object?>{
           'style': 'fluid',
           'leadMinutes': 10,
-          'untilEnd': true,
         });
         expect(calls[2].method, 'toast');
         expect(calls[2].arguments, <String, Object?>{

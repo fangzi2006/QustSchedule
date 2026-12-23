@@ -52,9 +52,15 @@ Future<void> main(List<String> args) async {
           '${Platform.pathSeparator}zf_academic',
     );
     await _runCommand(
-      label: 'Static analysis (main & tool)',
+      label: 'Static analysis (main, tool & zf_academic example)',
       executable: 'flutter',
-      arguments: <String>['analyze', 'lib', 'test', 'tool'],
+      arguments: <String>[
+        'analyze',
+        'lib',
+        'test',
+        'tool',
+        'packages/zf_academic/example',
+      ],
       workingDirectory: root,
     );
     await _runCommand(

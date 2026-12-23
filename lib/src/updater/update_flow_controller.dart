@@ -69,6 +69,10 @@ class UpdateFlowController extends ChangeNotifier {
   int _backgroundErrorEvent = 0;
   int _requestCloseEvent = 0;
   int _downloadEpoch = 0;
+  bool _hasCheckedAutoUpdate = false;
+  bool _autoUpdateInFlight = false;
+  int _autoUpdateEpoch = 0;
+  Timer? _autoUpdateTimer;
   bool _disposed = false;
 
   UpdateCheckResult? get updateResult => _updateResult;
@@ -88,6 +92,7 @@ class UpdateFlowController extends ChangeNotifier {
   bool get hasAvailableFallback => _allowAvailableFallback && release != null;
   bool get isDialogOpen => _openDialogCount > 0;
   bool get hasUpdate => _stage != UpdateFlowStage.idle;
+  bool get hasCheckedAutoUpdate => _hasCheckedAutoUpdate;
 
   /// 后台收起状态下下载完成事件序号（每次后台完成递增）。
   int get backgroundReadyEvent => _backgroundReadyEvent;
@@ -222,6 +227,126 @@ class UpdateFlowController extends ChangeNotifier {
 
   /// 打开系统安装权限设置页。
   Future<void> openInstallSettings() => _gateway.openInstallSettings();
+
+  /// 取消尚未触发或正在途中的启动自动检查与重试调度。
+  void cancelAutoUpdate() {
+    _autoUpdateEpoch++;
+    _autoUpdateInFlight = false;
+    _autoUpdateTimer?.cancel();
+    _autoUpdateTimer = null;
+  }
+
+  /// 应用启动后静默检查一次新版本（带网络错误 2 次退避重试；同一会话仅完成一次）。
+  void checkAutoUpdate({
+    required bool Function() isEnabled,
+    required String currentVersion,
+    required String Function() selectedProxy,
+    required List<String> Function() backupProxies,
+    required void Function(UpdateCheckResult result) onHasUpdate,
+    UpdateService? updateService,
+    Duration initialDelay = const Duration(seconds: 1),
+  }) {
+    if (_hasCheckedAutoUpdate ||
+        _autoUpdateInFlight ||
+        _autoUpdateTimer != null ||
+        !isEnabled() ||
+        _disposed) {
+      return;
+    }
+
+    final epoch = ++_autoUpdateEpoch;
+    var retryCount = 0;
+    late void Function(Duration delay) scheduleCheck;
+
+    Future<void> executeCheck() async {
+      _autoUpdateTimer = null;
+      if (_hasCheckedAutoUpdate ||
+          epoch != _autoUpdateEpoch ||
+          !isEnabled() ||
+          _disposed) {
+        return;
+      }
+      _autoUpdateInFlight = true;
+      try {
+        final proxy = selectedProxy();
+        final backups = backupProxies();
+        final result = updateService != null
+            ? await updateService.checkForUpdatesWithFallback(
+                currentVersion: currentVersion,
+                selectedProxy: proxy,
+                backupProxies: backups,
+              )
+            : await checkForUpdates(
+                currentVersion: currentVersion,
+                selectedProxy: proxy,
+                backupProxies: backups,
+              );
+        if (_hasCheckedAutoUpdate ||
+            epoch != _autoUpdateEpoch ||
+            !isEnabled() ||
+            _disposed) {
+          return;
+        }
+
+        if (result.status == UpdateStatus.hasUpdate) {
+          _hasCheckedAutoUpdate = true;
+          if (result.release != null) {
+            setAvailableUpdate(
+              result: result,
+              selectedProxy: selectedProxy(),
+              backupProxies: backupProxies(),
+            );
+            onHasUpdate(result);
+          }
+        } else if (result.status == UpdateStatus.noUpdate) {
+          _hasCheckedAutoUpdate = true;
+        } else if (result.status == UpdateStatus.networkError) {
+          if (retryCount < 2) {
+            retryCount++;
+            scheduleCheck(const Duration(seconds: 2));
+          } else {
+            _hasCheckedAutoUpdate = true;
+          }
+        } else {
+          _hasCheckedAutoUpdate = true;
+        }
+      } catch (_) {
+        if (_hasCheckedAutoUpdate ||
+            epoch != _autoUpdateEpoch ||
+            !isEnabled() ||
+            _disposed) {
+          return;
+        }
+        if (retryCount < 2) {
+          retryCount++;
+          scheduleCheck(const Duration(seconds: 2));
+        } else {
+          _hasCheckedAutoUpdate = true;
+        }
+      } finally {
+        if (epoch == _autoUpdateEpoch) {
+          _autoUpdateInFlight = false;
+        }
+      }
+    }
+
+    scheduleCheck = (Duration delay) {
+      if (_disposed ||
+          _hasCheckedAutoUpdate ||
+          epoch != _autoUpdateEpoch ||
+          !isEnabled()) {
+        return;
+      }
+      _autoUpdateTimer?.cancel();
+      if (delay == Duration.zero) {
+        unawaited(executeCheck());
+      } else {
+        _autoUpdateTimer = Timer(delay, executeCheck);
+      }
+    };
+
+    scheduleCheck(initialDelay);
+  }
 
   /// 检查是否有新版本可用（并执行多代理自动回退）。
   Future<UpdateCheckResult> checkForUpdates({
@@ -452,7 +577,6 @@ class UpdateFlowController extends ChangeNotifier {
         }
         if (!canInstall) {
           _needsPermission = true;
-          notifyListeners();
           return false;
         }
         _needsPermission = false;
@@ -468,14 +592,13 @@ class UpdateFlowController extends ChangeNotifier {
       if (isDialogOpen) {
         _requestCloseEvent++;
       }
-      notifyListeners();
       return true;
     } catch (e) {
       if (_disposed || epoch != _downloadEpoch) return false;
       _errorMessage = '唤起系统安装器失败: $e';
-      notifyListeners();
       return false;
     } finally {
+      // 合并出口通知：所有终态（权限不足 / 成功关闭 / 失败报错）与复位锁统一在 finally 通知一次。
       if (!_disposed && epoch == _downloadEpoch) {
         _isTriggeringInstall = false;
         notifyListeners();
@@ -516,6 +639,7 @@ class UpdateFlowController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    cancelAutoUpdate();
     _downloadEpoch++;
     _cancelToken?.cancel();
     _cancelToken = null;

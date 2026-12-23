@@ -40,7 +40,7 @@ void main() {
     testWidgets('未改动时保存键禁用，节次按三段分组，快捷设置排在上方且展开为高度动画，改动后可保存', (tester) async {
       final model = buildModel();
       model.hydrateForTest(schedule: sparseSchedule(), week: 1);
-      final original = model.timetables.first;
+      final original = model.prefs.timetables.first;
       await pushEditor(tester, model, original.id);
 
       final check = find.widgetWithIcon(IconButton, Icons.check_rounded);
@@ -58,10 +58,13 @@ void main() {
       await tester.tap(find.text('名称'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).last, '夏季作息');
-      await tester.tap(find.widgetWithText(FilledButton, '确定'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '确定'));
       await tester.pumpAndSettle();
 
-      expect(model.timetables.any((table) => table.name == '夏季作息'), isFalse);
+      expect(
+        model.prefs.timetables.any((table) => table.name == '夏季作息'),
+        isFalse,
+      );
       expect(tester.widget<IconButton>(check).onPressed, isNotNull);
 
       // 快捷设置展开是高度动画
@@ -87,7 +90,10 @@ void main() {
 
       await tester.tap(check);
       await tester.pumpAndSettle();
-      expect(model.timetables.any((table) => table.name == '夏季作息'), isTrue);
+      expect(
+        model.prefs.timetables.any((table) => table.name == '夏季作息'),
+        isTrue,
+      );
       expect(find.byType(TimetableEditPage), findsNothing);
     });
 
@@ -95,7 +101,7 @@ void main() {
       final model = buildModel();
       model.hydrateForTest(schedule: sparseSchedule(), week: 1);
       await tester.pumpWidget(wrap(TimetableListPage(model: model)));
-      final before = model.timetables.length;
+      final before = model.prefs.timetables.length;
 
       await tester.tap(find.byIcon(Icons.add_rounded).first);
       await tester.pumpAndSettle();
@@ -119,35 +125,35 @@ void main() {
       await tester.tap(find.text('名称'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).last, '冬季作息');
-      await tester.tap(find.widgetWithText(FilledButton, '确定'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '确定'));
       await tester.pumpAndSettle();
       expect(find.text('冬季作息'), findsOneWidget);
-      expect(model.timetables.length, before);
+      expect(model.prefs.timetables.length, before);
 
       // 未保存就返回：弹确认且不创建
       await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
       expect(find.text('放弃修改？'), findsOneWidget);
-      await tester.tap(find.widgetWithText(FilledButton, '放弃'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '放弃'));
       await tester.pumpAndSettle();
-      expect(model.timetables.length, before);
+      expect(model.prefs.timetables.length, before);
       expect(find.byType(TimetableEditPage), findsNothing);
 
       // 再次新建并点对勾保存
-      await tester.tap(find.widgetWithText(OutlinedButton, '新建作息表'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '新建作息表'));
       await tester.pumpAndSettle();
       final check = find.widgetWithIcon(IconButton, Icons.check_rounded);
       expect(tester.widget<IconButton>(check).onPressed, isNotNull);
       await tester.tap(check);
       await tester.pumpAndSettle();
-      expect(model.timetables.length, before + 1);
+      expect(model.prefs.timetables.length, before + 1);
       expect(find.byType(TimetableEditPage), findsNothing);
     });
 
     testWidgets('编辑已有作息表不显示三点菜单，右上角直接显示删除按钮', (tester) async {
       final model = buildModel();
       model.hydrateForTest(schedule: sparseSchedule(), week: 1);
-      final first = model.timetables.first;
+      final first = model.prefs.timetables.first;
       await pushEditor(tester, model, first.id);
 
       expect(
@@ -166,7 +172,7 @@ void main() {
 
       await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
-      await model.upsertTimetable(
+      await model.prefs.upsertTimetable(
         Timetable(
           id: 't2',
           name: '春夏作息',
@@ -179,9 +185,9 @@ void main() {
 
       await tester.tap(deleteBtn);
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(FilledButton, '删除'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '删除'));
       await tester.pumpAndSettle();
-      expect(model.timetables.any((t) => t.id == 't2'), isFalse);
+      expect(model.prefs.timetables.any((t) => t.id == 't2'), isFalse);
     });
   });
 
@@ -199,9 +205,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.drag(find.text('4 节').first, const Offset(0, -40));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(TextButton, '取消'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '取消'));
       await tester.pumpAndSettle();
-      expect(model.sectionCount, 10);
+      expect(model.prefs.sectionCount, 10);
 
       // 2. 按确定才生效
       await tester.tap(find.text('课表节数'));
@@ -214,11 +220,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('共 11 节'), findsOneWidget);
 
-      await tester.tap(find.widgetWithText(TextButton, '确定'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '确定'));
       await tester.pumpAndSettle();
 
-      expect(model.sectionCounts[PeriodGroup.morning], 5);
-      expect(model.sectionCount, 11);
+      expect(model.prefs.sectionCounts[PeriodGroup.morning], 5);
+      expect(model.prefs.sectionCount, 11);
       expect(find.textContaining('共 11 节'), findsOneWidget);
     });
   });
@@ -290,7 +296,7 @@ void main() {
       await tester.pumpAndSettle();
 
       final dialog = find.byType(AlertDialog);
-      final addBtn = find.widgetWithText(FilledButton, '添加');
+      final addBtn = find.widgetWithText(TactileActionButton, '添加');
       final beforeDialog = tester.getRect(dialog);
       final beforeAddBtn = tester.getRect(addBtn);
 
@@ -357,7 +363,7 @@ void main() {
       await tester.pumpWidget(
         wrap(
           ListenableBuilder(
-            listenable: model,
+            listenable: model.routeNotifier,
             builder: (context, _) => pageForStatus(model),
           ),
         ),
@@ -379,7 +385,7 @@ void main() {
 
       expect(find.byType(LoginPage), findsNothing);
       expect(find.byType(HomeShell), findsOneWidget);
-      expect(model.schoolBaseUrl, 'https://jwglxt5.qust.edu.cn/jwglxt');
+      expect(model.session.schoolBaseUrl, 'https://jwglxt5.qust.edu.cn/jwglxt');
       await tester.pump(const Duration(seconds: 2));
     });
   });
@@ -388,7 +394,7 @@ void main() {
     testWidgets('点节次行弹出起止滚轮确定写回，且滚轮接管覆盖整个候选值区域', (tester) async {
       final model = buildModel();
       model.hydrateForTest(schedule: sparseSchedule(), week: 1);
-      await pushEditor(tester, model, model.timetables.first.id);
+      await pushEditor(tester, model, model.prefs.timetables.first.id);
 
       await tester.tap(find.text('第 1 节'));
       await tester.pumpAndSettle();
@@ -414,10 +420,10 @@ void main() {
         expect(listener.behavior, HitTestBehavior.opaque);
       }
 
-      await tester.tap(find.widgetWithText(TextButton, '确定'));
+      await tester.tap(find.widgetWithText(TactileActionButton, '确定'));
       await tester.pumpAndSettle();
 
-      final first = model.timetables.first.sections.first;
+      final first = model.prefs.timetables.first.sections.first;
       expect(formatClock(first.startMinutes), '08:30');
       expect(formatClock(first.endMinutes), '09:15');
     });
@@ -432,7 +438,7 @@ void main() {
       ReminderRuntimeStatus? status,
     }) async {
       final model = buildModel();
-      if (enabled) await model.setReminderEnabled(true);
+      if (enabled) await model.prefs.setReminderEnabled(true);
       model.hydrateForTest(
         schedule: sampleSchedule(),
         termStart: DateTime(2026, 9, 7),
@@ -518,7 +524,7 @@ void main() {
       await tester.tap(find.byKey(const Key('reminder-enabled-switch')));
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 3));
-      expect(rig.model.reminderEnabled, isTrue);
+      expect(rig.model.prefs.reminderEnabled, isTrue);
       expect(rig.gateway.lastPayload['leadMinutes'], 10);
       expect(rig.gateway.toasts, isEmpty);
 
@@ -526,7 +532,7 @@ void main() {
       await tester.tap(find.text('20 分钟'));
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 3));
-      expect(rig.model.reminderLeadMinutes, 20);
+      expect(rig.model.prefs.reminderLeadMinutes, 20);
       expect(rig.gateway.lastPayload['leadMinutes'], 20);
 
       // 2.1 在途同步尚未返回时连续切换胶囊，最后档位必须排队落地不丢失
@@ -540,7 +546,7 @@ void main() {
       leadGate.complete();
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 3));
-      expect(rig.model.reminderLeadMinutes, 30);
+      expect(rig.model.prefs.reminderLeadMinutes, 30);
       expect(rig.gateway.lastPayload['leadMinutes'], 30);
 
       // 3. 拖滑块中不落盘，抬手才下发一次
@@ -560,13 +566,13 @@ void main() {
       await tester.tap(find.byKey(const Key('reminder-fluid-switch')));
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 3));
-      expect(rig.model.reminderStyle, ReminderStyle.fluid);
+      expect(rig.model.prefs.reminderStyle, ReminderStyle.fluid);
       expect(rig.gateway.lastPayload['style'], 'fluid');
 
       await tester.tap(find.byKey(const Key('reminder-fluid-switch')));
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 3));
-      expect(rig.model.reminderStyle, ReminderStyle.banner);
+      expect(rig.model.prefs.reminderStyle, ReminderStyle.banner);
       expect(rig.gateway.stopFluidCount, 1);
 
       // 5. 滚到底部验证诊断信息展示
@@ -600,7 +606,7 @@ void main() {
       await tester.tap(find.text('立即显示通知'));
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 3));
-      expect(rig.gateway.previewRequests, <String>['banner|10|false']);
+      expect(rig.gateway.previewRequests, <String>['banner|10']);
 
       await tester.tap(find.text('5 秒后测试提醒'));
       await tester.pumpAndSettle();
@@ -617,8 +623,8 @@ void main() {
       rig.gateway.syncGate = gate;
       await tester.tap(find.text('立即重排'));
       await tester.pump();
-      final button = tester.widget<OutlinedButton>(
-        find.widgetWithText(OutlinedButton, '立即重排'),
+      final button = tester.widget<TactileActionButton>(
+        find.widgetWithText(TactileActionButton, '立即重排'),
       );
       expect(button.onPressed, isNotNull);
       gate.complete();
@@ -655,8 +661,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已允许 · 横幅与锁屏需手动开启'), findsOneWidget);
 
-      expect(find.widgetWithText(TextButton, '去设置'), findsOneWidget);
-      await tester.tap(find.widgetWithText(TextButton, '去设置'));
+      expect(find.widgetWithText(TactileActionButton, '去设置'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TactileActionButton, '去设置'));
       await tester.pumpAndSettle();
       expect(rig.gateway.notificationSettingsCount, 1);
 
@@ -814,11 +820,11 @@ void main() {
       await tester.tap(find.text('通透磨砂'));
       await tester.pumpAndSettle();
       expect(
-        model.widgetStyleOf(DesktopWidgetKind.today).preset,
+        model.prefs.widgetStyleOf(DesktopWidgetKind.today).preset,
         WidgetStylePreset.frostedGlass,
       );
       expect(
-        model.widgetStyleOf(DesktopWidgetKind.week).preset,
+        model.prefs.widgetStyleOf(DesktopWidgetKind.week).preset,
         WidgetStylePreset.minimalWhite,
       );
       expect(gateway.syncCount, greaterThan(beforeSync));
@@ -838,7 +844,7 @@ void main() {
       await tester.tap(weekendOption);
       await tester.pumpAndSettle();
       expect(
-        model.widgetStyleOf(DesktopWidgetKind.week).weekendMode,
+        model.prefs.widgetStyleOf(DesktopWidgetKind.week).weekendMode,
         WeekendColumnMode.show,
       );
 

@@ -1,14 +1,10 @@
-/// 界面测试：AppSnackBar、TactileButton、AppMenu、四层合绘、单层 SelectionArea 与底部弹窗容器。
+/// 界面测试：AppSnackBar、TactileButton、AppMenu、TactileAppBar、单层 SelectionArea 与底部弹窗容器。
 library;
 
-import 'dart:typed_data' show Float64List;
-import 'dart:ui' as ui;
-
+import 'package:flutter/cupertino.dart' show CupertinoLocalizations;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart'
-    show ContainerLayer, MatrixUtils, PaintingContext;
 import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qustschedule/pages/about_page.dart';
@@ -23,10 +19,12 @@ import 'package:qustschedule/pages/update_proxy_page.dart';
 import 'package:qustschedule/src/schedule_engine/schedule_overlay.dart';
 import 'package:qustschedule/src/timetable.dart';
 import 'package:qustschedule/theme/app_theme.dart';
+import 'package:qustschedule/theme/zh_localizations.dart';
 import 'package:qustschedule/widgets/app_bottom_sheet.dart';
 import 'package:qustschedule/widgets/app_menu.dart';
 import 'package:qustschedule/widgets/app_snack_bar.dart';
 import 'package:qustschedule/widgets/course_tile.dart';
+import 'package:qustschedule/widgets/interaction_scope.dart';
 import 'package:qustschedule/widgets/tactile_button.dart';
 import 'package:qustschedule/widgets/time_wheel_picker.dart';
 import 'package:zf_academic/zf_academic_io.dart';
@@ -174,7 +172,7 @@ void main() {
   });
 
   group('触控按钮、长按菜单与架构性能回归', () {
-    testWidgets('背景按钮纯白带阴影、卡片内无阴影、按下放大反馈无下沉、非菜单按钮不包 ClipRRect 且失活卸载安全', (
+    testWidgets('纯白轻柔模糊阴影（无描边）、卡片内无阴影、按下放大反馈、非菜单按钮零 MenuAnchorHandle 且失活卸载安全', (
       tester,
     ) async {
       var childBuilds = 0;
@@ -228,8 +226,9 @@ void main() {
       );
       final bgBox = bgDecor.decoration as BoxDecoration;
       expect(bgBox.color, Colors.white);
-      expect(bgBox.boxShadow, isNotEmpty);
       expect(bgBox.border, isNull);
+      expect(bgBox.boxShadow, isNotEmpty);
+      expect(bgBox.boxShadow!.every((s) => s.blurRadius == 8.0), isTrue);
 
       final cardSurface = find.ancestor(
         of: find.byIcon(Icons.delete_outline_rounded),
@@ -244,10 +243,33 @@ void main() {
       expect(cardBox.boxShadow, isNull);
       expect(cardBox.border, isNull);
 
-      // 非菜单按钮不包 ClipRRect / FadeTransition，且不受 activeAppMenuMorph 影响。
+      // TactileActionButton 去双层 Material 按钮嵌套。
+      final actionFinder = find.widgetWithText(TactileActionButton, '检查更新');
+      expect(actionFinder, findsOneWidget);
+      expect(
+        find.descendant(of: actionFinder, matching: find.byType(FilledButton)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: actionFinder,
+          matching: find.byType(OutlinedButton),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: actionFinder, matching: find.byType(TextButton)),
+        findsNothing,
+      );
+
+      // 非菜单按钮不包 ClipRRect / FadeTransition，不分配 MenuAnchorHandle，且不受全局菜单形变影响。
       final plainSurface = find.ancestor(
         of: find.text('普通操作'),
         matching: find.byType(TactileSurfaceButton),
+      );
+      expect(
+        TactileSurfaceButton.anchorHandleOf(tester.element(plainSurface)),
+        isNull,
       );
       expect(
         find.descendant(of: plainSurface, matching: find.byType(ClipRRect)),
@@ -261,21 +283,15 @@ void main() {
         findsNothing,
       );
       expect(childBuilds, 1);
-      activeAppMenuMorph.value = (null, 0.5);
-      await tester.pump();
-      activeAppMenuMorph.value = (null, 0.0);
       await tester.pump();
       expect(childBuilds, 1);
 
-      // 按下放大反馈且保持原有底色与阴影无下沉、无边框。
-      final restScale = tester
-          .widgetList<Transform>(
-            find.descendant(of: bgSurface, matching: find.byType(Transform)),
-          )
-          .last
-          .transform
-          .storage[0];
-      expect(restScale, closeTo(1.0, 0.001));
+      // 按下放大反馈走单一 Transform 且保持原有底色与轻柔模糊阴影，且动画帧不重建子内容。
+      final restTransforms = tester.widgetList<Transform>(
+        find.descendant(of: bgSurface, matching: find.byType(Transform)),
+      );
+      expect(restTransforms.length, 1);
+      expect(restTransforms.single.transform.storage[0], closeTo(1.0, 0.001));
 
       final gesture = await tester.startGesture(tester.getCenter(bgSurface));
       await tester.pump();
@@ -288,10 +304,9 @@ void main() {
       );
       final pressedBox = pressedDecor.decoration as BoxDecoration;
       final pressedScale = tester
-          .widgetList<Transform>(
+          .widget<Transform>(
             find.descendant(of: bgSurface, matching: find.byType(Transform)),
           )
-          .elementAt(1)
           .transform
           .storage[0];
       expect(pressedScale, greaterThan(1.20));
@@ -301,10 +316,11 @@ void main() {
       await gesture.up();
       await tester.pumpAndSettle();
 
-      // 失活卸载同帧触发菜单形变通知不抛出 inactive element 异常。
+      // 失活卸载同帧通过 MenuAnchorHandle 触发菜单形变通知不抛出 inactive element 异常。
       var showButton = true;
       late StateSetter setHostState;
-      final dummyAnchorKey = GlobalKey();
+      final externalHandle = MenuAnchorHandle(resolveAnchorBox: () => null);
+      addTearDown(externalHandle.dispose);
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -313,19 +329,15 @@ void main() {
                 setHostState = setState;
                 return Column(
                   children: <Widget>[
-                    SizedBox(key: dummyAnchorKey, width: 10, height: 10),
                     if (showButton)
                       TactileSurfaceButton(
+                        menuAnchorHandle: externalHandle,
                         onMenuOpen: (_, _) {},
                         child: const Text('菜单按钮'),
                       ),
                     if (showButton)
                       _DisposeNotifyHelper(
-                        onDispose: () {
-                          final ro = dummyAnchorKey.currentContext
-                              ?.findRenderObject();
-                          activeAppMenuMorph.value = (ro, 0.5);
-                        },
+                        onDispose: () => externalHandle.setMorphProgress(0.5),
                       ),
                   ],
                 );
@@ -334,9 +346,13 @@ void main() {
           ),
         ),
       );
+      expect(
+        TactileSurfaceButton.anchorHandleOf(tester.element(find.text('菜单按钮'))),
+        same(externalHandle),
+      );
       setHostState(() => showButton = false);
       await tester.pump();
-      activeAppMenuMorph.value = (null, 0.0);
+      externalHandle.setMorphProgress(0.0);
       expect(tester.takeException(), isNull);
     });
 
@@ -455,8 +471,8 @@ void main() {
 
       // 设置页最小更新间隔加减号（无边框加减号、无阴影、位于可滚动容器内）：按住滑动取消按压态且不触发步进。
       final settingsModel = buildModel();
-      await settingsModel.setAutoRefresh(true);
-      final beforeInterval = settingsModel.autoRefreshIntervalMinutes;
+      await settingsModel.prefs.setAutoRefresh(true);
+      final beforeInterval = settingsModel.prefs.autoRefreshIntervalMinutes;
       await tester.pumpWidget(
         MaterialApp(
           theme: buildLightTheme(),
@@ -489,7 +505,7 @@ void main() {
       expect(buttonMaxScale(addBtn), lessThan(1.03));
       await addGesture.up();
       await tester.pumpAndSettle();
-      expect(settingsModel.autoRefreshIntervalMinutes, beforeInterval);
+      expect(settingsModel.prefs.autoRefreshIntervalMinutes, beforeInterval);
 
       // 固定位置按钮：滑走时仍保持原有按住放大效果。
       await tester.pumpWidget(
@@ -661,12 +677,12 @@ void main() {
         // 1. 作息时间表列表卡片右侧更多按钮：短按与长按均只展开菜单而不跳转编辑页。
         final model = buildModel();
         model.hydrateForTest(schedule: sparseSchedule(), week: 1);
-        await model.upsertTimetable(
+        await model.prefs.upsertTimetable(
           Timetable(
             id: 'extra-winter',
             name: '冬季作息',
             effectiveFrom: DateTime(2026, 10, 1),
-            sections: model.activeTimetable!.sections,
+            sections: model.prefs.activeTimetable!.sections,
           ),
         );
 
@@ -685,7 +701,7 @@ void main() {
         await tester.tap(find.text('删除'));
         await tester.pumpAndSettle();
         expect(find.text('删除作息表'), findsOneWidget);
-        await tester.tap(find.widgetWithText(TextButton, '取消'));
+        await tester.tap(find.widgetWithText(TactileActionButton, '取消'));
         await tester.pumpAndSettle();
 
         hapticCount = 0;
@@ -700,7 +716,7 @@ void main() {
         await hold.up();
         await tester.pumpAndSettle();
         expect(find.text('删除作息表'), findsOneWidget);
-        await tester.tap(find.widgetWithText(TextButton, '取消'));
+        await tester.tap(find.widgetWithText(TactileActionButton, '取消'));
         await tester.pumpAndSettle();
 
         // 2. 调课页右侧删除按钮直接删除，不弹出修改底部弹窗；还原按钮与删除按钮右缘/水平中线对齐。
@@ -751,7 +767,7 @@ void main() {
 
         // 3. 教务地址页内置默认地址无删除按钮；自定义地址右侧删除按钮只弹「删除教务地址」，不触发「切换教务地址」。
         final schoolModel = buildModel();
-        await schoolModel.addSchool('https://jw2.example.edu.cn/jwglxt');
+        await schoolModel.prefs.addSchool('https://jw2.example.edu.cn/jwglxt');
         await tester.pumpWidget(
           MaterialApp(
             theme: buildLightTheme(),
@@ -765,15 +781,15 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('删除教务地址'), findsOneWidget);
         expect(find.text('切换教务地址'), findsNothing);
-        await tester.tap(find.widgetWithText(TextButton, '取消'));
+        await tester.tap(find.widgetWithText(TactileActionButton, '取消'));
         await tester.pumpAndSettle();
 
         // 4. 更新代理页自定义节点右侧删除按钮只弹「删除代理」，不切换所选代理。
         final proxyModel = buildModel();
-        await proxyModel.addCustomUpdateProxy(
+        await proxyModel.prefs.addCustomUpdateProxy(
           'https://custom-proxy.example.com/',
         );
-        final beforeProxy = proxyModel.selectedUpdateProxy;
+        final beforeProxy = proxyModel.prefs.selectedUpdateProxy;
         await tester.pumpWidget(
           MaterialApp(
             theme: buildLightTheme(),
@@ -788,7 +804,7 @@ void main() {
         await tester.tap(deleteProxyBtn);
         await tester.pumpAndSettle();
         expect(find.text('删除代理'), findsOneWidget);
-        expect(proxyModel.selectedUpdateProxy, beforeProxy);
+        expect(proxyModel.prefs.selectedUpdateProxy, beforeProxy);
       } finally {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(SystemChannels.platform, null);
@@ -1007,13 +1023,39 @@ void main() {
 
       await tester.tap(circleIcon);
       await tester.pump();
-      await tester.pump();
 
+      // 单阶段布局：Frame 0 即就绪 RenderMenuMorphBox，彻底消灭 Opacity(0)+IntrinsicWidth 首帧测绘。
+      expect(
+        find.descendant(
+          of: find.byType(Overlay),
+          matching: find.byType(IntrinsicWidth),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(Overlay),
+          matching: find.byType(Opacity),
+        ),
+        findsNothing,
+      );
       final circleMorphBox = tester.renderObject<RenderMenuMorphBox>(
         find.byElementPredicate((e) => e.renderObject is RenderMenuMorphBox),
       );
       expect(circleMorphBox.morphRadius, closeTo(18.0, 0.3));
       expect(circleMorphBox.contentScale, greaterThanOrEqualTo(0.60));
+      // 固定常量 sigma 解析式 RRect 模糊阴影（blurRadius = 16.0，仅插值透明度与偏移）。
+      expect(circleMorphBox.shadowBlurRadius, 16.0);
+      // 菜单卡片内无嵌套 RepaintBoundary（仅 RenderMenuMorphBox 自身为单一边界）。
+      expect(
+        find.descendant(
+          of: find.byElementPredicate(
+            (e) => e.renderObject is RenderMenuMorphBox,
+          ),
+          matching: find.byType(RepaintBoundary),
+        ),
+        findsNothing,
+      );
 
       double minTriggerScale = 2.0;
       void recordTriggerScale() {
@@ -1148,6 +1190,8 @@ void main() {
       final reopenedMorph = tester.renderObject<RenderMenuMorphBox>(
         find.byElementPredicate((e) => e.renderObject is RenderMenuMorphBox),
       );
+      // 同按钮收起中途重开：直接原地反转原会话弹簧（复用同一 RenderMenuMorphBox，无双 Overlay 交接）。
+      expect(identical(reopenedMorph, closingMorph), isTrue);
       expect(
         reopenedMorph.morphRect.height,
         greaterThan(heightBeforeReopen * 0.65),
@@ -1161,10 +1205,10 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('TactileAppBar 解除硬裁剪并按“静态标题 → 全部阴影 → 纯白融合 → 按钮前景”四层顺序绘制', (
+    testWidgets('TactileAppBar 解除硬裁剪且零劫持直绘，TactileOptionPill 单一语义零冗余动画控制器', (
       tester,
     ) async {
-      // 1. 验证二级页顶栏：返回按钮、静态标题与右侧双按钮严格分四层绘制。
+      // 1. 验证二级页顶栏：解除 56dp 硬裁剪，且三个 elevated 按钮均为纯白无描边 + blurRadius 8 轻柔阴影。
       await tester.pumpWidget(
         MaterialApp(
           theme: buildLightTheme(),
@@ -1186,7 +1230,23 @@ void main() {
                 ),
               ],
             ),
-            body: const SizedBox.shrink(),
+            body: Center(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  TactileOptionPill(
+                    label: '10 分钟',
+                    selected: true,
+                    onTap: () {},
+                  ),
+                  TactileOptionPill(
+                    label: '15 分钟',
+                    selected: false,
+                    onTap: () {},
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       );
@@ -1197,50 +1257,45 @@ void main() {
         Clip.none,
       );
 
-      final scopeRender = tester.renderObject(find.byType(TactileSurfaceScope));
-      final secondaryCanvas = _RecordingPaintCanvas();
-      final secondaryCtx = _RecordingPaintingContext(
-        ContainerLayer(),
-        scopeRender.paintBounds,
-        secondaryCanvas,
+      final appBarButtons = find.descendant(
+        of: find.byType(TactileAppBar),
+        matching: find.byType(TactileSurfaceButton),
       );
-      final prevDisableShadows = debugDisableShadows;
-      debugDisableShadows = false;
-      try {
-        scopeRender.paint(secondaryCtx, Offset.zero);
-      } finally {
-        debugDisableShadows = prevDisableShadows;
+      expect(appBarButtons, findsNWidgets(3));
+      for (final btnElement in appBarButtons.evaluate()) {
+        final decor = tester.widget<DecoratedBox>(
+          find
+              .descendant(
+                of: find.byElementPredicate((e) => identical(e, btnElement)),
+                matching: find.byType(DecoratedBox),
+              )
+              .first,
+        );
+        final box = decor.decoration as BoxDecoration;
+        expect(box.color, Colors.white);
+        expect(box.border, isNull);
+        expect(box.boxShadow?.single.blurRadius, 8.0);
       }
 
-      final ops = secondaryCanvas.ops;
-      // 第 1 层：静态标题文本最先绘制（位于所有阴影与白底之下）
-      final titleIndex = ops.indexOf('paragraph');
-      final firstShadowIndex = ops.indexOf('shadow');
-      final lastShadowIndex = ops.lastIndexOf('shadow');
-      final firstSurfaceIndex = ops.indexOf('surface');
-      final lastSurfaceIndex = ops.lastIndexOf('surface');
-      final lastParagraphIndex = ops.lastIndexOf('paragraph');
-
-      expect(titleIndex, greaterThanOrEqualTo(0));
-      expect(firstShadowIndex, greaterThan(titleIndex));
-      expect(ops.where((e) => e == 'shadow').length, 3);
-      expect(ops.where((e) => e == 'surface').length, 3);
-      expect(firstSurfaceIndex, greaterThan(lastShadowIndex));
-      expect(lastParagraphIndex, greaterThan(lastSurfaceIndex));
+      // 验证 TactileOptionPill 仅输出单层 button+selected Semantics，且不包含 AnimatedContainer。
+      final selectedPill = find.widgetWithText(TactileOptionPill, '10 分钟');
       expect(
-        ops
-            .sublist(firstShadowIndex, lastShadowIndex + 1)
-            .every((e) => e == 'shadow'),
-        isTrue,
+        find.descendant(
+          of: selectedPill,
+          matching: find.byType(AnimatedContainer),
+        ),
+        findsNothing,
       );
-      expect(
-        ops
-            .sublist(firstSurfaceIndex, lastSurfaceIndex + 1)
-            .every((e) => e == 'surface'),
-        isTrue,
-      );
+      final pillSemantics = tester
+          .widgetList<Semantics>(
+            find.descendant(of: selectedPill, matching: find.byType(Semantics)),
+          )
+          .where((s) => s.properties.button == true)
+          .toList();
+      expect(pillSemantics, hasLength(1));
+      expect(pillSemantics.single.properties.selected, isTrue);
 
-      // 2. 验证课表页顶栏：[←][第 N 周][→] 与 [刷新][更多] 全部纳入同一融合组且支持按压拖拽重叠
+      // 2. 验证课表页顶栏：拖拽微偏与反复开合周次/更多菜单后恢复完整不透明度且零异常。
       final model = buildModel();
       model.hydrateForTest(schedule: sparseSchedule(), week: 1);
       await tester.pumpWidget(wrap(SchedulePage(model: model)));
@@ -1250,34 +1305,7 @@ void main() {
         tester.widget<AppBar>(find.byType(AppBar)).clipBehavior,
         Clip.none,
       );
-      final scheduleScope = tester.renderObject(
-        find.byType(TactileSurfaceScope),
-      );
-      final scheduleCanvas = _RecordingPaintCanvas();
-      final scheduleCtx = _RecordingPaintingContext(
-        ContainerLayer(),
-        scheduleScope.paintBounds,
-        scheduleCanvas,
-      );
-      final prevScheduleShadows = debugDisableShadows;
-      debugDisableShadows = false;
-      try {
-        scheduleScope.paint(scheduleCtx, Offset.zero);
-      } finally {
-        debugDisableShadows = prevScheduleShadows;
-      }
 
-      final sOps = scheduleCanvas.ops;
-      expect(sOps.where((e) => e == 'shadow').length, 5);
-      expect(sOps.where((e) => e == 'surface').length, 5);
-      expect(sOps.lastIndexOf('shadow'), lessThan(sOps.indexOf('surface')));
-      expect(
-        sOps.lastIndexOf('surface'),
-        lessThan(sOps.lastIndexOf('paragraph')),
-      );
-
-      // 按住「下一周」向右拉向右侧操作区，再分别开合「第 1 周」与「更多」菜单，
-      // 恢复后 5 个槽位仍完整合绘且菜单按钮前景坐标不向左上角偏移。
       final nextBtn = find.widgetWithIcon(
         TactileIconButton,
         Icons.chevron_right_rounded,
@@ -1289,35 +1317,188 @@ void main() {
       await gesture.up();
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('第 1 周'));
+      final weekTrigger = find.descendant(
+        of: find.byType(TactileAppBar),
+        matching: find.text('第 1 周'),
+      );
+      await tester.tap(weekTrigger);
       await tester.pumpAndSettle();
+      expect(
+        TactileSurfaceButton.debugMorphOpacityOf(tester.element(weekTrigger)),
+        closeTo(0.0, 0.01),
+      );
       await tester.tapAt(const Offset(12, 12));
       await tester.pumpAndSettle();
+      expect(
+        TactileSurfaceButton.debugMorphOpacityOf(tester.element(weekTrigger)),
+        1.0,
+      );
 
       await tester.tap(find.byIcon(Icons.more_horiz_rounded));
       await tester.pumpAndSettle();
       expect(find.text('校准当前周次'), findsOneWidget);
+      expect(
+        TactileSurfaceButton.debugMorphOpacityOf(
+          tester.element(find.byIcon(Icons.more_horiz_rounded)),
+        ),
+        closeTo(0.0, 0.01),
+      );
       await tester.tapAt(const Offset(12, 12));
       await tester.pumpAndSettle();
-
-      scheduleCanvas.ops.clear();
-      scheduleCanvas.paragraphOrigins.clear();
-      debugDisableShadows = false;
-      try {
-        scheduleScope.paint(scheduleCtx, Offset.zero);
-      } finally {
-        debugDisableShadows = prevScheduleShadows;
-      }
-      expect(scheduleCanvas.ops.where((e) => e == 'shadow').length, 5);
-      expect(scheduleCanvas.ops.where((e) => e == 'surface').length, 5);
-      expect(scheduleCanvas.paragraphOrigins, isNotEmpty);
       expect(
-        scheduleCanvas.paragraphOrigins.every((p) => p.dx > 0 && p.dy > 0),
-        isTrue,
+        TactileSurfaceButton.debugMorphOpacityOf(
+          tester.element(find.byIcon(Icons.more_horiz_rounded)),
+        ),
+        1.0,
       );
-      expect(scheduleCanvas.paragraphOrigins.last.dx, greaterThan(700));
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+      'MenuAnchorHandle 点对点下拉交接与形变淡出、PageInteractionScope 失活门控、禁用操作按钮语义与 TickerMode 立即收敛',
+      (tester) async {
+        final active = ValueNotifier<bool>(true);
+        final tickers = ValueNotifier<bool>(true);
+        addTearDown(active.dispose);
+        addTearDown(tickers.dispose);
+
+        MenuDragHandoff? receivedHandoff;
+        var menuOpenCount = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildLightTheme(),
+            home: ValueListenableBuilder<bool>(
+              valueListenable: tickers,
+              builder: (_, enabled, child) =>
+                  TickerMode(enabled: enabled, child: child!),
+              child: PageInteractionScope(
+                activeListenable: active,
+                child: Scaffold(
+                  body: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        TactileSurfaceButton(
+                          onMenuOpen: (anchorCtx, dragPointer) {
+                            menuOpenCount++;
+                            final handle = TactileSurfaceButton.anchorHandleOf(
+                              anchorCtx,
+                            );
+                            receivedHandoff = handle?.takePendingDrag(
+                              dragPointer,
+                            );
+                          },
+                          child: const Text('锚点菜单'),
+                        ),
+                        const TactileActionButton(
+                          variant: TactileActionVariant.filled,
+                          onPressed: null,
+                          label: Text('已禁用操作'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. 禁用态 TactileActionButton 输出单一 disabled button Semantics 且不响应点击。
+        final disabledAction = find.widgetWithText(
+          TactileActionButton,
+          '已禁用操作',
+        );
+        final disabledSemantics = tester
+            .widgetList<Semantics>(
+              find.descendant(
+                of: disabledAction,
+                matching: find.byType(Semantics),
+              ),
+            )
+            .where((s) => s.properties.button == true)
+            .toList();
+        expect(disabledSemantics, hasLength(1));
+        expect(disabledSemantics.single.properties.enabled, isFalse);
+
+        // 2. 下拉菜单按钮通过 MenuAnchorHandle 传递 MenuDragHandoff。
+        final trigger = find.text('锚点菜单');
+        final downPos = tester.getCenter(trigger);
+        final dragGesture = await tester.startGesture(downPos);
+        await tester.pump(const Duration(milliseconds: 24));
+        await dragGesture.moveBy(const Offset(0, 24));
+        await tester.pump();
+        expect(menuOpenCount, 1);
+        expect(receivedHandoff, isNotNull);
+        expect(receivedHandoff!.globalPosition.dy, greaterThan(downPos.dy));
+        await dragGesture.up();
+        await tester.pumpAndSettle();
+
+        // 3. MenuAnchorHandle.setMorphProgress 点对点驱动按钮不透明度。
+        final handle = TactileSurfaceButton.anchorHandleOf(
+          tester.element(trigger),
+        );
+        expect(handle, isNotNull);
+        handle!.setMorphProgress(0.32);
+        await tester.pump();
+        expect(
+          TactileSurfaceButton.debugMorphOpacityOf(tester.element(trigger)),
+          closeTo(0.0, 0.001),
+        );
+        handle.setMorphProgress(0.0);
+        await tester.pump();
+        expect(
+          TactileSurfaceButton.debugMorphOpacityOf(tester.element(trigger)),
+          closeTo(1.0, 0.001),
+        );
+
+        // 4. PageInteractionScope 失活时取消未触发长按定时且阻止展开。
+        final holdGesture = await tester.startGesture(downPos);
+        await tester.pump(const Duration(milliseconds: 60));
+        active.value = false;
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(menuOpenCount, 1);
+        await holdGesture.up();
+        await tester.pumpAndSettle();
+
+        // 5. 按压中途关闭 TickerMode，缩放与位移立即归零收敛。
+        active.value = true;
+        await tester.pump();
+        final pressGesture = await tester.startGesture(downPos);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        final triggerButton = find.ancestor(
+          of: trigger,
+          matching: find.byType(TactileSurfaceButton),
+        );
+        final beforeScale = tester
+            .widget<Transform>(
+              find.descendant(
+                of: triggerButton,
+                matching: find.byType(Transform),
+              ),
+            )
+            .transform
+            .storage[0];
+        expect(beforeScale, greaterThan(1.05));
+
+        tickers.value = false;
+        await tester.pump();
+        final settledScale = tester
+            .widget<Transform>(
+              find.descendant(
+                of: triggerButton,
+                matching: find.byType(Transform),
+              ),
+            )
+            .transform
+            .storage[0];
+        expect(settledScale, closeTo(1.0, 0.001));
+        await pressGesture.up();
+      },
+    );
   });
 
   group('文本可选中统一与底部弹窗公用容器', () {
@@ -1438,6 +1619,130 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   });
+
+  testWidgets('kZhLocalizationsDelegates 提供首帧同步简体中文 Material/Cupertino 文案', (
+    tester,
+  ) async {
+    late MaterialLocalizations materialLoc;
+    late CupertinoLocalizations cupertinoLoc;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh', 'CN'),
+        supportedLocales: const <Locale>[Locale('zh', 'CN')],
+        localizationsDelegates: kZhLocalizationsDelegates,
+        home: Builder(
+          builder: (context) {
+            materialLoc = MaterialLocalizations.of(context);
+            cupertinoLoc = CupertinoLocalizations.of(context);
+            return const SizedBox.shrink();
+          },
+        ),
+      ),
+    );
+
+    expect(materialLoc, isA<ZhMaterialLocalizations>());
+    expect(cupertinoLoc, isA<ZhCupertinoLocalizations>());
+    expect(materialLoc.copyButtonLabel, '复制');
+    expect(materialLoc.pasteButtonLabel, '粘贴');
+    expect(materialLoc.cutButtonLabel, '剪切');
+    expect(materialLoc.selectAllButtonLabel, '全选');
+    expect(materialLoc.backButtonTooltip, '返回');
+    expect(materialLoc.licensesPageTitle, '许可');
+    expect(materialLoc.licensesPackageDetailText(3), '3 项许可');
+    expect(cupertinoLoc.copyButtonLabel, '复制');
+    expect(cupertinoLoc.cancelButtonLabel, '取消');
+  });
+
+  testWidgets('showAppMenu 与 AppMenuScope.isActiveOf 零 ModalRoute.of 订阅泄漏', (
+    tester,
+  ) async {
+    var triggerBuilds = 0;
+    late BuildContext navCtx;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildLightTheme(
+          routeWrapper: (context, child) => AppMenuScope(child: child),
+        ),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) {
+              navCtx = context;
+              return Center(
+                child: Builder(
+                  builder: (triggerCtx) {
+                    triggerBuilds++;
+                    return TactileSurfaceButton(
+                      onMenuOpen: (anchorCtx, dragPointer) {
+                        expect(AppMenuScope.isActiveOf(anchorCtx), isTrue);
+                        showAppMenu<String>(
+                          context: anchorCtx,
+                          dragPointer: dragPointer,
+                          items: const <AppMenuItem<String>>[
+                            AppMenuItem<String>(value: 'a', label: '无泄漏项'),
+                          ],
+                          onSelected: (_) {},
+                        );
+                      },
+                      child: const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: Text('无订阅泄漏按钮'),
+                      ),
+                    );
+                  },
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(triggerBuilds, 1);
+
+    // 打开并关闭一次菜单后，推入并关闭新路由/弹窗，触发按钮宿主绝不应因 _ModalScopeStatus 重建。
+    await tester.tap(find.text('无订阅泄漏按钮'));
+    await tester.pumpAndSettle();
+    expect(find.text('无泄漏项'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.text('无泄漏项'), findsNothing);
+    expect(triggerBuilds, 1);
+
+    final dialogFuture = showDialog<void>(
+      context: navCtx,
+      builder: (_) => const AlertDialog(content: Text('测试弹窗')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('测试弹窗'), findsOneWidget);
+    expect(triggerBuilds, 1);
+
+    Navigator.of(navCtx).pop();
+    await dialogFuture;
+    await tester.pumpAndSettle();
+    expect(triggerBuilds, 1);
+  });
+
+  testWidgets('ZhMaterialLocalizations 保持 CJK ScriptCategory.dense 排版基线', (
+    tester,
+  ) async {
+    late ScriptCategory category;
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh', 'CN'),
+        supportedLocales: const <Locale>[Locale('zh', 'CN')],
+        localizationsDelegates: kZhLocalizationsDelegates,
+        home: Builder(
+          builder: (context) {
+            category = MaterialLocalizations.of(context).scriptCategory;
+            return const SizedBox.shrink();
+          },
+        ),
+      ),
+    );
+    expect(category, ScriptCategory.dense);
+  });
 }
 
 class _DisposeNotifyHelper extends StatefulWidget {
@@ -1457,110 +1762,4 @@ class _DisposeNotifyHelperState extends State<_DisposeNotifyHelper> {
 
   @override
   Widget build(BuildContext context) => const SizedBox.shrink();
-}
-
-class _RecordingPaintCanvas extends Fake implements ui.Canvas {
-  _RecordingPaintCanvas() : _delegate = ui.Canvas(ui.PictureRecorder());
-
-  final ui.Canvas _delegate;
-  final List<String> ops = <String>[];
-  final List<Offset> paragraphOrigins = <Offset>[];
-  final List<Matrix4> _matrixStack = <Matrix4>[Matrix4.identity()];
-
-  @override
-  void save() {
-    _matrixStack.add(_matrixStack.last.clone());
-    _delegate.save();
-  }
-
-  @override
-  void saveLayer(Rect? bounds, Paint paint) {
-    _matrixStack.add(_matrixStack.last.clone());
-    _delegate.saveLayer(bounds, paint);
-  }
-
-  @override
-  void restore() {
-    if (_matrixStack.length > 1) _matrixStack.removeLast();
-    _delegate.restore();
-  }
-
-  @override
-  int getSaveCount() => _delegate.getSaveCount();
-
-  @override
-  void translate(double dx, double dy) {
-    _matrixStack.last.multiply(Matrix4.translationValues(dx, dy, 0.0));
-    _delegate.translate(dx, dy);
-  }
-
-  @override
-  void scale(double sx, [double? sy]) {
-    _matrixStack.last.multiply(Matrix4.diagonal3Values(sx, sy ?? sx, 1.0));
-    _delegate.scale(sx, sy);
-  }
-
-  @override
-  void transform(Float64List matrix4) {
-    _matrixStack.last.multiply(Matrix4.fromFloat64List(matrix4));
-    _delegate.transform(matrix4);
-  }
-
-  @override
-  void clipRect(
-    Rect rect, {
-    ui.ClipOp clipOp = ui.ClipOp.intersect,
-    bool doAntiAlias = true,
-  }) => _delegate.clipRect(rect, clipOp: clipOp, doAntiAlias: doAntiAlias);
-
-  @override
-  void clipRRect(RRect rrect, {bool doAntiAlias = true}) =>
-      _delegate.clipRRect(rrect, doAntiAlias: doAntiAlias);
-
-  @override
-  void drawColor(Color color, BlendMode blendMode) =>
-      _delegate.drawColor(color, blendMode);
-
-  @override
-  void drawPaint(Paint paint) => _delegate.drawPaint(paint);
-
-  @override
-  void drawRect(Rect rect, Paint paint) => _delegate.drawRect(rect, paint);
-
-  @override
-  void drawPath(Path path, Paint paint) => _delegate.drawPath(path, paint);
-
-  @override
-  void drawRRect(RRect rrect, Paint paint) {
-    if (paint.maskFilter != null) {
-      ops.add('shadow');
-    } else if (paint.color == Colors.white) {
-      ops.add('surface');
-    }
-    _delegate.drawRRect(rrect, paint);
-  }
-
-  @override
-  void drawParagraph(ui.Paragraph paragraph, Offset offset) {
-    ops.add('paragraph');
-    paragraphOrigins.add(MatrixUtils.transformPoint(_matrixStack.last, offset));
-    _delegate.drawParagraph(paragraph, offset);
-  }
-}
-
-class _RecordingPaintingContext extends PaintingContext {
-  _RecordingPaintingContext(
-    super.containerLayer,
-    super.estimatedBounds,
-    this._canvas,
-  );
-
-  final _RecordingPaintCanvas _canvas;
-
-  @override
-  ui.Canvas get canvas => _canvas;
-
-  @override
-  PaintingContext createChildContext(ContainerLayer childLayer, Rect bounds) =>
-      _RecordingPaintingContext(childLayer, bounds, _canvas);
 }

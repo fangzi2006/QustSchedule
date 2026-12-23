@@ -19,6 +19,7 @@ import 'package:qustschedule/src/updater/update_flow_controller.dart';
 import 'package:qustschedule/src/updater/update_models.dart';
 import 'package:qustschedule/src/updater/update_service.dart';
 import 'package:qustschedule/src/updater/version_comparator.dart';
+import 'package:qustschedule/widgets/tactile_button.dart';
 
 import 'support/fake_backend.dart';
 import 'support/fake_updater_gateway.dart';
@@ -43,6 +44,24 @@ void main() {
       expect(isVersionNewer('1.2.1', '1.2'), isTrue);
       expect(isVersionNewer('1.3', '1.2.5'), isTrue);
       expect(isVersionNewer('1.2.0', '1.2'), isFalse);
+    });
+
+    test('compareSemanticVersions 遵循 SemVer 2.0 预发布优先于构建号及预发布段排序', () {
+      // 正式版 > 预发布版，即使预发布构建号更大
+      expect(isVersionNewer('1.2.3+1', '1.2.3-beta.1+99'), isTrue);
+      expect(isVersionNewer('1.2.3-beta.1+99', '1.2.3+1'), isFalse);
+      expect(isVersionNewer('1.2.3', '1.2.3-rc.1'), isTrue);
+
+      // 预发布段逐段比较：alpha < beta < rc；数值段按数值而非字典序
+      expect(isVersionNewer('1.2.3-beta.1', '1.2.3-alpha.9'), isTrue);
+      expect(isVersionNewer('1.2.3-beta.10', '1.2.3-beta.2'), isTrue);
+      expect(isVersionNewer('1.2.3-rc.1', '1.2.3-beta.10'), isTrue);
+      expect(isVersionNewer('1.0.0-alpha', '1.0.0-1'), isTrue);
+      expect(isVersionNewer('1.0.0-alpha.1', '1.0.0-alpha'), isTrue);
+
+      // 同主版本且同预发布段时，按构建号比较
+      expect(isVersionNewer('1.2.3-beta.1+2', '1.2.3-beta.1+1'), isTrue);
+      expect(compareSemanticVersions('1.2.3-beta.1+2', '1.2.3-beta.1+2'), 0);
     });
 
     test('UpdateService.buildProxiedUrl 处理空直连、斜杠与缺省协议头', () {
@@ -268,20 +287,20 @@ void main() {
       final model = AppModel(preferences: prefs);
       addTearDown(model.dispose);
       int prefsNotified = 0;
-      model.prefsNotifier.addListener(() => prefsNotified++);
+      model.prefs.prefsNotifier.addListener(() => prefsNotified++);
 
-      await model.addCustomUpdateProxy('https://ghproxy.net');
-      expect(model.customUpdateProxies, equals(['https://ghproxy.net']));
+      await model.prefs.addCustomUpdateProxy('https://ghproxy.net');
+      expect(model.prefs.customUpdateProxies, equals(['https://ghproxy.net']));
       expect(prefsNotified, greaterThan(0));
 
-      await model.setSelectedUpdateProxy('https://ghproxy.net');
-      expect(model.selectedUpdateProxy, equals('https://ghproxy.net'));
+      await model.prefs.setSelectedUpdateProxy('https://ghproxy.net');
+      expect(model.prefs.selectedUpdateProxy, equals('https://ghproxy.net'));
 
-      await model.removeCustomUpdateProxy('https://ghproxy.net');
-      expect(model.customUpdateProxies, isEmpty);
+      await model.prefs.removeCustomUpdateProxy('https://ghproxy.net');
+      expect(model.prefs.customUpdateProxies, isEmpty);
 
-      await model.setAutoCheckUpdate(false);
-      expect(model.autoCheckUpdate, isFalse);
+      await model.prefs.setAutoCheckUpdate(false);
+      expect(model.prefs.autoCheckUpdate, isFalse);
     });
   });
 
@@ -361,10 +380,10 @@ void main() {
       expect(find.text('立即更新'), findsOneWidget);
 
       final browserRect = tester.getRect(
-        find.widgetWithText(OutlinedButton, '浏览器下载'),
+        find.widgetWithText(TactileActionButton, '浏览器下载'),
       );
       final updateRect = tester.getRect(
-        find.widgetWithText(FilledButton, '立即更新'),
+        find.widgetWithText(TactileActionButton, '立即更新'),
       );
       expect(browserRect.right, lessThan(updateRect.left));
 
@@ -441,10 +460,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       final browserRect = tester.getRect(
-        find.widgetWithText(OutlinedButton, '浏览器下载'),
+        find.widgetWithText(TactileActionButton, '浏览器下载'),
       );
       final updateRect = tester.getRect(
-        find.widgetWithText(FilledButton, '立即更新'),
+        find.widgetWithText(TactileActionButton, '立即更新'),
       );
       expect(browserRect.bottom, lessThanOrEqualTo(updateRect.top));
       await tester.tap(find.byTooltip('稍后再说'));
@@ -520,7 +539,7 @@ void main() {
 
       await tester.tap(find.text('直连'));
       await tester.pumpAndSettle();
-      expect(model.selectedUpdateProxy, isEmpty);
+      expect(model.prefs.selectedUpdateProxy, isEmpty);
 
       await tester.tap(find.text('新增自定义代理'));
       await tester.pumpAndSettle();
@@ -532,7 +551,10 @@ void main() {
       await tester.tap(find.text('添加'));
       await tester.pumpAndSettle();
 
-      expect(model.customUpdateProxies, contains('https://mirror.ghproxy.com'));
+      expect(
+        model.prefs.customUpdateProxies,
+        contains('https://mirror.ghproxy.com'),
+      );
       expect(find.text('https://mirror.ghproxy.com'), findsOneWidget);
     });
   });
@@ -820,7 +842,7 @@ void main() {
       await future;
     });
 
-    test('Windows 便携版/安装版更新脚本、隐藏 VBS 启动器生成与遗留文件清理', () {
+    test('Windows 便携版/安装版更新脚本、隐藏 VBS 启动器生成与遗留文件清理', () async {
       final portable = AppInstaller.buildWindowsPortableScript(
         exeName: 'qustschedule.exe',
         processId: 4321,
@@ -869,12 +891,61 @@ void main() {
       final staging = Directory('${appDir.path}/.update_staging')..createSync();
       File('${staging.path}/qustschedule.exe').writeAsStringSync('bin');
 
-      AppInstaller.cleanLegacyUpdaterScript(appDir: appDir, tempDir: tempDir);
+      await AppInstaller.cleanLegacyUpdaterScriptAsync(
+        appDir: appDir,
+        tempDir: tempDir,
+      );
 
       for (final f in files) {
         expect(f.existsSync(), isFalse);
       }
       expect(staging.existsSync(), isFalse);
+    });
+
+    test('cleanOldUpdateFiles 保护活跃下载中的 .part 分片，并清洗路径穿越与 .cmd 特殊字符', () async {
+      final sandbox = Directory.systemTemp.createTempSync('qust_active_part_');
+      addTearDown(() {
+        if (sandbox.existsSync()) sandbox.deleteSync(recursive: true);
+      });
+      final activeTarget = '${sandbox.path}/QustSchedule_v2.0.0-arm64-v8a.apk';
+      final activePart = File('$activeTarget.part0')..writeAsStringSync('busy');
+      final stalePart = File(
+        '${sandbox.path}/QustSchedule_v1.5.0-arm64-v8a.apk.part0',
+      )..writeAsStringSync('stale');
+
+      UpdateService.debugRegisterActiveDownloadForTest(activeTarget);
+      try {
+        final deleted = await UpdateService.cleanOldUpdateFiles(
+          currentVersion: '1.6.1',
+          targetDirectory: sandbox,
+        );
+        expect(deleted, 1);
+        expect(activePart.existsSync(), isTrue);
+        expect(stalePart.existsSync(), isFalse);
+      } finally {
+        UpdateService.debugUnregisterActiveDownloadForTest(activeTarget);
+      }
+
+      // asset.name 路径穿越清洗
+      expect(
+        UpdateService.sanitizeAssetFileName('../../QustSchedule_v2.0.0.apk'),
+        'QustSchedule_v2.0.0.apk',
+      );
+      expect(
+        () => UpdateService.sanitizeAssetFileName('..'),
+        throwsArgumentError,
+      );
+
+      // Windows .cmd 参数转义与命令注入拦截
+      expect(AppInstaller.escapeWindowsCmdArg('setup%1.exe'), 'setup%%1.exe');
+      expect(
+        () => AppInstaller.escapeWindowsCmdArg('a.exe & calc.exe'),
+        throwsArgumentError,
+      );
+      expect(
+        () => AppInstaller.escapeWindowsCmdArg(r'..\evil.exe'),
+        throwsArgumentError,
+      );
     });
   });
 
@@ -1348,7 +1419,7 @@ void main() {
     ) async {
       final model = AppModel(preferences: Preferences.inMemory());
       addTearDown(model.dispose);
-      await model.addCustomUpdateProxy('https://custom-proxy.example');
+      await model.prefs.addCustomUpdateProxy('https://custom-proxy.example');
 
       final navKey = GlobalKey<NavigatorState>();
       await tester.pumpWidget(
@@ -1374,13 +1445,13 @@ void main() {
       await tester.tap(find.text('删除'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(model.customUpdateProxies, isEmpty);
+      expect(model.prefs.customUpdateProxies, isEmpty);
 
       // 2. TimetableEditPage 弹出时间轮期间卸载页面后点确定
       final editRoute = MaterialPageRoute<void>(
         builder: (_) => TimetableEditPage(
           model: model,
-          timetableId: model.timetables.first.id,
+          timetableId: model.prefs.timetables.first.id,
         ),
       );
       navKey.currentState!.push(editRoute);
@@ -1444,7 +1515,7 @@ void main() {
       );
       expect(appBarBusyBtn.onPressed, isNull);
 
-      final allUrls = <String>[...model.allUpdateProxies, ''];
+      final allUrls = <String>[...model.prefs.allUpdateProxies, ''];
       expect(gates.keys.toSet(), allUrls.toSet());
 
       // 先完成除最后一个外的所有节点：顶栏仍保持转圈防连点
@@ -1919,9 +1990,13 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       mockErr.completeSuccess(fakeApk);
       await downloadErr;
+      var notifyCount = 0;
+      flowErr.addListener(() => notifyCount++);
       expect(await flowErr.executeInstall(), isFalse);
       expect(flowErr.isTriggeringInstall, isFalse);
       expect(flowErr.errorMessage, contains('apk parse error'));
+      // 仅启动一次 + finally 出口合并通知一次（禁出口双次 notifyListeners）
+      expect(notifyCount, 2);
 
       expect(await flowErr.openExternalUrl(''), isFalse);
       expect(await flowErr.openExternalUrl('ftp://example.com/a'), isFalse);
@@ -2208,6 +2283,61 @@ void main() {
       await expectLater(
         AppInstaller.install(apk, isAndroid: true),
         throwsA(isA<PlatformException>()),
+      );
+    });
+
+    test('活跃下载引用计数保护 .part、预发布无架构后缀 APK 清理与 Windows 保留设备名拦截', () async {
+      final tempDir = Directory.systemTemp.createTempSync('updater_hardening_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      final targetApk = File('${tempDir.path}/QustSchedule_v2.0.0.apk');
+      final partFile = File('${targetApk.path}.part0')..writeAsStringSync('p');
+      final preReleaseApk = File(
+        '${tempDir.path}/QustSchedule_v1.6.1-beta.1.apk',
+      )..writeAsStringSync('old');
+
+      // 模拟取消后立即重试：两次注册、一次释放后仍保持活跃保护。
+      UpdateService.debugRegisterActiveDownloadForTest(targetApk.path);
+      UpdateService.debugRegisterActiveDownloadForTest(targetApk.path);
+      UpdateService.debugUnregisterActiveDownloadForTest(targetApk.path);
+      try {
+        final deleted = await UpdateService.cleanOldUpdateFiles(
+          currentVersion: '1.6.1-beta.1',
+          targetDirectory: tempDir,
+        );
+        expect(deleted, 1);
+        expect(preReleaseApk.existsSync(), isFalse);
+        expect(partFile.existsSync(), isTrue);
+      } finally {
+        UpdateService.debugUnregisterActiveDownloadForTest(targetApk.path);
+      }
+
+      // 全部释放后残留 .part0 可正常被清理。
+      final cleaned = await UpdateService.cleanOldUpdateFiles(
+        currentVersion: '1.6.1',
+        targetDirectory: tempDir,
+      );
+      expect(cleaned, 1);
+      expect(partFile.existsSync(), isFalse);
+
+      // Windows 保留设备名必须拒绝；shell 控制字符应被清洗。
+      for (final bad in const <String>[
+        'CON',
+        'con.apk',
+        'NUL.exe',
+        'COM1',
+        'LPT9.zip',
+      ]) {
+        expect(
+          () => UpdateService.sanitizeAssetFileName(bad),
+          throwsArgumentError,
+        );
+      }
+      expect(
+        UpdateService.sanitizeAssetFileName('Qust&Schedule^v1!.apk'),
+        'Qust_Schedule_v1_.apk',
       );
     });
   });

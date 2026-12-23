@@ -41,6 +41,19 @@ class _TermJsonCacheStore<T> {
     return result;
   }
 
+  Map<String, dynamic> _copyRawTerms(Object? decoded) {
+    if (decoded is! Map<String, dynamic>) return <String, dynamic>{};
+    final termsMap = decoded['terms'];
+    if (termsMap is! Map<String, dynamic>) return <String, dynamic>{};
+    final result = <String, dynamic>{};
+    termsMap.forEach((key, value) {
+      if (value is Map<String, dynamic>) {
+        result[key] = value;
+      }
+    });
+    return result;
+  }
+
   Future<T?> load(String termId) async {
     final all = await loadAll();
     return all[termId];
@@ -66,11 +79,37 @@ class _TermJsonCacheStore<T> {
       await _store.updateJson(
         isValid: _isValidRoot,
         transform: (current) {
-          final merged = _decodeMap(current);
-          merged[termId] = item;
+          final terms = _copyRawTerms(current);
+          terms[termId] = toJson(item);
           return <String, dynamic>{
             'updatedAt': DateTime.now().toIso8601String(),
-            'terms': merged.map((key, value) => MapEntry(key, toJson(value))),
+            'terms': terms,
+          };
+        },
+      );
+    } catch (_) {}
+  }
+
+  Future<void> updateTerm(
+    String termId,
+    T Function(T? existing) buildNext,
+  ) async {
+    try {
+      await _store.updateJson(
+        isValid: _isValidRoot,
+        transform: (current) {
+          final terms = _copyRawTerms(current);
+          T? existing;
+          final rawExisting = terms[termId];
+          if (rawExisting is Map<String, dynamic>) {
+            try {
+              existing = fromJson(rawExisting);
+            } catch (_) {}
+          }
+          terms[termId] = toJson(buildNext(existing));
+          return <String, dynamic>{
+            'updatedAt': DateTime.now().toIso8601String(),
+            'terms': terms,
           };
         },
       );
@@ -257,6 +296,9 @@ abstract class GradesCache {
     bool isNotEvaluated = false,
   });
 
+  /// 在保留既有已缓存成绩条目的前提下，原子标记指定学期为未评教状态。
+  Future<void> markNotEvaluated(String termId);
+
   Future<void> clear();
 }
 
@@ -303,6 +345,17 @@ class FileGradesCache implements GradesCache {
   );
 
   @override
+  Future<void> markNotEvaluated(String termId) => _store.updateTerm(
+    termId,
+    (existing) => CachedTermGrades(
+      termId: termId,
+      items: existing?.items ?? const <GradeItem>[],
+      fetchedAt: DateTime.now(),
+      isNotEvaluated: true,
+    ),
+  );
+
+  @override
   Future<void> clear() => _store.clear();
 }
 
@@ -321,6 +374,9 @@ class LateGradesCache implements GradesCache {
     List<GradeItem> items, {
     bool isNotEvaluated = false,
   }) async {}
+
+  @override
+  Future<void> markNotEvaluated(String termId) async {}
 
   @override
   Future<void> clear() async {}
@@ -348,6 +404,17 @@ class InMemoryGradesCache implements GradesCache {
       items: items,
       fetchedAt: DateTime.now(),
       isNotEvaluated: isNotEvaluated,
+    );
+  }
+
+  @override
+  Future<void> markNotEvaluated(String termId) async {
+    final existing = _data[termId];
+    _data[termId] = CachedTermGrades(
+      termId: termId,
+      items: existing?.items ?? const <GradeItem>[],
+      fetchedAt: DateTime.now(),
+      isNotEvaluated: true,
     );
   }
 

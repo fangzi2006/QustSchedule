@@ -200,13 +200,6 @@ class ScheduleRemark {
   final String? location;
 }
 
-final class Page<T> {
-  final List<T> items;
-  final String? nextCursor;
-
-  const Page({required this.items, this.nextCursor});
-}
-
 // ---------------------------------------------------------------------------
 // 考试与成绩
 // ---------------------------------------------------------------------------
@@ -418,9 +411,6 @@ final class GradeItem {
 // ---------------------------------------------------------------------------
 // 学校配置
 // ---------------------------------------------------------------------------
-
-/// 支持的新正方教务系统子类型（仅本模块覆盖范围）。
-enum AcademicSystemId { zf }
 
 enum SchoolProtocol { http, https }
 

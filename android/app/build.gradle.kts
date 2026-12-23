@@ -72,10 +72,20 @@ android {
     }
 
     // 开启原生 .so 动态库 Deflate 压缩（针对直发 APK 场景将 ~18.8 MB 的 Flutter/App SO 库
-    // 压缩后再打包，显著减小下载体积；代价是安装时需在手机本地解压一份动态库）。
+    // 压缩后再打包，显著减小下载体积；代价是安装时需在手机本地解压一份动态库）；
+    // 同时剔除多余的 Kotlin / META-INF 调试与反射元数据。
     packaging {
         jniLibs {
             useLegacyPackaging = true
+        }
+        resources {
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "META-INF/*.kotlin_module",
+                "META-INF/version-control-info.textproto",
+                "kotlin/**",
+                "DebugProbesKt.bin",
+            )
         }
     }
 }
@@ -91,6 +101,7 @@ dependencies {
     // setShortCriticalText 都在 androidx.core 1.17 才齐；不接 OPPO 幼苗 SDK 与 UPK。
     implementation("androidx.core:core-ktx:1.17.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
 
 flutter {
@@ -115,35 +126,69 @@ afterEvaluate {
     val apkNamePattern =
         Regex("^app(?:-([A-Za-z0-9_-]+))?-(debug|profile|release)\\.apk$")
 
-    listOf("assembleDebug", "assembleProfile", "assembleRelease").forEach { taskName ->
+    val modeByTask = mapOf(
+        "assembleDebug" to "debug",
+        "assembleProfile" to "profile",
+        "assembleRelease" to "release",
+    )
+
+    modeByTask.forEach { (taskName, expectedMode) ->
         tasks.matching { it.name == taskName }.configureEach {
+            var taskStartMs = 0L
+            doFirst {
+                taskStartMs = System.currentTimeMillis()
+            }
             doLast {
                 val dir = flutterApkDir.get().asFile
                 if (!dir.isDirectory) return@doLast
                 val version = android.defaultConfig.versionName ?: "unknown"
-                // 先清掉上一次构建留下的带版本号的副本，避免目录里堆一堆旧版本。
-                dir.listFiles()
-                    ?.filter { it.isFile && it.name.startsWith("${appDisplayName}_v") }
-                    ?.forEach { it.delete() }
-                dir.listFiles()
+                val allModeApks = dir.listFiles()
                     ?.filter { it.isFile }
-                    ?.forEach { apk ->
-                        val match = apkNamePattern.find(apk.name) ?: return@forEach
-                        val abi = match.groupValues[1]
-                        val mode = match.groupValues[2]
-                        val suffix = listOfNotNull(
-                            abi.takeIf { it.isNotEmpty() },
-                            mode.takeIf { it != "release" },
-                        ).joinToString("-")
-                        val target = File(
-                            dir,
-                            "${appDisplayName}_v${version}" +
-                                (if (suffix.isEmpty()) "" else "-$suffix") +
-                                ".apk",
-                        )
-                        apk.copyTo(target, overwrite = true)
-                        logger.lifecycle("APK 副本：${target.name}")
+                    ?.mapNotNull { apk ->
+                        val match = apkNamePattern.find(apk.name) ?: return@mapNotNull null
+                        if (match.groupValues[2] != expectedMode) return@mapNotNull null
+                        Triple(apk, match.groupValues[1], match.groupValues[2])
                     }
+                    .orEmpty()
+                // 仅处理本次任务新产出的 APK（若任务 UP-TO-DATE 则退回匹配同 mode 产物，
+                // 且当存在分包 ABI 产物时自动跳过陈旧的未分包 universal APK）。
+                val freshApks = allModeApks.filter { (apk, _, _) ->
+                    taskStartMs == 0L || apk.lastModified() >= taskStartMs - 5_000L
+                }
+                val candidates = freshApks.ifEmpty {
+                    val hasSplit = allModeApks.any { (_, abi, _) -> abi.isNotEmpty() }
+                    if (hasSplit) allModeApks.filter { (_, abi, _) -> abi.isNotEmpty() } else allModeApks
+                }
+                if (candidates.isEmpty()) return@doLast
+
+                // 仅清理本 mode 对应的旧版带版本号副本，避免跨模式互相删除。
+                dir.listFiles()
+                    ?.filter { f ->
+                        if (!f.isFile || !f.name.startsWith("${appDisplayName}_v") || !f.name.endsWith(".apk")) {
+                            return@filter false
+                        }
+                        when (expectedMode) {
+                            "debug" -> f.name.endsWith("-debug.apk")
+                            "profile" -> f.name.endsWith("-profile.apk")
+                            else -> !f.name.endsWith("-debug.apk") && !f.name.endsWith("-profile.apk")
+                        }
+                    }
+                    ?.forEach { it.delete() }
+
+                candidates.forEach { (apk, abi, mode) ->
+                    val suffix = listOfNotNull(
+                        abi.takeIf { it.isNotEmpty() },
+                        mode.takeIf { it != "release" },
+                    ).joinToString("-")
+                    val target = File(
+                        dir,
+                        "${appDisplayName}_v${version}" +
+                            (if (suffix.isEmpty()) "" else "-$suffix") +
+                            ".apk",
+                    )
+                    apk.copyTo(target, overwrite = true)
+                    logger.lifecycle("APK 副本：${target.name}")
+                }
             }
         }
     }

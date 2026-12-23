@@ -12,12 +12,16 @@ import 'package:qustschedule/src/diagnostics/diagnostic_controller.dart';
 import 'package:qustschedule/src/diagnostics/diagnostic_models.dart';
 import 'package:qustschedule/src/diagnostics/file_export_gateway.dart';
 import 'package:qustschedule/src/preferences_repository.dart';
+import 'package:qustschedule/src/reminder_service.dart';
 import 'package:qustschedule/src/schedule_cache.dart';
 import 'package:qustschedule/src/schedule_service.dart';
+import 'package:qustschedule/src/widget_service.dart';
 import 'package:zf_academic/zf_academic_io.dart';
 
 import 'support/fake_backend.dart';
 import 'support/fake_file_export_gateway.dart';
+import 'support/fake_reminder_gateway.dart';
+import 'support/fake_widget_gateway.dart';
 import 'support/widget_test_helpers.dart';
 
 void main() {
@@ -133,6 +137,111 @@ void main() {
         current.previousSessionEvents.any((e) => e.event == 'prev_evt'),
         isTrue,
       );
+    });
+
+    test('正式版策略（persistNonErrorEvents=false）仅保留内存缓冲，不因 info/warning 写盘，遇 error 或显式 flush 才落盘', () async {
+      final dir = await Directory.systemTemp.createTemp('qust_diag_release_');
+      addTearDown(() => dir.delete(recursive: true));
+      final logFile = File(
+        '${dir.path}${Platform.pathSeparator}debug-events.json',
+      );
+
+      final ctrl = DiagnosticController(
+        sessionId: 'rel_1',
+        persistNonErrorEvents: false,
+        flushDelay: const Duration(milliseconds: 20),
+      );
+      addTearDown(ctrl.dispose);
+
+      // bindDirectory 之前记录 info，不应触发落盘
+      ctrl.record(DiagnosticCategory.app, 'boot_info');
+      await ctrl.bindDirectory(dir);
+      ctrl.record(
+        DiagnosticCategory.network,
+        'slow_warn',
+        level: DiagLevel.warning,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      expect(ctrl.events, hasLength(2));
+      expect(ctrl.hasPendingAutoFlush, isFalse);
+      expect(logFile.existsSync(), isFalse);
+
+      // flushIfDirty 在无待落盘 error 时保持零写盘
+      await ctrl.flushIfDirty();
+      expect(logFile.existsSync(), isFalse);
+
+      // 记录 error 级事件后自动防抖落盘，连同前置 info/warning 上下文一并写入
+      ctrl.recordError(
+        DiagnosticCategory.error,
+        'fatal_err',
+        StateError('boom'),
+      );
+      expect(ctrl.hasPendingAutoFlush, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(ctrl.hasPendingAutoFlush, isFalse);
+      expect(logFile.existsSync(), isTrue);
+      final persisted =
+          jsonDecode(await logFile.readAsString()) as Map<String, dynamic>;
+      final currentEvents = persisted['currentEvents'] as List<dynamic>;
+      expect(currentEvents, hasLength(3));
+      expect(
+        (currentEvents.last as Map<String, dynamic>)['event'],
+        'fatal_err',
+      );
+    });
+
+    test('正式版策略下 bindDirectory 前的 error 事件在绑定目录后仍会自动落盘', () async {
+      final dir = await Directory.systemTemp.createTemp('qust_diag_early_err_');
+      addTearDown(() => dir.delete(recursive: true));
+      final logFile = File(
+        '${dir.path}${Platform.pathSeparator}debug-events.json',
+      );
+
+      final ctrl = DiagnosticController(
+        sessionId: 'rel_early',
+        persistNonErrorEvents: false,
+        flushDelay: const Duration(milliseconds: 20),
+      );
+      addTearDown(ctrl.dispose);
+
+      ctrl.recordError(DiagnosticCategory.error, 'early_boot_err', 'fail');
+      expect(ctrl.hasPendingAutoFlush, isTrue);
+
+      await ctrl.bindDirectory(dir);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(logFile.existsSync(), isTrue);
+      final persisted =
+          jsonDecode(await logFile.readAsString()) as Map<String, dynamic>;
+      final currentEvents = persisted['currentEvents'] as List<dynamic>;
+      expect(currentEvents, hasLength(1));
+      expect(
+        (currentEvents.single as Map<String, dynamic>)['event'],
+        'early_boot_err',
+      );
+    });
+
+    test('调试模式策略（persistNonErrorEvents=true）仍自动防抖落盘 info 事件', () async {
+      final dir = await Directory.systemTemp.createTemp('qust_diag_debug_');
+      addTearDown(() => dir.delete(recursive: true));
+      final logFile = File(
+        '${dir.path}${Platform.pathSeparator}debug-events.json',
+      );
+
+      final ctrl = DiagnosticController(
+        sessionId: 'dbg_1',
+        persistNonErrorEvents: true,
+        flushDelay: const Duration(milliseconds: 20),
+      );
+      addTearDown(ctrl.dispose);
+
+      await ctrl.bindDirectory(dir);
+      ctrl.record(DiagnosticCategory.app, 'dbg_info');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(logFile.existsSync(), isTrue);
     });
   });
 
@@ -439,7 +548,7 @@ void main() {
 
     testWidgets('统一时间线合流展示 HTTP 与诊断事件，新增事件实时刷新且支持仅异常过滤', (tester) async {
       final model = buildModel();
-      model.requestLog.add(
+      model.session.requestLog.add(
         const RequestLog(
           method: 'GET',
           url: 'https://jw.example.edu.cn/jwglxt/ok',
@@ -448,7 +557,7 @@ void main() {
           timestampMs: 1000,
         ),
       );
-      model.requestLog.add(
+      model.session.requestLog.add(
         const RequestLog(
           method: 'POST',
           url: 'https://jw.example.edu.cn/jwglxt/fail',
@@ -542,6 +651,95 @@ void main() {
 
       expect(find.textContaining('SECRET_INDENT_MARKER_0'), findsOneWidget);
       expect(find.text('复制这行 JSON'), findsOneWidget);
+    });
+
+    testWidgets('Q4=A：正式版隐藏破坏性排障按钮并保留只读诊断与导出，调试版保留全部按钮', (tester) async {
+      final model = buildModel();
+      final reminders = ReminderService(
+        model: model,
+        gateway: FakeReminderGateway(),
+      );
+      final widgets = DesktopWidgetService(
+        model: model,
+        gateway: FakeDesktopWidgetGateway(),
+      );
+      addTearDown(() {
+        reminders.dispose();
+        widgets.dispose();
+        model.dispose();
+      });
+
+      // 1) 正式版（showDestructiveTools: false）：移除高危破坏性按钮，保留安全诊断与导出
+      await tester.pumpWidget(
+        wrap(
+          DebugPage(
+            model: model,
+            reminders: reminders,
+            desktopWidgets: widgets,
+            showDestructiveTools: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final overviewScrollable = find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      );
+      await tester.scrollUntilVisible(
+        find.text('快捷调试工具箱'),
+        200,
+        scrollable: overviewScrollable.first,
+      );
+      expect(find.text('导出'), findsOneWidget);
+      expect(find.text('静默双线同步'), findsOneWidget);
+      expect(find.text('校验会话身份'), findsOneWidget);
+      expect(find.text('清除学业数据'), findsNothing);
+      expect(find.text('清除 Cookie 测重登'), findsNothing);
+
+      await tester.tap(find.widgetWithText(Tab, '提醒与小组件'));
+      await tester.pumpAndSettle();
+      expect(find.text('强制重排'), findsOneWidget);
+      expect(find.text('强停流体云'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('强推快照'),
+        200,
+        scrollable: overviewScrollable.first,
+      );
+      expect(find.text('强推快照'), findsOneWidget);
+      expect(find.text('清空原生快照'), findsNothing);
+
+      // 2) 调试版（showDestructiveTools: true）：仍保留全部破坏性测试按钮
+      await tester.pumpWidget(
+        wrap(
+          DebugPage(
+            model: model,
+            reminders: reminders,
+            desktopWidgets: widgets,
+            showDestructiveTools: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(Tab, '概览'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('清除 Cookie 测重登'),
+        200,
+        scrollable: overviewScrollable.first,
+      );
+      expect(find.text('清除学业数据'), findsOneWidget);
+      expect(find.text('清除 Cookie 测重登'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(Tab, '提醒与小组件'));
+      await tester.pumpAndSettle();
+      expect(find.text('强停流体云'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('清空原生快照'),
+        200,
+        scrollable: overviewScrollable.first,
+      );
+      expect(find.text('清空原生快照'), findsOneWidget);
     });
   });
 }

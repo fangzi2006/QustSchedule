@@ -6,18 +6,20 @@ class _ReminderAndWidgetTab extends StatelessWidget {
     required this.reminders,
     required this.desktopWidgets,
     required this.onResample,
+    required this.showDestructiveTools,
   });
 
   final DiagnosticSnapshot snapshot;
   final ReminderService? reminders;
   final DesktopWidgetService? desktopWidgets;
   final Future<void> Function() onResample;
+  final bool showDestructiveTools;
 
   @override
   Widget build(BuildContext context) {
     final model = snapshot.model;
-    final schedule = model.schedule;
-    final termStart = model.termStart;
+    final schedule = model.scheduleState.schedule;
+    final termStart = model.scheduleState.termStart;
 
     // Android 复用 snapshot.reminderPlan；桌面沙盒无 ReminderService 时就地推演预览。
     final ReminderPlan? reminderPlan =
@@ -25,17 +27,15 @@ class _ReminderAndWidgetTab extends StatelessWidget {
         ((schedule != null && termStart != null)
             ? planCourseReminders(
                 entries: schedule.entries,
-                reschedules: model.reschedules,
                 termStart: termStart,
-                timetables: model.timetables,
-                sectionCounts: model.sectionCounts,
+                timetables: model.prefs.timetables,
+                sectionCounts: model.prefs.sectionCounts,
                 now: DateTime.now(),
-                leadMinutes: model.reminderLeadMinutes,
-                maxWeek: model.maxWeek,
+                leadMinutes: model.prefs.reminderLeadMinutes,
+                maxWeek: model.scheduleState.maxWeek,
                 overlay: model.scheduleOverlay.overlay,
                 termId: schedule.termId,
-                style: model.reminderStyle,
-                fluidUntilEnd: model.reminderFluidUntilEnd,
+                style: model.prefs.reminderStyle,
               )
             : null);
 
@@ -45,17 +45,17 @@ class _ReminderAndWidgetTab extends StatelessWidget {
             ? buildWidgetSnapshot(
                 termId: schedule.termId,
                 entries: schedule.entries,
-                reschedules: model.reschedules,
                 termStart: termStart,
-                timetables: model.timetables,
-                sectionCounts: model.sectionCounts,
-                maxWeek: model.maxWeek,
-                styles: model.widgetConfig,
+                timetables: model.prefs.timetables,
+                sectionCounts: model.prefs.sectionCounts,
+                maxWeek: model.scheduleState.maxWeek,
+                styles: model.prefs.widgetConfig,
                 now: DateTime.now(),
                 overlay: model.scheduleOverlay.overlay,
-                exams: model.loadedAcademicTerm == schedule.termId
-                    ? model.exams
+                exams: model.academic.loadedAcademicTerm == schedule.termId
+                    ? model.academic.exams
                     : const <ExamItem>[],
+                showExamsInWeekGrid: model.prefs.showExamsInSchedule,
               )
             : null);
 
@@ -89,7 +89,7 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                   rows: <(String, String)>[
                     (
                       '总开关 / 形态',
-                      '${model.reminderEnabled} · ${model.reminderStyle.wireName} (提前 ${model.reminderLeadMinutes}m)',
+                      '${model.prefs.reminderEnabled} · ${model.prefs.reminderStyle.wireName} (提前 ${model.prefs.reminderLeadMinutes}m)',
                     ),
                     (
                       '14 天规划',
@@ -161,19 +161,20 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                             successMessage: '已安排 5 秒后测试提醒',
                           ),
                         ),
-                        TactileActionButton(
-                          variant: TactileActionVariant.outlined,
-                          label: const Text('强停流体云'),
-                          onPressed: () => _runDebugAction(
-                            context,
-                            model: model,
-                            category: DiagnosticCategory.reminder,
-                            event: 'debug_stop_fluid',
-                            action: reminders!.stopFluid,
-                            successMessage: '已发送停止流体云指令',
-                            onResample: onResample,
+                        if (showDestructiveTools)
+                          TactileActionButton(
+                            variant: TactileActionVariant.outlined,
+                            label: const Text('强停流体云'),
+                            onPressed: () => _runDebugAction(
+                              context,
+                              model: model,
+                              category: DiagnosticCategory.reminder,
+                              event: 'debug_stop_fluid',
+                              action: reminders!.stopFluid,
+                              successMessage: '已发送停止流体云指令',
+                              onResample: onResample,
+                            ),
                           ),
-                        ),
                       ],
                     ),
                   ),
@@ -260,19 +261,20 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                             onResample: onResample,
                           ),
                         ),
-                        TactileActionButton(
-                          variant: TactileActionVariant.outlined,
-                          label: const Text('清空原生快照'),
-                          onPressed: () => _runDebugAction(
-                            context,
-                            model: model,
-                            category: DiagnosticCategory.widget,
-                            event: 'debug_widget_clear',
-                            action: desktopWidgets!.clearAll,
-                            successMessage: '已清空原生小组件快照',
-                            onResample: onResample,
+                        if (showDestructiveTools)
+                          TactileActionButton(
+                            variant: TactileActionVariant.outlined,
+                            label: const Text('清空原生快照'),
+                            onPressed: () => _runDebugAction(
+                              context,
+                              model: model,
+                              category: DiagnosticCategory.widget,
+                              event: 'debug_widget_clear',
+                              action: desktopWidgets!.clearAll,
+                              successMessage: '已清空原生小组件快照',
+                              onResample: onResample,
+                            ),
                           ),
-                        ),
                       ],
                     ),
                   ),

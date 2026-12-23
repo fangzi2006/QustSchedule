@@ -8,7 +8,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qustschedule/src/reminder_planner.dart';
-import 'package:qustschedule/src/reschedule.dart';
+import 'package:qustschedule/src/schedule_engine/schedule_overlay.dart';
 import 'package:qustschedule/src/timetable.dart';
 import 'package:zf_academic/zf_academic.dart';
 
@@ -67,7 +67,7 @@ final DateTime termStart = DateTime(2026, 9, 7);
 
 ReminderPlan plan({
   required List<ScheduleEntry> entries,
-  List<RescheduleRule> reschedules = const <RescheduleRule>[],
+  ScheduleOverlay? overlay,
   List<Timetable>? timetables,
   DateTime? now,
   int lead = 10,
@@ -75,10 +75,9 @@ ReminderPlan plan({
   int horizonDays = 14,
   int maxEvents = reminderMaxEvents,
   ReminderStyle style = ReminderStyle.banner,
-  bool fluidUntilEnd = false,
 }) => planCourseReminders(
   entries: entries,
-  reschedules: reschedules,
+  overlay: overlay,
   termStart: termStart,
   timetables: timetables ?? <Timetable>[tableOf()],
   sectionCounts: countsOf(),
@@ -88,7 +87,6 @@ ReminderPlan plan({
   horizonDays: horizonDays,
   maxEvents: maxEvents,
   style: style,
-  fluidUntilEnd: fluidUntilEnd,
 );
 
 void main() {
@@ -159,7 +157,6 @@ void main() {
     test('按课程当天匹配生效作息表（6 月夏季 14:00 / 10 月秋冬 13:30）', () {
       final juneResult = planCourseReminders(
         entries: <ScheduleEntry>[entryOf(start: 5, end: 6)],
-        reschedules: const <RescheduleRule>[],
         termStart: DateTime(2026, 5, 4),
         timetables: <Timetable>[summer, winter],
         sectionCounts: countsOf(),
@@ -176,7 +173,6 @@ void main() {
 
       final octResult = planCourseReminders(
         entries: <ScheduleEntry>[entryOf(start: 5, end: 6)],
-        reschedules: const <RescheduleRule>[],
         termStart: termStart,
         timetables: <Timetable>[summer, winter],
         sectionCounts: countsOf(),
@@ -231,17 +227,22 @@ void main() {
       expect(cappedWeek.events.length, 1);
     });
 
-    test('调课把周一的课挪到周二，且周二被顶掉的原课不再提醒', () {
-      const rule = RescheduleRule(
-        id: 'r1',
-        fromMonth: 9,
-        fromDay: 7,
-        toMonth: 9,
-        toDay: 8,
+    test('调课把周一的课挪到周二，且周二叠卡默认提醒调入置顶课', () {
+      final overlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: '',
+        dayOverrides: const <DayOverrideRule>[
+          DayOverrideRule(
+            id: 'r1',
+            mode: DayOverrideMode.moveDate,
+            startDateIso: '2026-09-07',
+            targetDateIso: '2026-09-08',
+          ),
+        ],
       );
       final moved = plan(
         entries: <ScheduleEntry>[entryOf()],
-        reschedules: const <RescheduleRule>[rule],
+        overlay: overlay,
         horizonDays: 2,
       );
       expect(moved.events.length, 1);
@@ -252,14 +253,28 @@ void main() {
 
       final overridden = plan(
         entries: <ScheduleEntry>[
-          entryOf(id: 'a', day: 1, start: 1, end: 2, weeks: <int>[1]),
-          entryOf(id: 'b', day: 2, start: 1, end: 2, weeks: <int>[1]),
+          entryOf(
+            id: 'a',
+            name: '高等数学',
+            day: 1,
+            start: 1,
+            end: 2,
+            weeks: <int>[1],
+          ),
+          entryOf(
+            id: 'b',
+            name: '大学英语',
+            day: 2,
+            start: 1,
+            end: 2,
+            weeks: <int>[1],
+          ),
         ],
-        reschedules: const <RescheduleRule>[rule],
+        overlay: overlay,
         horizonDays: 2,
       );
       expect(overridden.events.length, 1);
-      expect(overridden.events.single.entryId, 'a');
+      expect(overridden.events.single.name, '高等数学');
       expect(
         DateTime.fromMillisecondsSinceEpoch(overridden.events.single.startMs),
         DateTime(2026, 9, 8, 8),
@@ -289,12 +304,15 @@ void main() {
     test('按 remindAtMs 升序排列，超过 maxEvents 时截断并保留最早事件', () {
       final ordered = plan(
         entries: <ScheduleEntry>[
-          entryOf(id: 'b', start: 3, end: 4),
-          entryOf(id: 'a', start: 1, end: 2),
+          entryOf(id: 'b', name: '大学英语', start: 3, end: 4),
+          entryOf(id: 'a', name: '高等数学', start: 1, end: 2),
         ],
         horizonDays: 1,
       );
-      expect(ordered.events.map((e) => e.entryId).toList(), <String>['a', 'b']);
+      expect(ordered.events.map((e) => e.name).toList(), <String>[
+        '高等数学',
+        '大学英语',
+      ]);
 
       final entries = <ScheduleEntry>[
         for (var day = 1; day <= 7; day++)
@@ -318,7 +336,6 @@ void main() {
     test('窗口跨年时日期照常推进', () {
       final result = planCourseReminders(
         entries: <ScheduleEntry>[entryOf(day: 5)],
-        reschedules: const <RescheduleRule>[],
         termStart: DateTime(2026, 12, 21),
         timetables: <Timetable>[tableOf()],
         sectionCounts: countsOf(),
@@ -374,6 +391,31 @@ void main() {
         ],
       );
       expect(base.fingerprint, isNot(withExtraCourse.fingerprint));
+
+      // 仅修改课程名称、地点、教师或结束节次也必须使指纹变化，避免原生沿用旧卡片文案。
+      expect(
+        base.fingerprint,
+        isNot(
+          plan(entries: <ScheduleEntry>[entryOf(name: '高等数学A')]).fingerprint,
+        ),
+      );
+      expect(
+        base.fingerprint,
+        isNot(
+          plan(entries: <ScheduleEntry>[entryOf(location: '崂山校区 弘毅楼402')])
+              .fingerprint,
+        ),
+      );
+      expect(
+        base.fingerprint,
+        isNot(
+          plan(entries: <ScheduleEntry>[entryOf(teacher: '李四')]).fingerprint,
+        ),
+      );
+      expect(
+        base.fingerprint,
+        isNot(plan(entries: <ScheduleEntry>[entryOf(end: 3)]).fingerprint),
+      );
     });
 
     test('payload 结构：版本、提前量、事件字段齐全，无事件时为空数组', () {
@@ -383,8 +425,7 @@ void main() {
       expect(decoded['v'], reminderPayloadVersion);
       expect(decoded['leadMinutes'], 10);
       expect(decoded['style'], 'banner');
-      // 默认不显示到下课：上课时刻即收起。
-      expect(decoded['fluidUntilEnd'], isFalse);
+      expect(decoded.containsKey('fluidUntilEnd'), isFalse);
       expect(decoded['generatedAtMs'], result.generatedAtMs);
       expect(decoded['fingerprint'], result.fingerprint);
 

@@ -4,9 +4,12 @@
 /// 不会波及顶层路由外壳、[HomeShell]、[SchedulePage] 或课表格子。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qustschedule/main.dart' show pageForStatus;
+import 'package:qustschedule/pages/about_page.dart';
 import 'package:qustschedule/pages/academic_page.dart';
 import 'package:qustschedule/pages/appearance_sheet.dart';
 import 'package:qustschedule/pages/home_shell.dart';
@@ -75,11 +78,12 @@ Future<Set<Type>> _captureRebuiltWidgetTypes(
 }
 
 void main() {
-  test('提示、刷新状态、切周与学业通道相互隔离，不触发根模型广播', () {
+  test('提示、刷新状态、切周与学业通道相互隔离（AppModel 非 Listenable）', () {
     final model = _buildReadyModel();
     addTearDown(model.dispose);
 
-    var rootCount = 0;
+    expect(model, isNot(isA<Listenable>()));
+
     var routeCount = 0;
     var hintsCount = 0;
     var scheduleCount = 0;
@@ -88,18 +92,16 @@ void main() {
     var weekCount = 0;
     var prefsCount = 0;
 
-    model.addListener(() => rootCount++);
     model.routeNotifier.addListener(() => routeCount++);
     model.hints.addListener(() => hintsCount++);
     model.scheduleState.addListener(() => scheduleCount++);
-    model.academicNotifier.addListener(() => academicCount++);
-    model.refreshingNotifier.addListener(() => refreshCount++);
-    model.weekNotifier.addListener(() => weekCount++);
-    model.prefsNotifier.addListener(() => prefsCount++);
+    model.academic.addListener(() => academicCount++);
+    model.scheduleState.refreshingNotifier.addListener(() => refreshCount++);
+    model.scheduleState.weekNotifier.addListener(() => weekCount++);
+    model.prefs.prefsNotifier.addListener(() => prefsCount++);
 
-    model.setHintForTest('更新中...', scope: HintScope.schedule);
+    model.hints.showHint('更新中...', scope: HintScope.schedule);
     expect(hintsCount, 1);
-    expect(rootCount, 0);
     expect(routeCount, 0);
     expect(scheduleCount, 0);
     expect(academicCount, 0);
@@ -107,27 +109,23 @@ void main() {
     expect(weekCount, 0);
     expect(prefsCount, 0);
 
-    model.clearHint();
+    model.hints.clearHint();
     expect(hintsCount, 2);
-    expect(rootCount, 0);
     expect(routeCount, 0);
 
     model.scheduleState.setRefreshing(true);
     model.scheduleState.setRefreshing(false);
     expect(refreshCount, 2);
-    expect(rootCount, 0);
     expect(routeCount, 0);
     expect(scheduleCount, 0);
 
-    model.goToWeek(2);
+    model.scheduleState.goToWeek(2);
     expect(weekCount, 1);
-    expect(rootCount, 0);
     expect(routeCount, 0);
     expect(scheduleCount, 0);
 
     model.academic.notifyDayChanged();
     expect(academicCount, 1);
-    expect(rootCount, 0);
     expect(routeCount, 0);
     expect(scheduleCount, 0);
   });
@@ -158,7 +156,7 @@ void main() {
     // 1. 课表局部提示显示与清除：只更新弹窗，不重建外壳、课表页及课程卡片。
     final showScheduleHintRebuilt = await _captureRebuiltWidgetTypes(
       tester,
-      () => model.setHintForTest('课表已更新', scope: HintScope.schedule),
+      () => model.hints.showHint('课表已更新', scope: HintScope.schedule),
     );
     expect(find.text('课表已更新'), findsOneWidget);
     expect(showScheduleHintRebuilt.contains(StatusPopup), isTrue);
@@ -170,7 +168,7 @@ void main() {
 
     final clearHintRebuilt = await _captureRebuiltWidgetTypes(
       tester,
-      model.clearHint,
+      model.hints.clearHint,
     );
     expect(find.text('课表已更新'), findsNothing);
     expect(clearHintRebuilt.contains(HomeShell), isFalse);
@@ -181,7 +179,7 @@ void main() {
     // 2. 全局提示（如学业更新气泡）：同样不触发课表页、课程卡片及顶层路由重算。
     final showGlobalHintRebuilt = await _captureRebuiltWidgetTypes(
       tester,
-      () => model.showAcademicUpdateHintForTest('成绩已更新'),
+      () => model.hints.showAcademicUpdateHint('成绩已更新'),
     );
     expect(find.text('成绩已更新'), findsOneWidget);
     expect(showGlobalHintRebuilt.contains(HomeShell), isFalse);
@@ -205,7 +203,7 @@ void main() {
     // 4. 切换周次：不触发顶层路由外壳或 HomeShell 重建。
     final weekRebuilt = await _captureRebuiltWidgetTypes(
       tester,
-      () => model.goToWeek(2),
+      () => model.scheduleState.goToWeek(2),
     );
     expect(weekRebuilt.contains(HomeShell), isFalse);
     expect(routeBuildCount, initialRouteBuilds);
@@ -412,7 +410,7 @@ void main() {
 
     // 1. 验证 ReschedulePage 对提示与周次通知零重建，对变更层更新正常响应。
     model.hints.showHint('无关提示', error: true);
-    model.goToWeek(3);
+    model.scheduleState.goToWeek(3);
     await tester.pump();
     expect(find.text('暂无调课与自定义记录'), findsOneWidget);
 
@@ -435,23 +433,243 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  test('外观滑块草稿仅通知 appearanceNotifier，不唤醒 prefsNotifier 与根 AppModel', () {
+  test(
+    '外观滑块草稿与 setShow* 开关仅通知 appearanceNotifier（单次），不唤醒 prefsNotifier',
+    () async {
+      final model = _buildReadyModel();
+      addTearDown(model.dispose);
+
+      var prefsNotifies = 0;
+      var appearanceNotifies = 0;
+      var showExamsNotifies = 0;
+      model.prefs.prefsNotifier.addListener(() => prefsNotifies++);
+      model.prefs.appearanceNotifier.addListener(() => appearanceNotifies++);
+      model.prefs.showExamsInScheduleNotifier.addListener(
+        () => showExamsNotifies++,
+      );
+
+      model.prefs.setCellHeight(72);
+      model.prefs.setCourseTextScale(1.15);
+      model.prefs.setAutoFitCellHeight(true);
+
+      expect(appearanceNotifies, 3);
+      expect(prefsNotifies, 0);
+      expect(showExamsNotifies, 0);
+
+      // 切换显示字段开关：每次严格仅触发 1 次 appearanceNotifier，0 次 prefsNotifier（消除连环重建）。
+      await model.prefs.setShowTeacher(false);
+      await model.prefs.setShowLocation(false);
+      await model.prefs.setShowScheduleRemarks(true);
+      expect(appearanceNotifies, 6);
+      expect(prefsNotifies, 0);
+      expect(showExamsNotifies, 0);
+
+      // 切换显示考试开关：触发 1 次 appearanceNotifier + 1 次 showExamsInScheduleNotifier，0 次 prefsNotifier。
+      await model.prefs.setShowExamsInSchedule(false);
+      expect(appearanceNotifies, 7);
+      expect(prefsNotifies, 0);
+      expect(showExamsNotifies, 1);
+    },
+  );
+
+  testWidgets('在 AboutPage 与 ReschedulePage 上方弹出/关闭抽屉，下层列表页 0 重建', (
+    tester,
+  ) async {
     final model = _buildReadyModel();
     addTearDown(model.dispose);
 
-    var rootNotifies = 0;
-    var prefsNotifies = 0;
-    var appearanceNotifies = 0;
-    model.addListener(() => rootNotifies++);
-    model.prefsNotifier.addListener(() => prefsNotifies++);
-    model.prefs.appearanceNotifier.addListener(() => appearanceNotifies++);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Column(
+              children: <Widget>[
+                ElevatedButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => AboutPage(model: model),
+                    ),
+                  ),
+                  child: const Text('open-about'),
+                ),
+                ElevatedButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => ReschedulePage(model: model),
+                    ),
+                  ),
+                  child: const Text('open-reschedule'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
 
-    model.setCellHeight(72);
-    model.setCourseTextScale(1.15);
-    model.prefs.setAutoFitCellHeight(true);
+    // 1. AboutPage 上方弹出抽屉：AboutPage 0 重建。
+    await tester.tap(find.text('open-about'));
+    await tester.pumpAndSettle();
+    final aboutCtx = tester.element(find.byType(AboutPage));
 
-    expect(appearanceNotifies, 3);
-    expect(prefsNotifies, 0);
-    expect(rootNotifies, 0);
+    final aboutRebuiltOnOpen = await _captureRebuiltWidgetTypes(tester, () {
+      unawaited(
+        showModalBottomSheet<void>(
+          context: aboutCtx,
+          builder: (_) =>
+              const SizedBox(height: 120, child: Text('about-sheet')),
+        ),
+      );
+    });
+    await tester.pumpAndSettle();
+    expect(aboutRebuiltOnOpen.contains(AboutPage), isFalse);
+
+    final aboutRebuiltOnClose = await _captureRebuiltWidgetTypes(
+      tester,
+      () => Navigator.of(aboutCtx).pop(),
+    );
+    await tester.pumpAndSettle();
+    expect(aboutRebuiltOnClose.contains(AboutPage), isFalse);
+
+    Navigator.of(aboutCtx).pop();
+    await tester.pumpAndSettle();
+
+    // 2. ReschedulePage 上方弹出放假/调课抽屉：ReschedulePage 0 重建。
+    await tester.tap(find.text('open-reschedule'));
+    await tester.pumpAndSettle();
+    final reschedCtx = tester.element(find.byType(ReschedulePage));
+
+    final reschedRebuiltOnOpen = await _captureRebuiltWidgetTypes(tester, () {
+      unawaited(
+        showModalBottomSheet<void>(
+          context: reschedCtx,
+          builder: (_) =>
+              const SizedBox(height: 120, child: Text('resched-sheet')),
+        ),
+      );
+    });
+    await tester.pumpAndSettle();
+    expect(reschedRebuiltOnOpen.contains(ReschedulePage), isFalse);
+
+    final reschedRebuiltOnClose = await _captureRebuiltWidgetTypes(
+      tester,
+      () => Navigator.of(reschedCtx).pop(),
+    );
+    await tester.pumpAndSettle();
+    expect(reschedRebuiltOnClose.contains(ReschedulePage), isFalse);
+  });
+
+  testWidgets('冷启动预置 FloatingDockMetrics 消除 Frame 2 课表二次整表重建', (tester) async {
+    final model = _buildReadyModel();
+    addTearDown(model.dispose);
+
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(
+          size: Size(412, 915),
+          padding: EdgeInsets.only(top: 44, bottom: 24),
+          viewPadding: EdgeInsets.only(top: 44, bottom: 24),
+        ),
+        child: MaterialApp(home: HomeShell(model: model)),
+      ),
+    );
+    expect(find.byType(CourseBlock), findsWidgets);
+
+    // Frame 0 post-frame 中 FloatingDock 完成实测并回传高度：
+    // 因为已同步预置同源安全区高度，Frame 1/2 不应再次重建 CourseBlock。
+    final frame2Rebuilt = await _captureRebuiltWidgetTypes(tester, () {});
+    expect(frame2Rebuilt.contains(CourseBlock), isFalse);
+    final frame3Rebuilt = await _captureRebuiltWidgetTypes(tester, () {});
+    expect(frame3Rebuilt.contains(CourseBlock), isFalse);
+  });
+
+  testWidgets('外观滑块连续拖动仅重排可见周，离屏缓存邻周拖动期 0 重建并在松手后对齐', (tester) async {
+    final model = _buildReadyModel();
+    addTearDown(model.dispose);
+    model.hydrateForTest(
+      schedule: const Schedule(
+        termId: '2026-2027-1',
+        maxWeeks: 8,
+        entries: <ScheduleEntry>[
+          ScheduleEntry(
+            id: 'w1_only',
+            name: '第一周专课',
+            teacher: '张老师',
+            location: 'A101',
+            day: 1,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[1],
+          ),
+          ScheduleEntry(
+            id: 'w2_only',
+            name: '第二周专课',
+            teacher: '李老师',
+            location: 'B202',
+            day: 2,
+            startPeriod: 3,
+            endPeriod: 4,
+            weeks: <int>[2],
+          ),
+        ],
+      ),
+      week: 1,
+      termStart: DateTime(2026, 9, 7),
+    );
+
+    await tester.pumpWidget(MaterialApp(home: HomeShell(model: model)));
+    // 等待邻周空闲预热完成并开启 PageView allowImplicitScrolling，使第 2 周已挂载于 cacheExtent。
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.text('第二周专课', skipOffstage: false), findsOneWidget);
+
+    // 打开外观面板。
+    await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('外观'));
+    await tester.pumpAndSettle();
+
+    // 拖动「课表格子高度」滑块期间监控 CourseBlock 重建：仅第 1 周重建，第 2 周 0 重建。
+    final rebuiltDuringDrag = <String>{};
+    final previous = debugOnRebuildDirtyWidget;
+    debugOnRebuildDirtyWidget = (Element element, bool builtOnce) {
+      final w = element.widget;
+      if (w is CourseBlock) {
+        rebuiltDuringDrag.add(w.entry.name);
+      }
+      previous?.call(element, builtOnce);
+    };
+    final slider = find.byType(Slider).first;
+    final drag = await tester.startGesture(tester.getCenter(slider));
+    try {
+      await drag.moveBy(const Offset(40, 0));
+      await tester.pump();
+      await drag.moveBy(const Offset(40, 0));
+      await tester.pump();
+    } finally {
+      debugOnRebuildDirtyWidget = previous;
+    }
+    expect(rebuiltDuringDrag.contains('第一周专课'), isTrue);
+    expect(rebuiltDuringDrag.contains('第二周专课'), isFalse);
+
+    // 松手后第 2 周执行一次补齐同步。
+    final rebuiltAfterRelease = <String>{};
+    final prev2 = debugOnRebuildDirtyWidget;
+    debugOnRebuildDirtyWidget = (Element element, bool builtOnce) {
+      final w = element.widget;
+      if (w is CourseBlock) {
+        rebuiltAfterRelease.add(w.entry.name);
+      }
+      prev2?.call(element, builtOnce);
+    };
+    try {
+      await drag.up();
+      await tester.pump();
+    } finally {
+      debugOnRebuildDirtyWidget = prev2;
+    }
+    await tester.pumpAndSettle();
+    expect(rebuiltAfterRelease.contains('第二周专课'), isTrue);
   });
 }

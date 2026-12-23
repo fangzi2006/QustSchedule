@@ -3,38 +3,61 @@
 #include <dwmapi.h>
 #include <flutter_windows.h>
 
+#include <algorithm>
+
 #include "resource.h"
 
 namespace {
 
-/// Window attribute that enables dark mode window decorations.
-///
-/// Redefined in case the developer's machine has a Windows SDK older than
-/// version 10.0.22000.0.
-/// See: https://docs.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute
+// Window attributes for light/dark frame and caption tinting.
+// Redefined in case the developer's machine has a Windows SDK older than
+// version 10.0.22000.0.
+// See: https://docs.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
+#ifndef DWMWA_CAPTION_COLOR
+#define DWMWA_CAPTION_COLOR 35
+#endif
+#ifndef DWMWA_COLOR_DEFAULT
+#define DWMWA_COLOR_DEFAULT 0xFFFFFFFF
+#endif
+
+constexpr DWORD kDwmwaUseImmersiveDarkModeBefore20H1 = 19;
+// Matches Flutter scaffoldBackgroundColor (#F6F7F9).
+constexpr COLORREF kWindowCanvasColor = RGB(0xF6, 0xF7, 0xF9);
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
-
-/// Registry key for app theme preference.
-///
-/// A value of 0 indicates apps should use dark mode. A non-zero or missing
-/// value indicates apps should use light mode.
-constexpr const wchar_t kGetPreferredBrightnessRegKey[] =
-  L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
-constexpr const wchar_t kGetPreferredBrightnessRegValue[] = L"AppsUseLightTheme";
 
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
 
 using EnableNonClientDpiScaling = BOOL __stdcall(HWND hwnd);
 
-// Scale helper to convert logical scaler values to physical using passed in
-// scale factor
+// Scale helper to convert logical scalar values to physical pixels.
 int Scale(int source, double scale_factor) {
   return static_cast<int>(source * scale_factor);
+}
+
+// Sanitizes wWinMain's show_command so legitimate shortcut modes (normal,
+// maximized, minimized, no-activate) are honored while preventing an invisible
+// SW_HIDE process with no tray icon.
+int NormalizeShowCommand(int show_command) {
+  switch (show_command) {
+    case SW_SHOWNORMAL:
+    case SW_SHOWMINIMIZED:
+    case SW_SHOWMAXIMIZED:
+    case SW_SHOWNOACTIVATE:
+    case SW_SHOW:
+    case SW_MINIMIZE:
+    case SW_SHOWMINNOACTIVE:
+    case SW_SHOWNA:
+    case SW_RESTORE:
+    case SW_SHOWDEFAULT:
+      return show_command;
+    default:
+      return SW_SHOWNORMAL;
+  }
 }
 
 // Dynamically loads the |EnableNonClientDpiScaling| from the User32 module.
@@ -91,7 +114,7 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
   if (!class_registered_) {
     // Match Flutter scaffoldBackgroundColor (#F6F7F9) so the window shows a
     // clean canvas immediately while the engine and first frame initialize.
-    background_brush_ = CreateSolidBrush(RGB(0xF6, 0xF7, 0xF9));
+    background_brush_ = CreateSolidBrush(kWindowCanvasColor);
     WNDCLASS window_class{};
     window_class.hCursor = LoadCursor(nullptr, IDC_ARROW);
     window_class.lpszClassName = kWindowClassName;
@@ -129,36 +152,66 @@ Win32Window::~Win32Window() {
 }
 
 bool Win32Window::Create(const std::wstring& title,
-                         const Point& origin,
-                         const Size& size) {
+                         const Size& size,
+                         int show_command) {
   Destroy();
+  initial_show_command_ = NormalizeShowCommand(show_command);
 
   const wchar_t* window_class =
       WindowClassRegistrar::GetInstance()->GetWindowClass();
 
-  const POINT target_point = {static_cast<LONG>(origin.x),
-                              static_cast<LONG>(origin.y)};
-  HMONITOR monitor = MonitorFromPoint(target_point, MONITOR_DEFAULTTONEAREST);
-  UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
-  double scale_factor = dpi / 96.0;
+  POINT cursor_pos = {0, 0};
+  HMONITOR monitor = nullptr;
+  if (::GetCursorPos(&cursor_pos)) {
+    monitor = ::MonitorFromPoint(cursor_pos, MONITOR_DEFAULTTONEAREST);
+  }
+  if (monitor == nullptr) {
+    const POINT default_point = {0, 0};
+    monitor = ::MonitorFromPoint(default_point, MONITOR_DEFAULTTOPRIMARY);
+  }
 
-  HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
-      nullptr, nullptr, GetModuleHandle(nullptr), this);
+  const UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
+  const double scale_factor = dpi / 96.0;
+
+  int window_width = Scale(static_cast<int>(size.width), scale_factor);
+  int window_height = Scale(static_cast<int>(size.height), scale_factor);
+  int x = CW_USEDEFAULT;
+  int y = CW_USEDEFAULT;
+
+  MONITORINFO monitor_info{};
+  monitor_info.cbSize = sizeof(monitor_info);
+  if (monitor != nullptr && ::GetMonitorInfoW(monitor, &monitor_info)) {
+    const RECT& work = monitor_info.rcWork;
+    const int work_width = work.right - work.left;
+    const int work_height = work.bottom - work.top;
+    if (work_width > 0 && work_height > 0) {
+      window_width = std::min(window_width, work_width);
+      window_height = std::min(window_height, work_height);
+      x = work.left + (work_width - window_width) / 2;
+      y = work.top + (work_height - window_height) / 2;
+    }
+  }
+
+  HWND window = CreateWindow(window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
+                             x, y, window_width, window_height, nullptr,
+                             nullptr, GetModuleHandle(nullptr), this);
 
   if (!window) {
     return false;
   }
 
-  UpdateTheme(window);
+  ApplyLightTitleBar(window);
 
   return OnCreate();
 }
 
 bool Win32Window::Show() {
-  return ShowWindow(window_handle_, SW_SHOWNORMAL);
+  return Show(initial_show_command_);
+}
+
+bool Win32Window::Show(int show_command) {
+  return ::ShowWindow(window_handle_, NormalizeShowCommand(show_command)) !=
+         FALSE;
 }
 
 // static
@@ -218,7 +271,16 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_ACTIVATE:
-      if (child_content_ != nullptr && IsWindowVisible(child_content_)) {
+      if (LOWORD(wparam) != WA_INACTIVE && HIWORD(wparam) == 0 &&
+          child_content_ != nullptr && IsWindowVisible(child_content_) &&
+          !IsIconic(hwnd)) {
+        SetFocus(child_content_);
+      }
+      return 0;
+
+    case WM_SETFOCUS:
+      if (child_content_ != nullptr && IsWindowVisible(child_content_) &&
+          !IsIconic(hwnd)) {
         SetFocus(child_content_);
       }
       return 0;
@@ -236,11 +298,15 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_DWMCOLORIZATIONCOLORCHANGED:
-      UpdateTheme(hwnd);
+      ApplyLightTitleBar(hwnd);
       return 0;
+
+    case WM_THEMECHANGED:
+      ApplyLightTitleBar(hwnd);
+      break;
   }
 
-  return DefWindowProc(window_handle_, message, wparam, lparam);
+  return DefWindowProc(hwnd, message, wparam, lparam);
 }
 
 void Win32Window::Destroy() {
@@ -319,17 +385,36 @@ void Win32Window::OnDestroy() {
   // No-op; provided for subclasses.
 }
 
-void Win32Window::UpdateTheme(HWND const window) {
-  DWORD light_mode;
-  DWORD light_mode_size = sizeof(light_mode);
-  LSTATUS result = RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,
-                               kGetPreferredBrightnessRegValue,
-                               RRF_RT_REG_DWORD, nullptr, &light_mode,
-                               &light_mode_size);
-
-  if (result == ERROR_SUCCESS) {
-    BOOL enable_dark_mode = light_mode == 0;
-    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                          &enable_dark_mode, sizeof(enable_dark_mode));
+void Win32Window::ApplyLightTitleBar(HWND const window) {
+  if (window == nullptr) {
+    return;
   }
+
+  HIGHCONTRASTW high_contrast{};
+  high_contrast.cbSize = sizeof(high_contrast);
+  if (::SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(high_contrast),
+                              &high_contrast, 0) &&
+      (high_contrast.dwFlags & HCF_HIGHCONTRASTON) != 0) {
+    // Respect Windows High Contrast themes and restore default caption color.
+    const COLORREF default_caption = DWMWA_COLOR_DEFAULT;
+    ::DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &default_caption,
+                            sizeof(default_caption));
+    return;
+  }
+
+  // Q7=A: Lock the title bar to light mode matching #F6F7F9 page canvas so
+  // dark system themes never create a dark-bar / light-page split.
+  const BOOL enable_dark_mode = FALSE;
+  if (FAILED(::DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                                     &enable_dark_mode,
+                                     sizeof(enable_dark_mode)))) {
+    ::DwmSetWindowAttribute(window, kDwmwaUseImmersiveDarkModeBefore20H1,
+                            &enable_dark_mode, sizeof(enable_dark_mode));
+  }
+
+  // On Windows 11 (22000+), also tint the caption to #F6F7F9 so the title bar
+  // blends seamlessly into the app canvas (harmless no-op on Windows 10).
+  const COLORREF caption_color = kWindowCanvasColor;
+  ::DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &caption_color,
+                          sizeof(caption_color));
 }

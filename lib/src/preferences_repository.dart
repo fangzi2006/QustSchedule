@@ -27,13 +27,14 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 
 import 'reminder_planner.dart';
-import 'reschedule.dart';
 import 'safe_json_file.dart';
+import 'schedule_engine/projection_engine.dart' show LegacyRescheduleRule;
 import 'school.dart';
 import 'timetable.dart';
 import 'updater/update_models.dart';
 import 'widget_style.dart';
 
+export 'schedule_engine/projection_engine.dart' show LegacyRescheduleRule;
 export 'updater/update_models.dart'
     show defaultUpdateProxyUrl, presetUpdateProxies;
 
@@ -100,18 +101,18 @@ class Preferences {
     double courseTextScale = defaultCourseTextScale,
     bool autoRefresh = true,
     int autoRefreshIntervalMinutes = defaultAutoRefreshIntervalMinutes,
-    List<RescheduleRule> reschedules = const <RescheduleRule>[],
+    List<LegacyRescheduleRule> legacyReschedules =
+        const <LegacyRescheduleRule>[],
     bool showScheduleRemarks = defaultShowScheduleRemarks,
     bool showExamsInSchedule = defaultShowExamsInSchedule,
     bool reminderEnabled = false,
     int reminderLeadMinutes = defaultReminderLeadMinutes,
     ReminderStyle reminderStyle = defaultReminderStyle,
-    bool reminderFluidUntilEnd = defaultReminderFluidUntilEnd,
     String selectedUpdateProxy = defaultUpdateProxyUrl,
     List<String>? customUpdateProxies,
     bool autoCheckUpdate = defaultAutoCheckUpdate,
     DesktopWidgetConfigSet? widgetConfig,
-    File? file,
+    SafeJsonFile? store,
     bool didResetFromCorruption = false,
   }) : _termStarts = termStarts,
        _timetables = timetables,
@@ -133,13 +134,12 @@ class Preferences {
        _autoRefreshIntervalMinutes = clampAutoRefreshIntervalMinutes(
          autoRefreshIntervalMinutes,
        ),
-       _reschedules = reschedules,
+       _legacyReschedules = legacyReschedules,
        _showScheduleRemarks = showScheduleRemarks,
        _showExamsInSchedule = showExamsInSchedule,
        _reminderEnabled = reminderEnabled,
        _reminderLeadMinutes = clampReminderLead(reminderLeadMinutes),
        _reminderStyle = reminderStyle,
-       _reminderFluidUntilEnd = reminderFluidUntilEnd,
        _selectedUpdateProxy = selectedUpdateProxy.trim(),
        _customUpdateProxies = customUpdateProxies != null
            ? List<String>.from(customUpdateProxies)
@@ -147,7 +147,7 @@ class Preferences {
        _autoCheckUpdate = autoCheckUpdate,
        _widgetConfig = widgetConfig ?? DesktopWidgetConfigSet.defaults(),
        didResetFromCorruption = didResetFromCorruption,
-       _file = file;
+       _store = store;
 
   /// 本地文件与备份均损坏、被迫恢复为出厂默认值时为 `true`。
   final bool didResetFromCorruption;
@@ -198,8 +198,12 @@ class Preferences {
   bool _autoRefresh;
   int _autoRefreshIntervalMinutes;
 
-  /// 调课规则（只影响渲染，不改原始课表）。
-  List<RescheduleRule> _reschedules;
+  /// 旧版 `reschedules` 一次性迁移队列（迁移至变更层后清空，不再提供运行时写入口）。
+  List<LegacyRescheduleRule> _legacyReschedules;
+
+  /// 作息表与全局节数修改版本号（仅在 `setSectionCounts` / `saveTimetables` 时递增）。
+  int _timetableRevision = 0;
+  int get timetableRevision => _timetableRevision;
 
   /// 是否在课表页下方显示"备注"（实践课程 / 其他课程）。
   bool _showScheduleRemarks;
@@ -216,15 +220,12 @@ class Preferences {
 
   /// 提醒形态：横幅 or 流体云（schema 10）。
   ReminderStyle _reminderStyle;
-
-  /// 流体云是否显示到下课（schema 11，默认 false = 上课即收起）。
-  bool _reminderFluidUntilEnd;
   String _selectedUpdateProxy;
   List<String> _customUpdateProxies;
   bool _autoCheckUpdate;
   DesktopWidgetConfigSet _widgetConfig;
 
-  final File? _file;
+  final SafeJsonFile? _store;
 
   /// 内存实例（测试用；不落盘）。可预置学期起始日、时间表与节数。
   factory Preferences.inMemory({
@@ -243,13 +244,13 @@ class Preferences {
     double courseTextScale = defaultCourseTextScale,
     bool autoRefresh = true,
     int autoRefreshIntervalMinutes = defaultAutoRefreshIntervalMinutes,
-    List<RescheduleRule> reschedules = const <RescheduleRule>[],
+    List<LegacyRescheduleRule> legacyReschedules =
+        const <LegacyRescheduleRule>[],
     bool showScheduleRemarks = defaultShowScheduleRemarks,
     bool showExamsInSchedule = defaultShowExamsInSchedule,
     bool reminderEnabled = false,
     int reminderLeadMinutes = defaultReminderLeadMinutes,
     ReminderStyle reminderStyle = defaultReminderStyle,
-    bool reminderFluidUntilEnd = defaultReminderFluidUntilEnd,
     String selectedUpdateProxy = defaultUpdateProxyUrl,
     List<String>? customUpdateProxies,
     bool autoCheckUpdate = defaultAutoCheckUpdate,
@@ -270,18 +271,17 @@ class Preferences {
     courseTextScale: courseTextScale,
     autoRefresh: autoRefresh,
     autoRefreshIntervalMinutes: autoRefreshIntervalMinutes,
-    reschedules: reschedules,
+    legacyReschedules: legacyReschedules,
     showScheduleRemarks: showScheduleRemarks,
     showExamsInSchedule: showExamsInSchedule,
     reminderEnabled: reminderEnabled,
     reminderLeadMinutes: reminderLeadMinutes,
     reminderStyle: reminderStyle,
-    reminderFluidUntilEnd: reminderFluidUntilEnd,
     selectedUpdateProxy: selectedUpdateProxy,
     customUpdateProxies: customUpdateProxies,
     autoCheckUpdate: autoCheckUpdate,
     widgetConfig: widgetConfig,
-    file: null,
+    store: null,
   );
 
   static Future<Preferences> open({
@@ -294,15 +294,17 @@ class Preferences {
 
   /// 从指定设置文件安全打开设置（支持 `.bak` 自动恢复与损坏检测）。
   static Future<Preferences> openFile(File file) async {
-    final readResult = await SafeJsonFile(file)
-        .readJson(isValid: (decoded) => decoded is Map<String, dynamic>);
+    final store = SafeJsonFile(file);
+    final readResult = await store.readJson(
+      isValid: (decoded) => decoded is Map<String, dynamic>,
+    );
     final data = readResult.data;
     if (data is Map<String, dynamic>) {
-      return _fromDecodedMap(data, file: file);
+      return _fromDecodedMap(data, store: store);
     }
     return _fromDecodedMap(
       const <String, dynamic>{},
-      file: file,
+      store: store,
       didResetFromCorruption: readResult.hadUnrecoverableCorruption,
     );
   }
@@ -341,23 +343,24 @@ class Preferences {
   /// 读到没有 `timetables` 的旧文件时必须自动补一张默认表，
   /// 否则用户升级后课表没有作息可读。
   static Preferences decode(String text, {File? file}) {
+    final store = file == null ? null : SafeJsonFile(file);
     if (text.trim().isEmpty) {
-      return _fromDecodedMap(const <String, dynamic>{}, file: file);
+      return _fromDecodedMap(const <String, dynamic>{}, store: store);
     }
     try {
       final decoded = jsonDecode(text);
       if (decoded is Map<String, dynamic>) {
-        return _fromDecodedMap(decoded, file: file);
+        return _fromDecodedMap(decoded, store: store);
       }
       return _fromDecodedMap(
         const <String, dynamic>{},
-        file: file,
+        store: store,
         didResetFromCorruption: true,
       );
     } catch (_) {
       return _fromDecodedMap(
         const <String, dynamic>{},
-        file: file,
+        store: store,
         didResetFromCorruption: true,
       );
     }
@@ -365,7 +368,7 @@ class Preferences {
 
   static Preferences _fromDecodedMap(
     Map<String, dynamic> decoded, {
-    File? file,
+    SafeJsonFile? store,
     bool didResetFromCorruption = false,
   }) {
     var termStarts = <String, String>{};
@@ -383,13 +386,12 @@ class Preferences {
     var courseTextScale = defaultCourseTextScale;
     var autoRefresh = true;
     var autoRefreshIntervalMinutes = defaultAutoRefreshIntervalMinutes;
-    final reschedules = <RescheduleRule>[];
+    final legacyReschedules = <LegacyRescheduleRule>[];
     var showScheduleRemarks = defaultShowScheduleRemarks;
     var showExamsInSchedule = defaultShowExamsInSchedule;
     var reminderEnabled = false;
     var reminderLeadMinutes = defaultReminderLeadMinutes;
     var reminderStyle = defaultReminderStyle;
-    var reminderFluidUntilEnd = defaultReminderFluidUntilEnd;
     var selectedUpdateProxy = defaultUpdateProxyUrl;
     var customUpdateProxies = <String>[];
     var autoCheckUpdate = defaultAutoCheckUpdate;
@@ -496,8 +498,8 @@ class Preferences {
       if (rawReschedules is List<dynamic>) {
         for (final item in rawReschedules) {
           try {
-            final rule = RescheduleRule.fromJson(item);
-            if (rule != null) reschedules.add(rule);
+            final rule = LegacyRescheduleRule.fromJson(item);
+            if (rule != null) legacyReschedules.add(rule);
           } catch (_) {}
         }
       }
@@ -514,9 +516,6 @@ class Preferences {
       if (rawLead != null) reminderLeadMinutes = clampReminderLead(rawLead);
       // schema 10：提醒形态。缺字段 / 脏值一律按横幅。
       reminderStyle = ReminderStyle.parse(decoded['reminderStyle'] as String?);
-      // schema 11：流体云是否显示到下课。缺字段 = 默认（上课即收起）。
-      final rawUntilEnd = decoded['reminderFluidUntilEnd'];
-      if (rawUntilEnd is bool) reminderFluidUntilEnd = rawUntilEnd;
       // schema 12：软件更新设置。
       final rawSelectedProxy = decoded['selectedUpdateProxy'];
       final rawUpdateProxy = rawSelectedProxy is String
@@ -557,18 +556,17 @@ class Preferences {
       courseTextScale: courseTextScale,
       autoRefresh: autoRefresh,
       autoRefreshIntervalMinutes: autoRefreshIntervalMinutes,
-      reschedules: reschedules,
+      legacyReschedules: legacyReschedules,
       showScheduleRemarks: showScheduleRemarks,
       showExamsInSchedule: showExamsInSchedule,
       reminderEnabled: reminderEnabled,
       reminderLeadMinutes: reminderLeadMinutes,
       reminderStyle: reminderStyle,
-      reminderFluidUntilEnd: reminderFluidUntilEnd,
       selectedUpdateProxy: selectedUpdateProxy,
       customUpdateProxies: customUpdateProxies,
       autoCheckUpdate: autoCheckUpdate,
       widgetConfig: widgetConfig,
-      file: file,
+      store: store,
       didResetFromCorruption: didResetFromCorruption,
     );
   }
@@ -612,6 +610,7 @@ class Preferences {
       return;
     }
     _sectionCounts = safe;
+    _timetableRevision++;
     await _flush();
   }
 
@@ -860,9 +859,9 @@ class Preferences {
   /// 数据静默同步的最小间隔（分钟）。
   int get autoRefreshIntervalMinutes => _autoRefreshIntervalMinutes;
 
-  /// 调课规则（只影响渲染）。
-  List<RescheduleRule> get reschedules =>
-      List<RescheduleRule>.unmodifiable(_reschedules);
+  /// 待一次性迁移到分桶变更层的旧版调课规则（只读）。
+  List<LegacyRescheduleRule> get legacyReschedules =>
+      List<LegacyRescheduleRule>.unmodifiable(_legacyReschedules);
 
   Future<void> setAutoRefresh(bool value) async {
     if (_autoRefresh == value) return;
@@ -877,8 +876,10 @@ class Preferences {
     await _flush();
   }
 
-  Future<void> saveReschedules(List<RescheduleRule> rules) async {
-    _reschedules = List<RescheduleRule>.from(rules);
+  /// 迁移完成后清空旧版 `reschedules` 字段并原子落盘。
+  Future<void> clearLegacyReschedules() async {
+    if (_legacyReschedules.isEmpty) return;
+    _legacyReschedules = const <LegacyRescheduleRule>[];
     await _flush();
   }
 
@@ -936,15 +937,6 @@ class Preferences {
     await _flush();
   }
 
-  /// 流体云卡片是否显示到下课（false = 上课即收起）。
-  bool get reminderFluidUntilEnd => _reminderFluidUntilEnd;
-
-  Future<void> setReminderFluidUntilEnd(bool value) async {
-    if (_reminderFluidUntilEnd == value) return;
-    _reminderFluidUntilEnd = value;
-    await _flush();
-  }
-
   // ---------------------------------------------------------------------------
   // 内置作息表补齐
   // ---------------------------------------------------------------------------
@@ -981,6 +973,7 @@ class Preferences {
       throw ArgumentError('至少要保留一张作息时间表');
     }
     _timetables = tables.take(maxTimetables).toList();
+    _timetableRevision++;
     await _flush();
   }
 
@@ -1117,13 +1110,13 @@ class Preferences {
     'courseTextScale': _courseTextScale,
     'autoRefresh': _autoRefresh,
     'autoRefreshIntervalMinutes': _autoRefreshIntervalMinutes,
-    'reschedules': _reschedules.map((rule) => rule.toJson()).toList(),
+    if (_legacyReschedules.isNotEmpty)
+      'reschedules': _legacyReschedules.map((rule) => rule.toJson()).toList(),
     'showScheduleRemarks': _showScheduleRemarks,
     'showExamsInSchedule': _showExamsInSchedule,
     'reminderEnabled': _reminderEnabled,
     'reminderLeadMinutes': _reminderLeadMinutes,
     'reminderStyle': _reminderStyle.wireName,
-    'reminderFluidUntilEnd': _reminderFluidUntilEnd,
     'selectedUpdateProxy': _selectedUpdateProxy,
     'customUpdateProxies': _customUpdateProxies,
     'autoCheckUpdate': _autoCheckUpdate,
@@ -1133,10 +1126,10 @@ class Preferences {
   };
 
   Future<void> _flush() async {
-    final file = _file;
-    if (file == null) return;
+    final store = _store;
+    if (store == null) return;
     try {
-      await SafeJsonFile(file).writeJson(_toJson);
+      await store.writeJson(_toJson);
       onWriteSuccess?.call();
     } catch (error) {
       onWriteError?.call(error);

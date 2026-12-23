@@ -1,4 +1,4 @@
-/// 桌面小组件实时预览组件（与 Android 原生布局、语义色与解析规则 100% 同构）。
+/// 桌面小组件实时预览组件（与 Android 原生布局、语义色、6 档量化圆角与解析规则 100% 同构）。
 library;
 
 import 'dart:math' as math;
@@ -6,14 +6,14 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:zf_academic/zf_academic.dart';
 
-import '../src/reschedule.dart';
+import '../src/schedule_engine/schedule_overlay.dart';
 import '../src/term_calendar.dart';
 import '../src/timetable.dart';
 import '../src/widget_planner.dart';
 import '../src/widget_style.dart';
 import '../theme/course_palette.dart';
 
-/// 预览壁纸样式，供用户在配置页模拟真实桌面底图，检验不同透明度与配色效果。
+/// 预览壁纸样式，供配置页模拟不同底图下的透明度与对比度效果。
 enum PreviewWallpaper {
   softLight('浅色简约', Color(0xFFEBF0F7), Color(0xFFD6E2F0), Brightness.light),
   colorfulGradient(
@@ -37,202 +37,192 @@ enum PreviewWallpaper {
   final Brightness brightness;
 }
 
+/// 与 Android `WidgetBackgroundRenderer` / `WeekGridRemoteViewsBuilder` /
+/// `NextClassWidgetProvider` 1:1 对齐的精简共享几何与断点规格。
+abstract final class WidgetPreviewSpec {
+  static const int minWeekSection = 6;
+  static const int maxWeekSpan = 14;
+  static const double blockOuterPad = 1.0;
+  static const double blockInnerPadH = 2.0;
+  static const double blockInnerPadV = 1.5;
+  static const double blockFieldGap = 1.0;
+
+  /// 将 `[8, 28]` 圆角量化至 Android 6 档纯矢量 `<shape>`（8/12/16/20/24/28 dp）。
+  static double quantizeCardCornerRadius(double cornerRadius) {
+    final bucket = ((cornerRadius - 8.0) / 4.0).round().clamp(0, 5);
+    return (8 + bucket * 4).toDouble();
+  }
+
+  /// 对齐 `WidgetBackgroundRenderer.cornerClearanceDp`。
+  static double cornerClearance(DesktopWidgetStyle style) =>
+      style.backgroundOpacity <= 0.01 ? 0.0 : style.cornerRadius * 0.30;
+
+  /// 对齐 `WeekGridRemoteViewsBuilder.weekAxisWidthDp`。
+  static double weekAxisWidth(bool showTime, double fontScale) =>
+      showTime ? math.max(18.0, 12.0 * fontScale + 4.0) : 0.0;
+
+  /// 对齐 `WeekGridRemoteViewsBuilder.buildDayClusters`。
+  static List<({int startPeriod, int endPeriod, List<WidgetWeekBlock> blocks})>
+  buildWeekDayClusters(List<WidgetWeekBlock> dayBlocks, int maxSection) {
+    final sorted = List<WidgetWeekBlock>.of(dayBlocks)
+      ..sort((a, b) {
+        final s = a.startPeriod.compareTo(b.startPeriod);
+        if (s != 0) return s;
+        final c = a.conflictIndex.compareTo(b.conflictIndex);
+        if (c != 0) return c;
+        return a.endPeriod.compareTo(b.endPeriod);
+      });
+    final clusters =
+        <({int startPeriod, int endPeriod, List<WidgetWeekBlock> blocks})>[];
+    for (final b in sorted) {
+      if (b.startPeriod < 1 || b.startPeriod > maxSection) continue;
+      final bEnd = b.endPeriod.clamp(b.startPeriod, maxSection);
+      if (clusters.isNotEmpty && b.startPeriod <= clusters.last.endPeriod) {
+        final last = clusters.last;
+        last.blocks.add(b);
+        if (bEnd > last.endPeriod) {
+          clusters[clusters.length - 1] = (
+            startPeriod: last.startPeriod,
+            endPeriod: bEnd,
+            blocks: last.blocks,
+          );
+        }
+      } else {
+        clusters.add((
+          startPeriod: b.startPeriod,
+          endPeriod: bEnd,
+          blocks: <WidgetWeekBlock>[b],
+        ));
+      }
+    }
+    return clusters;
+  }
+
+  /// 对齐 `WeekGridRemoteViewsBuilder.buildConflictLanes`（贪心非重叠泳道排布）。
+  static List<List<WidgetWeekBlock>> buildConflictLanes(
+    List<WidgetWeekBlock> blocks,
+    int maxSection,
+  ) {
+    final lanes = <List<WidgetWeekBlock>>[];
+    final laneEnds = <int>[];
+    for (final b in blocks) {
+      final bEnd = b.endPeriod.clamp(b.startPeriod, maxSection);
+      var placed = false;
+      for (var i = 0; i < lanes.length; i++) {
+        if (b.startPeriod > laneEnds[i]) {
+          lanes[i].add(b);
+          laneEnds[i] = bEnd;
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        lanes.add(<WidgetWeekBlock>[b]);
+        laneEnds.add(bEnd);
+      }
+    }
+    return lanes;
+  }
+}
+
 /// 示例预览固定黄金参考时刻（10:40：同时具备已结束、进行中、待上调课与当天考试）。
 DateTime samplePreviewClock([DateTime? reference]) {
   final base = reference ?? DateTime.now();
   return DateTime(base.year, base.month, base.day, 10, 40);
 }
 
-/// 构建用于预览页「示例课表」模式的黄金快照。
-///
-/// 无论今天是周一还是周日，均保证：
-/// - 今日（第 2 周）包含已结束（1-2 节）、进行中（3-4 节）、待上调课（5-6 节）与当天考试；
-/// - 调课来源日固定落在第 1 周周日（严格早于本周任意一天），确保调课规则在周一至周日均 100% 命中；
-/// - 明日（含周日跨至第 3 周周一）均有课程，周网格排布饱满且含周末课便于检验周末列策略。
+(int, int, int, int, int)? _cachedSampleSnapshotKey;
+WidgetSnapshot? _cachedSampleSnapshotValue;
+
+/// 构建用于预览页「示例课表」模式的黄金快照（周一至周日均 100% 命中调课与明日课表）。
 WidgetSnapshot buildSampleWidgetSnapshot({DateTime? reference}) {
   final clock = samplePreviewClock(reference);
+  final key = (clock.year, clock.month, clock.day, clock.hour, clock.minute);
+  final cached = _cachedSampleSnapshotValue;
+  if (cached != null && _cachedSampleSnapshotKey == key) {
+    return cached;
+  }
   final today = DateTime(clock.year, clock.month, clock.day);
   final monday = today.subtract(
     Duration(days: today.weekday - DateTime.monday),
   );
-  // 学期起点设为上周周一（今天落在第 2 周），使「第 1 周周日 → 今天」始终满足 fromDate <= toDate。
   final termStart = monday.subtract(const Duration(days: 7));
-  final sourceDate = monday.subtract(const Duration(days: 1)); // 第 1 周周日
+  final sourceDate = monday.subtract(const Duration(days: 1));
   final d = today.weekday;
 
+  ScheduleEntry mk(
+    String id,
+    String name,
+    String teacher,
+    String loc,
+    int day,
+    int s,
+    int e, [
+    List<int> weeks = const <int>[2, 3],
+  ]) => ScheduleEntry(
+    id: id,
+    name: name,
+    teacher: teacher,
+    location: loc,
+    day: day,
+    startPeriod: s,
+    endPeriod: e,
+    weeks: weeks,
+  );
+
   final entries = <ScheduleEntry>[
-    // 今天：1-2 节（已结束 08:30-10:05）
-    ScheduleEntry(
-      id: 'sample_today_1',
-      name: '传感器与检测技术',
-      teacher: '张老师',
-      location: '高密校区 M1-115',
-      day: d,
-      startPeriod: 1,
-      endPeriod: 2,
-      weeks: const <int>[2, 3],
-    ),
-    // 今天：3-4 节（进行中 10:25-12:00）
-    ScheduleEntry(
-      id: 'sample_today_2',
-      name: '单片机原理及应用A',
-      teacher: '王老师',
-      location: '高密校区 M1-215',
-      day: d,
-      startPeriod: 3,
-      endPeriod: 4,
-      weeks: const <int>[2, 3],
-    ),
-    // 第 1 周周日：5-6 节（通过调课规则挪到今天 13:30-15:05，标记 rescheduled=true）
-    const ScheduleEntry(
-      id: 'sample_today_moved',
-      name: '电力电子技术',
-      teacher: '李老师',
-      location: '高密校区 M1-237',
-      day: 7,
-      startPeriod: 5,
-      endPeriod: 6,
-      weeks: <int>[1],
+    mk('sample_today_1', '传感器与检测技术', '张老师', '高密校区 M1-115', d, 1, 2),
+    mk('sample_today_2', '单片机原理及应用A', '王老师', '高密校区 M1-215', d, 3, 4),
+    mk(
+      'sample_today_moved',
+      '电力电子技术',
+      '李老师',
+      '高密校区 M1-237',
+      7,
+      5,
+      6,
+      const <int>[1],
     ),
   ];
 
-  // 其余工作日与周末课程（第 2、3 周均排课，保证周一至周日的「明日」均有课程）。
-  final extraBlueprints =
-      <
-        ({
-          int day,
-          String id,
-          String name,
-          String teacher,
-          String loc,
-          int s,
-          int e,
-        })
-      >[
-        (
-          day: 1,
-          id: 'sample_mon_1',
-          name: '自动控制原理',
-          teacher: '刘老师',
-          loc: 'M1-204',
-          s: 1,
-          e: 2,
-        ),
-        (
-          day: 1,
-          id: 'sample_mon_2',
-          name: '大学英语IV',
-          teacher: '赵老师',
-          loc: 'M2-108',
-          s: 5,
-          e: 6,
-        ),
-        (
-          day: 2,
-          id: 'sample_tue_1',
-          name: '信号与系统',
-          teacher: '陈老师',
-          loc: 'M1-308',
-          s: 3,
-          e: 4,
-        ),
-        (
-          day: 3,
-          id: 'sample_wed_1',
-          name: '数字信号处理',
-          teacher: '周老师',
-          loc: 'M1-210',
-          s: 1,
-          e: 2,
-        ),
-        (
-          day: 4,
-          id: 'sample_thu_1',
-          name: '嵌入式系统设计',
-          teacher: '孙老师',
-          loc: 'M1-412',
-          s: 3,
-          e: 4,
-        ),
-        (
-          day: 4,
-          id: 'sample_thu_2',
-          name: '工程电磁场',
-          teacher: '吴老师',
-          loc: 'M1-118',
-          s: 7,
-          e: 8,
-        ),
-        (
-          day: 5,
-          id: 'sample_fri_1',
-          name: '电机与拖动基础',
-          teacher: '郑老师',
-          loc: 'M1-305',
-          s: 1,
-          e: 2,
-        ),
-        (
-          day: 6,
-          id: 'sample_sat_1',
-          name: '科技创新实践',
-          teacher: '林老师',
-          loc: '实验楼 201',
-          s: 3,
-          e: 4,
-        ),
-        (
-          day: 7,
-          id: 'sample_sun_1',
-          name: '创新创业导论',
-          teacher: '高老师',
-          loc: 'M2-302',
-          s: 3,
-          e: 4,
-        ),
-      ];
-
-  for (final bp in extraBlueprints) {
-    if (bp.day == d) continue;
-    if (bp.day == 7 && d != 6) {
-      // 非周六时不把周日塞满，保持周末由周六选修课体现即可。
-      continue;
-    }
-    entries.add(
-      ScheduleEntry(
-        id: bp.id,
-        name: bp.name,
-        teacher: bp.teacher,
-        location: bp.loc,
-        day: bp.day,
-        startPeriod: bp.s,
-        endPeriod: bp.e,
-        weeks: const <int>[2, 3],
-      ),
-    );
+  const extra = <(int, String, String, String, String, int, int)>[
+    (1, 'sample_mon_1', '自动控制原理', '刘老师', 'M1-204', 1, 2),
+    (1, 'sample_mon_2', '大学英语IV', '赵老师', 'M2-108', 5, 6),
+    (2, 'sample_tue_1', '信号与系统', '陈老师', 'M1-308', 3, 4),
+    (3, 'sample_wed_1', '数字信号处理', '周老师', 'M1-210', 1, 2),
+    (4, 'sample_thu_1', '嵌入式系统设计', '孙老师', 'M1-412', 3, 4),
+    (4, 'sample_thu_2', '工程电磁场', '吴老师', 'M1-118', 7, 8),
+    (5, 'sample_fri_1', '电机与拖动基础', '郑老师', 'M1-305', 1, 2),
+    (6, 'sample_sat_1', '科技创新实践', '林老师', '实验楼 201', 3, 4),
+    (7, 'sample_sun_1', '创新创业导论', '高老师', 'M2-302', 3, 4),
+  ];
+  for (final (day, id, name, teacher, loc, s, e) in extra) {
+    if (day == d || (day == 7 && d != 6)) continue;
+    entries.add(mk(id, name, teacher, loc, day, s, e));
   }
 
-  final reschedules = <RescheduleRule>[
-    RescheduleRule(
-      id: 'sample_rule_1',
-      fromMonth: sourceDate.month,
-      fromDay: sourceDate.day,
-      toMonth: today.month,
-      toDay: today.day,
-    ),
-  ];
-
   final futureExamDay = today.add(const Duration(days: 3));
-  return buildWidgetSnapshot(
+  final snapshot = buildWidgetSnapshot(
     termId: 'sample-term',
     entries: entries,
-    reschedules: reschedules,
     termStart: termStart,
     timetables: <Timetable>[defaultTimetable()],
     sectionCounts: defaultSectionCounts,
     maxWeek: 18,
     styles: DesktopWidgetConfigSet.defaults(),
     now: clock,
+    overlay: ScheduleOverlay(
+      accountKey: 'sample',
+      termId: 'sample-term',
+      dayOverrides: <DayOverrideRule>[
+        DayOverrideRule(
+          id: 'sample_rule_1',
+          mode: DayOverrideMode.moveDate,
+          startDateIso: formatIsoDate(sourceDate),
+          targetDateIso: formatIsoDate(today),
+        ),
+      ],
+    ),
     exams: <ExamItem>[
       ExamItem(
         courseName: '电力系统稳态分析',
@@ -264,6 +254,9 @@ WidgetSnapshot buildSampleWidgetSnapshot({DateTime? reference}) {
       ),
     ],
   );
+  _cachedSampleSnapshotKey = key;
+  _cachedSampleSnapshotValue = snapshot;
+  return snapshot;
 }
 
 class DesktopWidgetPreview extends StatelessWidget {
@@ -273,8 +266,11 @@ class DesktopWidgetPreview extends StatelessWidget {
     required this.style,
     this.snapshot,
     this.useSampleData,
+    this.allowSyncSampleFallback = true,
     this.todayNarrow = false,
     this.nextWide = false,
+    this.previewWidth,
+    this.previewHeight,
     this.now,
     this.systemBrightness = Brightness.light,
   });
@@ -286,8 +282,15 @@ class DesktopWidgetPreview extends StatelessWidget {
   /// 为 `true` 时使用黄金示例数据与 10:40 黄金时钟；为 `false` 时忠实呈现 [snapshot]
   /// 真实状态（含空态/未登录/过期）；为 `null` 时在无快照时自动回退示例数据。
   final bool? useSampleData;
+
+  /// 当 [snapshot] 尚未由后台计算就绪时，是否允许在 UI 线程同步构建示例快照（配置页传 `false` 杜绝 Frame 0 阻塞）。
+  final bool allowSyncSampleFallback;
   final bool todayNarrow;
   final bool nextWide;
+
+  /// 可选显式预览卡片尺寸（dp），省略时按各形态默认桌面栅格比例渲染。
+  final double? previewWidth;
+  final double? previewHeight;
   final DateTime? now;
   final Brightness systemBrightness;
 
@@ -298,7 +301,10 @@ class DesktopWidgetPreview extends StatelessWidget {
         ? (now ?? samplePreviewClock())
         : (now ?? DateTime.now());
     final WidgetSnapshot? data = showSample
-        ? (snapshot ?? buildSampleWidgetSnapshot(reference: effectiveNow))
+        ? (snapshot ??
+              (allowSyncSampleFallback
+                  ? buildSampleWidgetSnapshot(reference: effectiveNow)
+                  : null))
         : snapshot;
     final colors = _PreviewColors.resolve(
       style: style,
@@ -312,19 +318,24 @@ class DesktopWidgetPreview extends StatelessWidget {
         now: effectiveNow,
         colors: colors,
         narrow: todayNarrow,
+        width: previewWidth ?? (todayNarrow ? 176 : 336),
+        height: previewHeight ?? 176,
       ),
       DesktopWidgetKind.week => _WeekPreviewCard(
         style: style,
         snapshot: data,
         now: effectiveNow,
         colors: colors,
+        width: previewWidth ?? 316,
+        height: previewHeight ?? 316,
       ),
       DesktopWidgetKind.next => _NextPreviewCard(
         style: style,
         snapshot: data,
         now: effectiveNow,
         colors: colors,
-        wide: nextWide,
+        width: previewWidth ?? (nextWide ? 336 : 176),
+        height: previewHeight ?? (nextWide ? 76 : 176),
       ),
     };
 
@@ -353,7 +364,6 @@ class _PreviewColors {
   const _PreviewColors({
     required this.isDark,
     required this.surface,
-    required this.border,
     required this.primaryText,
     required this.secondaryText,
     required this.tertiaryText,
@@ -374,13 +384,11 @@ class _PreviewColors {
     required this.neutralFg,
     required this.neutralBg,
     required this.neutralBar,
-    required this.gridLine,
     required this.todayColumnHighlight,
   });
 
   final bool isDark;
   final Color surface;
-  final Color border;
   final Color primaryText;
   final Color secondaryText;
   final Color tertiaryText;
@@ -401,7 +409,6 @@ class _PreviewColors {
   final Color neutralFg;
   final Color neutralBg;
   final Color neutralBar;
-  final Color gridLine;
   final Color todayColumnHighlight;
 
   CourseColor chipColor(int index) => isDark
@@ -436,148 +443,76 @@ class _PreviewColors {
       WidgetThemeMode.system ||
       WidgetThemeMode.dynamic => systemBrightness == Brightness.dark,
     };
-
-    // 与 Android WidgetThemeResolver 保持像素级一致。
-    final Color baseBg;
-    final Color accent;
-    if (style.themeMode == WidgetThemeMode.dynamic) {
-      baseBg = isDark ? const Color(0xFF1C2330) : const Color(0xFFF3F6FC);
-      accent = isDark ? const Color(0xFFAEC6FF) : const Color(0xFF3B66A8);
-    } else {
-      baseBg = isDark ? const Color(0xFF1C1F26) : Colors.white;
-      accent = isDark ? const Color(0xFF9AB4FF) : const Color(0xFF3F5AA6);
-    }
+    final isDynamic = style.themeMode == WidgetThemeMode.dynamic;
+    final baseBg = isDynamic
+        ? (isDark ? const Color(0xFF1C2330) : const Color(0xFFF3F6FC))
+        : (isDark ? const Color(0xFF1C1F26) : Colors.white);
+    final accent = isDynamic
+        ? (isDark ? const Color(0xFFAEC6FF) : const Color(0xFF3B66A8))
+        : (isDark ? const Color(0xFF9AB4FF) : const Color(0xFF3F5AA6));
 
     final opacity = style.backgroundOpacity.clamp(0.0, 1.0);
-    final surface = baseBg.withValues(alpha: opacity);
-
-    // 边框随不透明度平滑淡出，消除 0% → 5% 跳变。
-    final Color border;
-    if (opacity <= 0.01) {
-      border = Colors.transparent;
-    } else {
-      final maxBorderAlpha = (isDark ? 34.0 : 20.0) / 255.0;
-      border = (isDark ? Colors.white : Colors.black).withValues(
-        alpha: maxBorderAlpha * opacity,
-      );
+    final low = ((0.35 - opacity) / 0.35).clamp(0.0, 1.0);
+    Color pick(int lightHex, int darkHex) => Color(isDark ? darkHex : lightHex);
+    Color lerpPair(int lA, int lB, int dA, int dB) =>
+        Color.lerp(pick(lA, dA), pick(lB, dB), low)!;
+    double alphaOf(int lA, int lB, int dA, int dB) {
+      final a = isDark ? dA : lA;
+      final b = isDark ? dB : lB;
+      return (a + (b - a) * low) / 255.0;
     }
 
-    // 低不透明度仅靠纯色提对比保证可读性，严禁文字阴影。
-    final lowOpacityFactor = ((0.35 - opacity) / 0.35).clamp(0.0, 1.0);
-    final primaryText = isDark
-        ? Color.lerp(const Color(0xFFF3F5F8), Colors.white, lowOpacityFactor)!
-        : Color.lerp(
-            const Color(0xFF1A1D24),
-            const Color(0xFF101218),
-            lowOpacityFactor,
-          )!;
-    final secondaryText = isDark
-        ? Color.lerp(
-            const Color(0xFFB4BCC8),
-            const Color(0xFFDDE3EC),
-            lowOpacityFactor,
-          )!
-        : Color.lerp(
-            const Color(0xFF5F6775),
-            const Color(0xFF3A4150),
-            lowOpacityFactor,
-          )!;
-    final tertiaryText = isDark
-        ? Color.lerp(
-            const Color(0xFF8A93A2),
-            const Color(0xFFC2CBD8),
-            lowOpacityFactor,
-          )!
-        : Color.lerp(
-            const Color(0xFF868E9C),
-            const Color(0xFF505868),
-            lowOpacityFactor,
-          )!;
-
-    double lerpAlpha(int a, int b) => (a + (b - a) * lowOpacityFactor) / 255.0;
-
-    final accentBg = accent.withValues(
-      alpha: lerpAlpha(isDark ? 0x36 : 0x22, isDark ? 0x58 : 0x3A),
-    );
-    final ongoingFg = isDark
-        ? const Color(0xFF6EE7B7)
-        : const Color(0xFF0F766E);
-    final ongoingBg = isDark
-        ? const Color(0xFF16382C)
-        : const Color(0xFFE0F5EE);
-    final ongoingRowBg = ongoingFg.withValues(
-      alpha: lerpAlpha(isDark ? 0x22 : 0x16, isDark ? 0x36 : 0x28),
-    );
-    final tomorrowFg = isDark
-        ? const Color(0xFFC4B8FF)
-        : const Color(0xFF5B4BC4);
-    final tomorrowBg = isDark
-        ? const Color(0xFF2B2448)
-        : const Color(0xFFEFEBFD);
-    final examFg = isDark ? const Color(0xFFFFC175) : const Color(0xFFE65100);
-    final examBg = isDark ? const Color(0xFF3E2914) : const Color(0xFFFFF3E0);
-    final examCardBg = examBg.withValues(alpha: lerpAlpha(0xFF, 0xE6));
-    final examRowBg = examFg.withValues(
-      alpha: lerpAlpha(isDark ? 0x24 : 0x18, isDark ? 0x38 : 0x2A),
-    );
-    final rescheduleFg = isDark
-        ? const Color(0xFF7DD3FC)
-        : const Color(0xFF0369A1);
-    final rescheduleBg = isDark
-        ? const Color(0xFF172E42)
-        : const Color(0xFFE0F2FE);
-    final rescheduleDot = isDark
-        ? const Color(0xFF5EEAD4)
-        : const Color(0xFF0D9488);
-    final neutralFg = isDark
-        ? const Color(0xFFB8C0CC)
-        : const Color(0xFF5A6270);
-    final neutralBg = isDark
-        ? const Color(0xFF2C313C)
-        : const Color(0xFFECEFF4);
-    final neutralBar = isDark
-        ? const Color(0xFF64748B)
-        : const Color(0xFF94A3B8);
-    final gridLine = secondaryText.withValues(
-      alpha: lerpAlpha(isDark ? 0x24 : 0x20, isDark ? 0x36 : 0x2C),
-    );
-    final todayColumnHighlight = accent.withValues(
-      alpha: (isDark ? 0x10 : 0x0D) / 255.0,
-    );
+    final ongoingFg = pick(0xFF0F766E, 0xFF6EE7B7);
+    final examFg = pick(0xFFE65100, 0xFFFFC175);
+    final examBg = pick(0xFFFFF3E0, 0xFF3E2914);
 
     return _PreviewColors(
       isDark: isDark,
-      surface: surface,
-      border: border,
-      primaryText: primaryText,
-      secondaryText: secondaryText,
-      tertiaryText: tertiaryText,
+      surface: baseBg.withValues(alpha: opacity),
+      primaryText: lerpPair(0xFF1A1D24, 0xFF101218, 0xFFF3F5F8, 0xFFFFFFFF),
+      secondaryText: lerpPair(0xFF5F6775, 0xFF3A4150, 0xFFB4BCC8, 0xFFDDE3EC),
+      tertiaryText: lerpPair(0xFF868E9C, 0xFF505868, 0xFF8A93A2, 0xFFC2CBD8),
       accent: accent,
-      accentBg: accentBg,
+      accentBg: accent.withValues(alpha: alphaOf(0x22, 0x3A, 0x36, 0x58)),
       ongoingFg: ongoingFg,
-      ongoingBg: ongoingBg,
-      ongoingRowBg: ongoingRowBg,
-      tomorrowFg: tomorrowFg,
-      tomorrowBg: tomorrowBg,
+      ongoingBg: pick(0xFFE0F5EE, 0xFF16382C),
+      ongoingRowBg: ongoingFg.withValues(
+        alpha: alphaOf(0x16, 0x28, 0x22, 0x36),
+      ),
+      tomorrowFg: pick(0xFF5B4BC4, 0xFFC4B8FF),
+      tomorrowBg: pick(0xFFEFEBFD, 0xFF2B2448),
       examFg: examFg,
       examBg: examBg,
-      examCardBg: examCardBg,
-      examRowBg: examRowBg,
-      rescheduleFg: rescheduleFg,
-      rescheduleBg: rescheduleBg,
-      rescheduleDot: rescheduleDot,
-      neutralFg: neutralFg,
-      neutralBg: neutralBg,
-      neutralBar: neutralBar,
-      gridLine: gridLine,
-      todayColumnHighlight: todayColumnHighlight,
+      examCardBg: examBg.withValues(alpha: alphaOf(0xFF, 0xE6, 0xFF, 0xE6)),
+      examRowBg: examFg.withValues(alpha: alphaOf(0x18, 0x2A, 0x24, 0x38)),
+      rescheduleFg: pick(0xFF0369A1, 0xFF7DD3FC),
+      rescheduleBg: pick(0xFFE0F2FE, 0xFF172E42),
+      rescheduleDot: pick(0xFF0D9488, 0xFF5EEAD4),
+      neutralFg: pick(0xFF5A6270, 0xFFB8C0CC),
+      neutralBg: pick(0xFFECEFF4, 0xFF2C313C),
+      neutralBar: pick(0xFF94A3B8, 0xFF64748B),
+      todayColumnHighlight: accent.withValues(
+        alpha: (isDark ? 0x10 : 0x0D) / 255.0,
+      ),
     );
   }
 }
 
-double _cornerClearance(DesktopWidgetStyle style) =>
-    style.backgroundOpacity <= 0.01 ? 0.0 : style.cornerRadius * 0.30;
+TextStyle _monoTimeStyle({
+  required double fontSize,
+  required Color color,
+  FontWeight fontWeight = FontWeight.w700,
+  double? height,
+}) => TextStyle(
+  fontSize: fontSize,
+  fontWeight: fontWeight,
+  fontFamily: 'monospace',
+  fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+  height: height,
+  color: color,
+);
 
+/// 对齐 Android `WidgetBackgroundRenderer.applyCardBackground`：6 档量化圆角、无外描边。
 class _WidgetShellFrame extends StatelessWidget {
   const _WidgetShellFrame({
     required this.style,
@@ -598,13 +533,12 @@ class _WidgetShellFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final hasVisibleCard = style.backgroundOpacity > 0.01;
-    final effectiveRadius = hasVisibleCard
-        ? math.min(style.cornerRadius, math.min(width, height) * 0.5)
+    final radius = hasVisibleCard
+        ? math.min(
+            WidgetPreviewSpec.quantizeCardCornerRadius(style.cornerRadius),
+            math.min(width, height) * 0.5,
+          )
         : 0.0;
-    final innerRadius = hasVisibleCard
-        ? (effectiveRadius - 1).clamp(0.0, 28.0)
-        : 0.0;
-
     final Widget padded = Padding(padding: padding, child: child);
     return Container(
       width: width,
@@ -612,13 +546,12 @@ class _WidgetShellFrame extends StatelessWidget {
       decoration: hasVisibleCard
           ? BoxDecoration(
               color: colors.surface,
-              borderRadius: BorderRadius.circular(effectiveRadius),
-              border: Border.all(color: colors.border, width: 1),
+              borderRadius: BorderRadius.circular(radius),
             )
           : null,
       child: hasVisibleCard
           ? ClipRRect(
-              borderRadius: BorderRadius.circular(innerRadius),
+              borderRadius: BorderRadius.circular(radius),
               child: padded,
             )
           : padded,
@@ -647,12 +580,10 @@ class _PreviewPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final rawFg = colors.pillFg(tone);
     final rawBg = colors.pillBg(tone);
-    final fg = dimmed ? rawFg.withValues(alpha: 0.45) : rawFg;
-    final bg = dimmed ? rawBg.withValues(alpha: rawBg.a * 0.45) : rawBg;
     return Container(
       padding: padding,
       decoration: BoxDecoration(
-        color: bg,
+        color: dimmed ? rawBg.withValues(alpha: rawBg.a * 0.45) : rawBg,
         borderRadius: BorderRadius.circular(6),
       ),
       child: Text(
@@ -663,12 +594,16 @@ class _PreviewPill extends StatelessWidget {
           fontSize: fontSize,
           fontWeight: FontWeight.w700,
           height: 1.15,
-          color: fg,
+          color: dimmed ? rawFg.withValues(alpha: 0.45) : rawFg,
         ),
       ),
     );
   }
 }
+
+// ---------------------------------------------------------------------------
+// 1. 今日课表预览（对齐 TodayWidgetProvider + TodayItemViewBinder）
+// ---------------------------------------------------------------------------
 
 class _TodayPreviewCard extends StatelessWidget {
   const _TodayPreviewCard({
@@ -677,6 +612,8 @@ class _TodayPreviewCard extends StatelessWidget {
     required this.now,
     required this.colors,
     required this.narrow,
+    required this.width,
+    required this.height,
   });
 
   final DesktopWidgetStyle style;
@@ -684,14 +621,16 @@ class _TodayPreviewCard extends StatelessWidget {
   final DateTime now;
   final _PreviewColors colors;
   final bool narrow;
+  final double width;
+  final double height;
 
   @override
   Widget build(BuildContext context) {
     final compact = style.density == WidgetDensity.compact;
     final scale = style.fontScale;
-    final resolved = _resolveTodayForPreview(snapshot, style, now);
+    final vm = _resolveTodayForPreview(snapshot, style, now);
     final hasVisibleCard = style.backgroundOpacity > 0.01;
-    final clearance = _cornerClearance(style);
+    final clearance = WidgetPreviewSpec.cornerClearance(style);
     final sideClearance = hasVisibleCard ? style.cornerRadius * 0.16 : 0.0;
     final baseH = narrow ? (compact ? 4.0 : 4.8) : (compact ? 5.0 : 6.0);
     final baseV = narrow ? (compact ? 5.5 : 7.5) : (compact ? 7.0 : 10.0);
@@ -702,13 +641,11 @@ class _TodayPreviewCard extends StatelessWidget {
         math.max(compact ? 6.0 : 9.0, clearance) + (hasVisibleCard ? 2.5 : 0.0);
     final headerCornerInset = math.max(0.0, weekAlignedHeaderStart - padH);
 
-    // 2×2 窄卡保持 1:1 正方形（176×176），4×2 宽卡同高横拉（336×176），贴近主流桌面栅格比例；
-    // 底部内边距归零，内容直抵 1dp 外描边内缘，彻底去除下方白边。
     return _WidgetShellFrame(
       style: style,
       colors: colors,
-      width: narrow ? 176 : 336,
-      height: 176,
+      width: width,
+      height: height,
       padding: EdgeInsets.fromLTRB(padH, padTop, padH, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -718,10 +655,10 @@ class _TodayPreviewCard extends StatelessWidget {
               padding: EdgeInsets.symmetric(horizontal: headerCornerInset),
               child: Row(
                 children: <Widget>[
-                  if (resolved.badgeText.isNotEmpty) ...<Widget>[
+                  if (vm.badgeText.isNotEmpty) ...<Widget>[
                     _PreviewPill(
-                      label: resolved.badgeText,
-                      tone: resolved.badgeTone,
+                      label: vm.badgeText,
+                      tone: vm.badgeTone,
                       colors: colors,
                       fontSize: (narrow ? 8.5 : 9.2) * scale,
                     ),
@@ -729,22 +666,22 @@ class _TodayPreviewCard extends StatelessWidget {
                   ],
                   Expanded(
                     child: Text(
-                      resolved.headerTitle,
+                      vm.headerTitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: (narrow ? 10.5 : 11.5) * scale,
                         fontWeight: FontWeight.w700,
-                        color: resolved.isTomorrow
+                        color: vm.isTomorrow
                             ? colors.primaryText
                             : colors.accent,
                       ),
                     ),
                   ),
-                  if (resolved.headerRight.isNotEmpty) ...<Widget>[
+                  if (vm.headerRight.isNotEmpty) ...<Widget>[
                     const SizedBox(width: 6),
                     Text(
-                      resolved.headerRight,
+                      vm.headerRight,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -757,12 +694,11 @@ class _TodayPreviewCard extends StatelessWidget {
               ),
             ),
             SizedBox(height: compact ? 3.5 : 5.5),
-          ] else if (resolved.isTomorrow &&
-              resolved.compactCue.isNotEmpty) ...<Widget>[
+          ] else if (vm.isTomorrow && vm.compactCue.isNotEmpty) ...<Widget>[
             Padding(
               padding: EdgeInsets.symmetric(horizontal: headerCornerInset),
               child: _PreviewPill(
-                label: resolved.compactCue,
+                label: vm.compactCue,
                 tone: _PreviewPillTone.tomorrow,
                 colors: colors,
                 fontSize: (narrow ? 8.2 : 8.8) * scale,
@@ -772,25 +708,25 @@ class _TodayPreviewCard extends StatelessWidget {
             const SizedBox(height: 3),
           ],
           Expanded(
-            child: resolved.items.isNotEmpty
+            child: vm.items.isNotEmpty
                 ? ListView.separated(
                     padding: EdgeInsets.only(bottom: listBottomPad),
                     physics: const NeverScrollableScrollPhysics(),
-                    itemCount: resolved.items.length,
+                    itemCount: vm.items.length,
                     separatorBuilder: (_, _) =>
                         SizedBox(height: compact ? 1.5 : 2.5),
                     itemBuilder: (context, i) => _TodayPreviewItemTile(
-                      item: resolved.items[i],
+                      item: vm.items[i],
                       style: style,
                       colors: colors,
                       nowMs: now.millisecondsSinceEpoch,
                       narrow: narrow,
                     ),
                   )
-                : resolved.examBanner != null
+                : vm.examBanner != null
                 ? Center(
                     child: _ExamCountdownRow(
-                      exam: resolved.examBanner!,
+                      exam: vm.examBanner!,
                       style: style,
                       colors: colors,
                       now: now,
@@ -799,7 +735,7 @@ class _TodayPreviewCard extends StatelessWidget {
                   )
                 : Center(
                     child: Text(
-                      resolved.emptyMessage,
+                      vm.emptyMessage,
                       textAlign: TextAlign.center,
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
@@ -840,15 +776,7 @@ class _TodayPreviewItemTile extends StatelessWidget {
     final dimmed =
         finished && style.finishedCourseMode == FinishedCourseMode.dim;
     final chip = colors.chipColor(item.colorIndex);
-
-    final rowHPad = narrow ? 1.5 : 2.0;
-    final rowVPad = narrow ? (compact ? 1.5 : 2.5) : (compact ? 2.0 : 3.0);
-    final barLeftGap = narrow ? 3.5 : 4.0;
-    final barRightGap = narrow ? 4.0 : 4.5;
-
-    final Color? rowBg = ongoing
-        ? (item.isExam ? colors.examRowBg : colors.ongoingRowBg)
-        : null;
+    final meta = _itemSubtitle(item, style);
 
     final startColor = dimmed
         ? colors.primaryText.withValues(alpha: 0.43)
@@ -870,46 +798,38 @@ class _TodayPreviewItemTile extends StatelessWidget {
         ? colors.secondaryText.withValues(alpha: 0.43)
         : colors.secondaryText;
 
-    final metaParts = <String>[
-      if (style.showLocation && item.location.isNotEmpty) item.location,
-      if (item.isExam && style.showLocation && item.seatNumber.isNotEmpty)
-        '${item.seatNumber}座',
-      if (!item.isExam && style.showTeacher && item.teacher.isNotEmpty)
-        item.teacher,
-    ];
-    final tagSize = (narrow ? 7.5 : 8.5) * scale;
-
-    String? tagLabel;
-    _PreviewPillTone? tagTone;
-    var tagDimmed = false;
-    if (item.isExam && ongoing) {
-      tagLabel = '正在考试';
-      tagTone = _PreviewPillTone.exam;
-    } else if (item.isExam) {
-      tagLabel = '考试';
-      tagTone = _PreviewPillTone.exam;
-      tagDimmed = dimmed;
-    } else if (ongoing) {
-      tagLabel = '进行中';
-      tagTone = _PreviewPillTone.ongoing;
-    } else if (item.rescheduled) {
-      tagLabel = '调课';
-      tagTone = _PreviewPillTone.reschedule;
-      tagDimmed = dimmed;
-    }
+    final (
+      String? tagLabel,
+      _PreviewPillTone? tagTone,
+      bool tagDimmed,
+    ) = item.isExam && ongoing
+        ? ('正在考试', _PreviewPillTone.exam, false)
+        : item.isExam
+        ? ('考试', _PreviewPillTone.exam, dimmed)
+        : ongoing
+        ? ('进行中', _PreviewPillTone.ongoing, false)
+        : item.rescheduled
+        ? ('调课', _PreviewPillTone.reschedule, dimmed)
+        : (null, null, false);
 
     final hasTwoLines =
         (style.showTime &&
             item.startLabel.isNotEmpty &&
             item.endLabel.isNotEmpty) ||
-        metaParts.isNotEmpty;
+        meta.isNotEmpty;
     final barHeight =
         (hasTwoLines ? (narrow ? 22.0 : 24.0) : (narrow ? 12.5 : 14.0)) * scale;
 
     return Container(
-      padding: EdgeInsets.symmetric(horizontal: rowHPad, vertical: rowVPad),
-      decoration: rowBg != null
-          ? BoxDecoration(color: rowBg, borderRadius: BorderRadius.circular(10))
+      padding: EdgeInsets.symmetric(
+        horizontal: narrow ? 1.5 : 2.0,
+        vertical: narrow ? (compact ? 1.5 : 2.5) : (compact ? 2.0 : 3.0),
+      ),
+      decoration: ongoing
+          ? BoxDecoration(
+              color: item.isExam ? colors.examRowBg : colors.ongoingRowBg,
+              borderRadius: BorderRadius.circular(10),
+            )
           : null,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
@@ -919,22 +839,16 @@ class _TodayPreviewItemTile extends StatelessWidget {
               width: (narrow ? 34.0 : 37.0) * scale,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: <Widget>[
                   if (item.startLabel.isNotEmpty) ...<Widget>[
                     Text(
                       item.startLabel,
                       maxLines: 1,
-                      style: TextStyle(
+                      style: _monoTimeStyle(
                         fontSize: (narrow ? 9.6 : 10.5) * scale,
-                        fontWeight: FontWeight.w700,
-                        fontFamily: 'monospace',
-                        fontFeatures: const <FontFeature>[
-                          FontFeature.tabularFigures(),
-                        ],
-                        height: 1.15,
                         color: startColor,
+                        height: 1.15,
                       ),
                     ),
                     if (item.endLabel.isNotEmpty) ...<Widget>[
@@ -942,14 +856,11 @@ class _TodayPreviewItemTile extends StatelessWidget {
                       Text(
                         item.endLabel,
                         maxLines: 1,
-                        style: TextStyle(
+                        style: _monoTimeStyle(
                           fontSize: (narrow ? 8.4 : 9.0) * scale,
-                          fontFamily: 'monospace',
-                          fontFeatures: const <FontFeature>[
-                            FontFeature.tabularFigures(),
-                          ],
-                          height: 1.15,
+                          fontWeight: FontWeight.w400,
                           color: endColor,
+                          height: 1.15,
                         ),
                       ),
                     ],
@@ -957,7 +868,7 @@ class _TodayPreviewItemTile extends StatelessWidget {
                 ],
               ),
             ),
-            SizedBox(width: barLeftGap),
+            SizedBox(width: narrow ? 3.5 : 4.0),
           ],
           Container(
             width: 3.0,
@@ -967,11 +878,10 @@ class _TodayPreviewItemTile extends StatelessWidget {
               borderRadius: BorderRadius.circular(1.5),
             ),
           ),
-          SizedBox(width: barRightGap),
+          SizedBox(width: narrow ? 4.0 : 4.5),
           Expanded(
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Row(
@@ -981,7 +891,7 @@ class _TodayPreviewItemTile extends StatelessWidget {
                         label: tagLabel,
                         tone: tagTone,
                         colors: colors,
-                        fontSize: tagSize,
+                        fontSize: (narrow ? 7.5 : 8.5) * scale,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 4,
                           vertical: 1,
@@ -1005,10 +915,10 @@ class _TodayPreviewItemTile extends StatelessWidget {
                     ),
                   ],
                 ),
-                if (metaParts.isNotEmpty) ...<Widget>[
+                if (meta.isNotEmpty) ...<Widget>[
                   const SizedBox(height: 2),
                   Text(
-                    metaParts.join(' · '),
+                    meta,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1054,14 +964,13 @@ class _ExamCountdownRow extends StatelessWidget {
         ? ' · 第${exam.week}周 ${_weekdayName(exam.weekday)}'
         : '';
     final prefix = style.showHeader ? '' : '近期考试 · ';
-    final datePart = _shortMonthDay(exam.dateIso);
-    final timePart = '$datePart ${exam.timeLabel}'.trim();
-    final metaParts = <String>[
+    final timePart = '${_shortMonthDay(exam.dateIso)} ${exam.timeLabel}'.trim();
+    final meta = <String>[
       if (style.showTime && timePart.isNotEmpty) timePart,
       if (style.showLocation && exam.location.isNotEmpty) exam.location,
       if (style.showLocation && exam.seatNumber.isNotEmpty)
         '${exam.seatNumber}座',
-    ];
+    ].join(' · ');
     return Container(
       width: double.infinity,
       padding: EdgeInsets.all(narrow ? 8 : 10),
@@ -1094,10 +1003,10 @@ class _ExamCountdownRow extends StatelessWidget {
               color: colors.primaryText,
             ),
           ),
-          if (metaParts.isNotEmpty) ...<Widget>[
+          if (meta.isNotEmpty) ...<Widget>[
             const SizedBox(height: 3),
             Text(
-              metaParts.join(' · '),
+              meta,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -1112,51 +1021,56 @@ class _ExamCountdownRow extends StatelessWidget {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 2. 本周课表预览（对齐 WeekGridRemoteViewsBuilder，零横网格线 / 同构分栏与扣减）
+// ---------------------------------------------------------------------------
+
 class _WeekPreviewCard extends StatelessWidget {
   const _WeekPreviewCard({
     required this.style,
     required this.snapshot,
     required this.now,
     required this.colors,
+    required this.width,
+    required this.height,
   });
 
   final DesktopWidgetStyle style;
   final WidgetSnapshot? snapshot;
   final DateTime now;
   final _PreviewColors colors;
+  final double width;
+  final double height;
 
   @override
   Widget build(BuildContext context) {
     final compact = style.density == WidgetDensity.compact;
     final scale = style.fontScale;
     final hasVisibleCard = style.backgroundOpacity > 0.01;
-    final clearance = _cornerClearance(style);
+    final clearance = WidgetPreviewSpec.cornerClearance(style);
     final padX = math.max(compact ? 6.0 : 9.0, clearance);
     final padTop = math.max(compact ? 5.5 : 8.5, clearance);
     final padBottom = hasVisibleCard ? math.max(4.0, clearance * 0.55) : 0.0;
-    final resolved = _resolveWeekForPreview(snapshot, style, now);
+    final vm = _resolveWeekForPreview(snapshot, style, now);
 
-    if (!resolved.signedIn ||
-        resolved.isStale ||
-        resolved.isTermEnded ||
-        resolved.weekPlan == null) {
-      final titleText = !resolved.signedIn
+    if (!vm.signedIn || vm.isStale || vm.isTermEnded || vm.weekPlan == null) {
+      final titleText = !vm.signedIn
           ? '轻触打开青科课表通登录'
-          : resolved.isStale
+          : vm.isStale
           ? '课表数据已过期'
-          : resolved.isTermEnded
+          : vm.isTermEnded
           ? '本学期课程已结束'
           : '当前周暂无课表';
-      final subText = resolved.isStale
+      final subText = vm.isStale
           ? '轻触打开青科课表通自动刷新'
-          : resolved.isTermEnded
+          : vm.isTermEnded
           ? '切换新学期课表后自动展示'
           : '课表同步后自动展示整周网格';
       return _WidgetShellFrame(
         style: style,
         colors: colors,
-        width: 316,
-        height: 316,
+        width: width,
+        height: height,
         padding: EdgeInsets.fromLTRB(padX, padTop, padX, padBottom),
         child: Center(
           child: Column(
@@ -1186,28 +1100,33 @@ class _WeekPreviewCard extends StatelessWidget {
       );
     }
 
-    final weekPlan = resolved.weekPlan!;
-    final dayCount = resolved.showWeekend ? 7 : 5;
-    final maxSection = weekPlan.maxSection.clamp(6, 14);
-    // 节次轴宽度随字号动态适配，120% 字号下两位数节次（10-12）绝不裁切。
-    final axisWidth = style.showTime
-        ? math.max(compact ? 16.0 : 19.0, 14.5 * scale + 5.5)
-        : 0.0;
-    final headerLeftPad = hasVisibleCard ? 2.5 : 0.0;
+    final weekPlan = vm.weekPlan!;
+    final dayCount = vm.showWeekend ? 7 : 5;
+    final maxSection = weekPlan.maxSection.clamp(
+      WidgetPreviewSpec.minWeekSection,
+      WidgetPreviewSpec.maxWeekSpan,
+    );
+    final axisWidth = WidgetPreviewSpec.weekAxisWidth(style.showTime, scale);
+    final hasVisibleBlock = weekPlan.blocks.any(
+      (b) =>
+          b.day >= 1 &&
+          b.day <= dayCount &&
+          b.startPeriod >= 1 &&
+          b.startPeriod <= maxSection,
+    );
 
-    // 4×4 整周网格保持 1:1 正方形（316×316），可见卡片底部保留圆角安全内边距以对齐原生端。
     return _WidgetShellFrame(
       style: style,
       colors: colors,
-      width: 316,
-      height: 316,
+      width: width,
+      height: height,
       padding: EdgeInsets.fromLTRB(padX, padTop, padX, padBottom),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           if (style.showHeader) ...<Widget>[
             Padding(
-              padding: EdgeInsets.only(left: headerLeftPad),
+              padding: EdgeInsets.only(left: hasVisibleCard ? 2.5 : 0.0),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.baseline,
                 textBaseline: TextBaseline.alphabetic,
@@ -1221,11 +1140,11 @@ class _WeekPreviewCard extends StatelessWidget {
                       color: colors.accent,
                     ),
                   ),
-                  if (resolved.dateRange.isNotEmpty) ...<Widget>[
+                  if (vm.dateRange.isNotEmpty) ...<Widget>[
                     const SizedBox(width: 6),
                     Flexible(
                       child: Text(
-                        resolved.dateRange,
+                        vm.dateRange,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -1246,34 +1165,11 @@ class _WeekPreviewCard extends StatelessWidget {
               for (var d = 1; d <= dayCount; d++)
                 Expanded(
                   child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 1.5,
-                      ),
-                      decoration:
-                          resolved.isCurrentWeek && d == resolved.todayWeekday
-                          ? BoxDecoration(
-                              color: colors.accentBg,
-                              borderRadius: BorderRadius.circular(4.5),
-                            )
-                          : null,
-                      child: Text(
-                        _shortWeekday(d),
-                        style: TextStyle(
-                          fontSize: 8.8 * scale,
-                          fontWeight:
-                              resolved.isCurrentWeek &&
-                                  d == resolved.todayWeekday
-                              ? FontWeight.w700
-                              : FontWeight.w500,
-                          color:
-                              resolved.isCurrentWeek &&
-                                  d == resolved.todayWeekday
-                              ? colors.accent
-                              : colors.secondaryText,
-                        ),
-                      ),
+                    child: _WeekDayHeaderCell(
+                      label: _shortWeekday(d),
+                      isToday: vm.isCurrentWeek && d == vm.todayWeekday,
+                      scale: scale,
+                      colors: colors,
                     ),
                   ),
                 ),
@@ -1281,129 +1177,173 @@ class _WeekPreviewCard extends StatelessWidget {
           ),
           const SizedBox(height: 2.5),
           Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final colWidth = (constraints.maxWidth - axisWidth) / dayCount;
-                final rowHeight = constraints.maxHeight / maxSection;
-                return Stack(
-                  children: <Widget>[
-                    if (resolved.isCurrentWeek &&
-                        resolved.todayWeekday >= 1 &&
-                        resolved.todayWeekday <= dayCount)
-                      Positioned(
-                        left:
-                            axisWidth +
-                            (resolved.todayWeekday - 1) * colWidth +
-                            0.5,
-                        width: math.max(0.0, colWidth - 1.0),
-                        top: 0,
-                        bottom: 0,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: colors.todayColumnHighlight,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                        ),
+            child: !hasVisibleBlock
+                ? Center(
+                    child: Text(
+                      weekPlan.blocks.isEmpty ? '本周无课，好好休息' : '工作日无课，周末有安排',
+                      style: TextStyle(
+                        fontSize: 11.5 * scale,
+                        color: colors.secondaryText,
                       ),
-                    for (var p = 1; p <= maxSection; p++)
-                      Positioned(
-                        left: axisWidth,
-                        right: 0,
-                        top: (p - 1) * rowHeight,
-                        child: Container(height: 0.5, color: colors.gridLine),
-                      ),
-                    if (style.showTime)
-                      for (var p = 1; p <= maxSection; p++)
-                        Positioned(
-                          left: 0,
-                          width: axisWidth - 1,
-                          top: (p - 1) * rowHeight,
-                          height: rowHeight,
-                          child: Center(
-                            child: Text(
-                              '$p',
-                              textAlign: TextAlign.center,
-                              maxLines: 1,
-                              style: TextStyle(
-                                fontSize: 8.0 * scale,
-                                color: colors.secondaryText,
-                              ),
-                            ),
-                          ),
-                        ),
-                    if (!weekPlan.blocks.any(
-                      (b) =>
-                          b.day >= 1 &&
-                          b.day <= dayCount &&
-                          b.startPeriod >= 1 &&
-                          b.startPeriod <= maxSection,
-                    ))
-                      Positioned(
-                        left: axisWidth,
-                        right: 0,
-                        top: 0,
-                        bottom: 0,
-                        child: Center(
-                          child: Text(
-                            weekPlan.blocks.isEmpty
-                                ? '本周无课，好好休息'
-                                : '工作日无课，周末有安排',
-                            style: TextStyle(
-                              fontSize: 11.5 * scale,
-                              color: colors.secondaryText,
-                            ),
-                          ),
-                        ),
-                      )
-                    else
-                      for (final block in weekPlan.blocks)
-                        if (block.day <= dayCount &&
-                            block.startPeriod <= maxSection)
-                          Positioned(
-                            left:
-                                axisWidth +
-                                (block.day - 1) * colWidth +
-                                (block.conflictIndex *
-                                    (colWidth / block.conflictTotal)) +
-                                (compact ? 0.9 : 1.2),
-                            width: math.max(
-                              0.0,
-                              (colWidth / block.conflictTotal) -
-                                  (compact ? 1.8 : 2.4),
-                            ),
-                            top:
-                                (block.startPeriod - 1) * rowHeight +
-                                (compact ? 0.9 : 1.2),
-                            height: math.max(
-                              0.0,
-                              ((block.endPeriod.clamp(
-                                            block.startPeriod,
-                                            maxSection,
-                                          ) -
-                                          block.startPeriod +
-                                          1) *
-                                      rowHeight) -
-                                  (compact ? 1.8 : 2.4),
-                            ),
-                            child: _WeekPreviewBlockTile(
-                              block: block,
-                              style: style,
-                              chip: block.isExam
-                                  ? CourseColor(
-                                      colors.examCardBg,
-                                      colors.examFg,
-                                    )
-                                  : colors.chipColor(block.colorIndex),
-                              compact: compact,
-                              rescheduleDotColor: colors.rescheduleDot,
-                            ),
-                          ),
-                  ],
-                );
-              },
-            ),
+                    ),
+                  )
+                : LayoutBuilder(
+                    builder: (context, constraints) => _buildGridBody(
+                      constraints: constraints,
+                      weekPlan: weekPlan,
+                      vm: vm,
+                      dayCount: dayCount,
+                      maxSection: maxSection,
+                      axisWidth: axisWidth,
+                      compact: compact,
+                      scale: scale,
+                    ),
+                  ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildGridBody({
+    required BoxConstraints constraints,
+    required WidgetWeekPlan weekPlan,
+    required _WeekVm vm,
+    required int dayCount,
+    required int maxSection,
+    required double axisWidth,
+    required bool compact,
+    required double scale,
+  }) {
+    final colWidth = (constraints.maxWidth - axisWidth) / dayCount;
+    final rowHeight = constraints.maxHeight / maxSection;
+    const outer = WidgetPreviewSpec.blockOuterPad;
+
+    final byDay = List<List<WidgetWeekBlock>>.generate(
+      dayCount + 1,
+      (_) => <WidgetWeekBlock>[],
+    );
+    for (final block in weekPlan.blocks) {
+      if (block.day >= 1 &&
+          block.day <= dayCount &&
+          block.startPeriod >= 1 &&
+          block.startPeriod <= maxSection) {
+        byDay[block.day].add(block);
+      }
+    }
+
+    final positionedBlocks = <Widget>[];
+    for (var d = 1; d <= dayCount; d++) {
+      final clusters = WidgetPreviewSpec.buildWeekDayClusters(
+        byDay[d],
+        maxSection,
+      );
+      final dayLeft = axisWidth + (d - 1) * colWidth;
+      for (final cluster in clusters) {
+        final lanes = cluster.blocks.length == 1
+            ? <List<WidgetWeekBlock>>[cluster.blocks]
+            : WidgetPreviewSpec.buildConflictLanes(cluster.blocks, maxSection);
+        final laneCount = math.max(1, lanes.length);
+        final laneWidth = colWidth / laneCount;
+        for (var laneIdx = 0; laneIdx < lanes.length; laneIdx++) {
+          for (final block in lanes[laneIdx]) {
+            final bStart = block.startPeriod.clamp(1, maxSection);
+            final bEnd = block.endPeriod.clamp(bStart, maxSection);
+            final span = bEnd - bStart + 1;
+            positionedBlocks.add(
+              Positioned(
+                left: dayLeft + laneIdx * laneWidth + outer,
+                width: math.max(0.0, laneWidth - outer * 2),
+                top: (bStart - 1) * rowHeight + outer,
+                height: math.max(0.0, span * rowHeight - outer * 2),
+                child: _WeekPreviewBlockTile(
+                  block: block,
+                  style: style,
+                  chip: block.isExam
+                      ? CourseColor(colors.examCardBg, colors.examFg)
+                      : colors.chipColor(block.colorIndex),
+                  compact: compact,
+                  rescheduleDotColor: colors.rescheduleDot,
+                ),
+              ),
+            );
+          }
+        }
+      }
+    }
+
+    return Stack(
+      children: <Widget>[
+        if (vm.isCurrentWeek &&
+            vm.todayWeekday >= 1 &&
+            vm.todayWeekday <= dayCount)
+          Positioned(
+            left: axisWidth + (vm.todayWeekday - 1) * colWidth,
+            width: math.max(0.0, colWidth),
+            top: 0,
+            bottom: 0,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: colors.todayColumnHighlight,
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+          ),
+        if (style.showTime)
+          for (var p = 1; p <= maxSection; p++)
+            Positioned(
+              left: 0,
+              width: axisWidth,
+              top: (p - 1) * rowHeight,
+              height: rowHeight,
+              child: Center(
+                child: Text(
+                  '$p',
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 8.0 * scale,
+                    color: colors.secondaryText,
+                  ),
+                ),
+              ),
+            ),
+        ...positionedBlocks,
+      ],
+    );
+  }
+}
+
+class _WeekDayHeaderCell extends StatelessWidget {
+  const _WeekDayHeaderCell({
+    required this.label,
+    required this.isToday,
+    required this.scale,
+    required this.colors,
+  });
+
+  final String label;
+  final bool isToday;
+  final double scale;
+  final _PreviewColors colors;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
+      decoration: isToday
+          ? BoxDecoration(
+              color: colors.accentBg,
+              borderRadius: BorderRadius.circular(4.5),
+            )
+          : null,
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 8.8 * scale,
+          fontWeight: isToday ? FontWeight.w700 : FontWeight.w500,
+          color: isToday ? colors.accent : colors.secondaryText,
+        ),
       ),
     );
   }
@@ -1432,7 +1372,7 @@ class _WeekPreviewBlockTile extends StatelessWidget {
       TextStyle(
         fontSize: (compact ? 8.0 : 8.8) * scale,
         height: 1.12,
-        fontWeight: FontWeight.w600,
+        fontWeight: FontWeight.w700,
         letterSpacing: 0,
         color: chip.foreground,
       ),
@@ -1442,7 +1382,7 @@ class _WeekPreviewBlockTile extends StatelessWidget {
         fontSize: (compact ? 6.8 : 7.4) * scale,
         height: 1.10,
         letterSpacing: 0,
-        color: chip.foreground.withValues(alpha: 0.74),
+        color: chip.foreground.withValues(alpha: 0xBD / 255.0),
       ),
     );
     final locationStyle = baseStyle.merge(
@@ -1450,7 +1390,7 @@ class _WeekPreviewBlockTile extends StatelessWidget {
         fontSize: (compact ? 6.8 : 7.4) * scale,
         height: 1.10,
         letterSpacing: 0,
-        color: chip.foreground.withValues(alpha: 0.78),
+        color: chip.foreground.withValues(alpha: 0xCB / 255.0),
       ),
     );
 
@@ -1461,21 +1401,19 @@ class _WeekPreviewBlockTile extends StatelessWidget {
         ? block.teacher.trim()
         : (style.showTeacher ? block.teacher.trim() : '');
     final locationText = style.showLocation ? block.location.trim() : '';
-    final pad = compact ? 1.6 : 2.2;
-    final fieldGap = compact ? 0.8 : 1.2;
+    const fieldGap = WidgetPreviewSpec.blockFieldGap;
 
     return Stack(
       children: <Widget>[
         Positioned.fill(
           child: Container(
-            padding: EdgeInsets.all(pad),
+            padding: const EdgeInsets.symmetric(
+              horizontal: WidgetPreviewSpec.blockInnerPadH,
+              vertical: WidgetPreviewSpec.blockInnerPadV,
+            ),
             decoration: BoxDecoration(
               color: chip.background,
               borderRadius: BorderRadius.circular(5.5),
-              border: Border.all(
-                color: chip.foreground.withValues(alpha: 0.18),
-                width: 0.7,
-              ),
             ),
             child: LayoutBuilder(
               builder: (context, constraints) {
@@ -1508,7 +1446,7 @@ class _WeekPreviewBlockTile extends StatelessWidget {
                               style: titleStyle,
                             ),
                           if (plan.teacherLines > 0) ...<Widget>[
-                            SizedBox(height: fieldGap),
+                            const SizedBox(height: fieldGap),
                             Text(
                               teacherText,
                               maxLines: plan.teacherLines,
@@ -1518,7 +1456,7 @@ class _WeekPreviewBlockTile extends StatelessWidget {
                             ),
                           ],
                           if (plan.locationLines > 0) ...<Widget>[
-                            SizedBox(height: fieldGap),
+                            const SizedBox(height: fieldGap),
                             Text(
                               locationText,
                               maxLines: plan.locationLines,
@@ -1541,8 +1479,8 @@ class _WeekPreviewBlockTile extends StatelessWidget {
             top: 2,
             right: 2,
             child: Container(
-              width: 4.2,
-              height: 4.2,
+              width: 4.0,
+              height: 4.0,
               decoration: BoxDecoration(
                 color: rescheduleDotColor,
                 shape: BoxShape.circle,
@@ -1590,8 +1528,11 @@ final _previewPlanCache =
     return (titleLines: 0, teacherLines: 0, locationLines: 0);
   }
 
-  ({int lines, double lineH}) measureAll(String text, TextStyle style) {
-    if (text.isEmpty) return (lines: 0, lineH: 0);
+  ({int lines, double lineH, double totalH}) measureAll(
+    String text,
+    TextStyle style,
+  ) {
+    if (text.isEmpty) return (lines: 0, lineH: 0, totalH: 0);
     final p = TextPainter(
       text: TextSpan(text: text, style: style),
       textAlign: TextAlign.center,
@@ -1599,44 +1540,78 @@ final _previewPlanCache =
       textScaler: scaler,
     )..layout(maxWidth: width);
     final lines = math.max(1, p.computeLineMetrics().length);
-    final lineH = p.height / lines;
+    final totalH = p.height;
     p.dispose();
-    return (lines: lines, lineH: lineH);
-  }
-
-  double fieldH(String text, TextStyle style, int maxLines) {
-    if (text.isEmpty || maxLines <= 0) return 0;
-    final p = TextPainter(
-      text: TextSpan(text: text, style: style),
-      textAlign: TextAlign.center,
-      textDirection: textDirection,
-      textScaler: scaler,
-      maxLines: maxLines,
-      ellipsis: '…',
-    )..layout(maxWidth: width);
-    final h = p.height;
-    p.dispose();
-    return h;
+    return (lines: lines, lineH: totalH / lines, totalH: totalH);
   }
 
   final titleM = measureAll(titleText, titleStyle);
   final teacherM = measureAll(teacherText, detailStyle);
   final locationM = measureAll(locationText, detailStyle);
 
+  final titleHCache = <int, double>{};
+  final teacherHCache = <int, double>{};
+  final locationHCache = <int, double>{};
+
+  double fieldH(
+    String text,
+    TextStyle style,
+    int maxLines,
+    int needed,
+    double fullH,
+    Map<int, double> cache,
+  ) {
+    if (text.isEmpty || maxLines <= 0) return 0;
+    if (maxLines >= needed) return fullH;
+    return cache.putIfAbsent(maxLines, () {
+      final p = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textAlign: TextAlign.center,
+        textDirection: textDirection,
+        textScaler: scaler,
+        maxLines: maxLines,
+        ellipsis: '…',
+      )..layout(maxWidth: width);
+      final h = p.height;
+      p.dispose();
+      return h;
+    });
+  }
+
   var titleLines = titleM.lines;
   var teacherLines = teacherM.lines;
   var locationLines = locationM.lines;
 
   double used() {
-    final fields = <int>[
-      titleLines,
-      teacherLines,
-      locationLines,
-    ].where((n) => n > 0).length;
+    final fields =
+        (titleLines > 0 ? 1 : 0) +
+        (teacherLines > 0 ? 1 : 0) +
+        (locationLines > 0 ? 1 : 0);
     final gaps = fields > 1 ? fields - 1 : 0;
-    return fieldH(titleText, titleStyle, titleLines) +
-        fieldH(teacherText, detailStyle, teacherLines) +
-        fieldH(locationText, detailStyle, locationLines) +
+    return fieldH(
+          titleText,
+          titleStyle,
+          titleLines,
+          titleM.lines,
+          titleM.totalH,
+          titleHCache,
+        ) +
+        fieldH(
+          teacherText,
+          detailStyle,
+          teacherLines,
+          teacherM.lines,
+          teacherM.totalH,
+          teacherHCache,
+        ) +
+        fieldH(
+          locationText,
+          detailStyle,
+          locationLines,
+          locationM.lines,
+          locationM.totalH,
+          locationHCache,
+        ) +
         gaps * fieldGap;
   }
 
@@ -1710,28 +1685,137 @@ final _previewPlanCache =
   return result;
 }
 
+// ---------------------------------------------------------------------------
+// 3. 下一节课预览（对齐 NextClassWidgetProvider.resolveLayoutSpec 全部断点）
+// ---------------------------------------------------------------------------
+
+class _NextLayoutSpec {
+  const _NextLayoutSpec({
+    required this.isStrip,
+    required this.isUltraCompactStrip,
+    required this.padH,
+    required this.padV,
+    required this.pillHPad,
+    required this.pillVPad,
+    required this.badgeSize,
+    required this.titleSize,
+    required this.timeSize,
+    required this.subtitleSize,
+    required this.badgeText,
+    required this.stripTimeText,
+  });
+
+  final bool isStrip;
+  final bool isUltraCompactStrip;
+  final double padH;
+  final double padV;
+  final double pillHPad;
+  final double pillVPad;
+  final double badgeSize;
+  final double titleSize;
+  final double timeSize;
+  final double subtitleSize;
+  final String badgeText;
+  final String stripTimeText;
+
+  factory _NextLayoutSpec.resolve({
+    required double width,
+    required double height,
+    required DesktopWidgetStyle style,
+    required _NextVm vm,
+  }) {
+    final isStrip = height < 100;
+    final isUltraCompactStrip = isStrip && width < 195;
+    final isSpaciousTall = !isStrip && width >= 220;
+    final scale = style.fontScale;
+    final clearance = WidgetPreviewSpec.cornerClearance(style);
+
+    final double padH;
+    final double padV;
+    if (isStrip) {
+      final stripCornerH = style.backgroundOpacity <= 0.01
+          ? 0.0
+          : style.cornerRadius * 0.45;
+      padH = math.max(isUltraCompactStrip ? 9.0 : 12.0, stripCornerH);
+      padV = height < 60 ? 4.0 : 6.0;
+    } else {
+      padH = math.max(isSpaciousTall ? 14.0 : 12.0, clearance + 2.0);
+      padV = math.max(height < 130 ? 8.5 : 11.0, clearance + 1.0);
+    }
+
+    String stripTime = '';
+    if (isStrip && style.showTime) {
+      if (vm.dateHint.isNotEmpty && vm.timeText.isNotEmpty) {
+        final md = vm.dateHint.split(' ').first;
+        final startHm = vm.timeText.split('-').first;
+        stripTime = isUltraCompactStrip ? md : '$md $startHm';
+      } else if (width < 170 && vm.timeText.contains('-')) {
+        stripTime = vm.timeText.split('-').first;
+      } else {
+        stripTime = vm.timeText;
+      }
+    }
+
+    return _NextLayoutSpec(
+      isStrip: isStrip,
+      isUltraCompactStrip: isUltraCompactStrip,
+      padH: padH,
+      padV: padV,
+      pillHPad: isUltraCompactStrip ? 5.0 : (isStrip ? 6.0 : 7.0),
+      pillVPad: isStrip ? 1.5 : 2.0,
+      badgeSize: (isUltraCompactStrip ? 8.5 : (isStrip ? 9.0 : 9.5)) * scale,
+      titleSize:
+          (isUltraCompactStrip
+              ? 11.5
+              : isStrip
+              ? 13.0
+              : isSpaciousTall
+              ? 15.0
+              : 13.8) *
+          scale,
+      timeSize:
+          (isUltraCompactStrip
+              ? 9.5
+              : isStrip
+              ? 11.0
+              : isSpaciousTall
+              ? 12.5
+              : 11.8) *
+          scale,
+      subtitleSize: (isUltraCompactStrip ? 9.5 : 10.5) * scale,
+      badgeText: isUltraCompactStrip ? vm.shortBadge : vm.badge,
+      stripTimeText: stripTime,
+    );
+  }
+}
+
 class _NextPreviewCard extends StatelessWidget {
   const _NextPreviewCard({
     required this.style,
     required this.snapshot,
     required this.now,
     required this.colors,
-    required this.wide,
+    required this.width,
+    required this.height,
   });
 
   final DesktopWidgetStyle style;
   final WidgetSnapshot? snapshot;
   final DateTime now;
   final _PreviewColors colors;
-  final bool wide;
+  final double width;
+  final double height;
 
   @override
   Widget build(BuildContext context) {
-    final scale = style.fontScale;
-    final nextInfo = _resolveNextForPreview(snapshot, style, now);
-    final clearance = _cornerClearance(style);
-
-    final pillTone = switch (nextInfo.statusKind) {
+    final vm = _resolveNextForPreview(snapshot, style, now);
+    final spec = _NextLayoutSpec.resolve(
+      width: width,
+      height: height,
+      style: style,
+      vm: vm,
+    );
+    final pillTone = switch (vm.statusKind) {
       _PreviewNextStatusKind.ongoing => _PreviewPillTone.ongoing,
       _PreviewNextStatusKind.today => _PreviewPillTone.accent,
       _PreviewNextStatusKind.tomorrow => _PreviewPillTone.tomorrow,
@@ -1741,12 +1825,12 @@ class _NextPreviewCard extends StatelessWidget {
       _PreviewNextStatusKind.signedOut ||
       _PreviewNextStatusKind.stale => _PreviewPillTone.neutral,
     };
-    final barColor = !nextInfo.hasCourseAccent
+    final barColor = !vm.hasCourseAccent
         ? colors.neutralBar
-        : nextInfo.isExam
+        : vm.isExam
         ? colors.examFg
-        : colors.chipColor(nextInfo.colorIndex).foreground;
-    final timeColor = switch (nextInfo.statusKind) {
+        : colors.chipColor(vm.colorIndex).foreground;
+    final timeColor = switch (vm.statusKind) {
       _PreviewNextStatusKind.ongoing => colors.ongoingFg,
       _PreviewNextStatusKind.examOngoing ||
       _PreviewNextStatusKind.examUpcoming => colors.examFg,
@@ -1754,23 +1838,16 @@ class _NextPreviewCard extends StatelessWidget {
       _ => colors.accent,
     };
 
-    if (wide) {
-      final stripCornerH = style.backgroundOpacity <= 0.01
-          ? 0.0
-          : style.cornerRadius * 0.45;
-      final padH = math.max(12.0, stripCornerH);
-      final stripTime = !style.showTime
-          ? ''
-          : (nextInfo.dateHint.isNotEmpty && nextInfo.timeText.isNotEmpty)
-          ? '${nextInfo.dateHint.split(' ').first} ${nextInfo.timeText.split('-').first}'
-          : nextInfo.timeText;
-
+    if (spec.isStrip) {
       return _WidgetShellFrame(
         style: style,
         colors: colors,
-        width: 336,
-        height: 76,
-        padding: EdgeInsets.symmetric(horizontal: padH, vertical: 6),
+        width: width,
+        height: height,
+        padding: EdgeInsets.symmetric(
+          horizontal: spec.padH,
+          vertical: spec.padV,
+        ),
         child: Center(
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
@@ -1782,7 +1859,7 @@ class _NextPreviewCard extends StatelessWidget {
                     children: <Widget>[
                       Container(
                         width: 3.5,
-                        margin: const EdgeInsets.symmetric(vertical: 2),
+                        margin: const EdgeInsets.symmetric(vertical: 1.5),
                         decoration: BoxDecoration(
                           color: barColor,
                           borderRadius: BorderRadius.circular(1.75),
@@ -1795,24 +1872,24 @@ class _NextPreviewCard extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
                             Text(
-                              nextInfo.title,
+                              vm.title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 13.0 * scale,
+                                fontSize: spec.titleSize,
                                 fontWeight: FontWeight.w700,
                                 height: 1.2,
                                 color: colors.primaryText,
                               ),
                             ),
-                            if (nextInfo.subtitle.isNotEmpty) ...<Widget>[
-                              const SizedBox(height: 2),
+                            if (vm.subtitle.isNotEmpty) ...<Widget>[
+                              const SizedBox(height: 2.5),
                               Text(
-                                nextInfo.subtitle,
+                                vm.subtitle,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 10.5 * scale,
+                                  fontSize: spec.subtitleSize,
                                   height: 1.15,
                                   color: colors.secondaryText,
                                 ),
@@ -1825,35 +1902,30 @@ class _NextPreviewCard extends StatelessWidget {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: <Widget>[
                   _PreviewPill(
-                    label: nextInfo.badge,
+                    label: spec.badgeText,
                     tone: pillTone,
                     colors: colors,
-                    fontSize: 9.0 * scale,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 1.5,
+                    fontSize: spec.badgeSize,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: spec.pillHPad,
+                      vertical: spec.pillVPad,
                     ),
                   ),
-                  if (stripTime.isNotEmpty) ...<Widget>[
+                  if (spec.stripTimeText.isNotEmpty) ...<Widget>[
                     const SizedBox(height: 3),
                     Text(
-                      stripTime,
+                      spec.stripTimeText,
                       maxLines: 1,
-                      style: TextStyle(
-                        fontSize: 11.0 * scale,
-                        fontWeight: FontWeight.w700,
-                        fontFamily: 'monospace',
-                        fontFeatures: const <FontFeature>[
-                          FontFeature.tabularFigures(),
-                        ],
-                        height: 1.15,
+                      style: _monoTimeStyle(
+                        fontSize: spec.timeSize,
                         color: timeColor,
+                        height: 1.15,
                       ),
                     ),
                   ],
@@ -1865,15 +1937,12 @@ class _NextPreviewCard extends StatelessWidget {
       );
     }
 
-    final padH = math.max(12.0, clearance + 2.0);
-    final padV = math.max(11.0, clearance + 1.0);
-    // 2×2 卡片保持 1:1 正方形（176×176），与桌面真实栅格比例一致。
     return _WidgetShellFrame(
       style: style,
       colors: colors,
-      width: 176,
-      height: 176,
-      padding: EdgeInsets.symmetric(horizontal: padH, vertical: padV),
+      width: width,
+      height: height,
+      padding: EdgeInsets.symmetric(horizontal: spec.padH, vertical: spec.padV),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1881,22 +1950,25 @@ class _NextPreviewCard extends StatelessWidget {
           Row(
             children: <Widget>[
               _PreviewPill(
-                label: nextInfo.badge,
+                label: spec.badgeText,
                 tone: pillTone,
                 colors: colors,
-                fontSize: 9.5 * scale,
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                fontSize: spec.badgeSize,
+                padding: EdgeInsets.symmetric(
+                  horizontal: spec.pillHPad,
+                  vertical: spec.pillVPad,
+                ),
               ),
-              if (nextInfo.dateHint.isNotEmpty) ...<Widget>[
+              if (vm.dateHint.isNotEmpty) ...<Widget>[
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    nextInfo.dateHint,
+                    vm.dateHint,
                     maxLines: 1,
                     textAlign: TextAlign.right,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 9.5 * scale,
+                      fontSize: 9.5 * style.fontScale,
                       color: colors.secondaryText,
                     ),
                   ),
@@ -1920,11 +1992,11 @@ class _NextPreviewCard extends StatelessWidget {
                 const SizedBox(width: 7),
                 Expanded(
                   child: Text(
-                    nextInfo.title,
+                    vm.title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 13.8 * scale,
+                      fontSize: spec.titleSize,
                       fontWeight: FontWeight.w700,
                       height: 1.15,
                       color: colors.primaryText,
@@ -1934,29 +2006,23 @@ class _NextPreviewCard extends StatelessWidget {
               ],
             ),
           ),
-          if (style.showTime && nextInfo.timeText.isNotEmpty) ...<Widget>[
+          if (style.showTime && vm.timeText.isNotEmpty) ...<Widget>[
             const SizedBox(height: 5),
             Text(
-              nextInfo.timeText,
+              vm.timeText,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11.8 * scale,
-                fontWeight: FontWeight.w700,
-                fontFamily: 'monospace',
-                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
-                color: timeColor,
-              ),
+              style: _monoTimeStyle(fontSize: spec.timeSize, color: timeColor),
             ),
           ],
-          if (nextInfo.subtitle.isNotEmpty) ...<Widget>[
+          if (vm.subtitle.isNotEmpty) ...<Widget>[
             const SizedBox(height: 2.5),
             Text(
-              nextInfo.subtitle,
+              vm.subtitle,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 10.5 * scale,
+                fontSize: spec.subtitleSize,
                 color: colors.secondaryText,
               ),
             ),
@@ -1967,66 +2033,117 @@ class _NextPreviewCard extends StatelessWidget {
   }
 }
 
-({
-  bool signedIn,
-  bool isStale,
-  bool isTomorrow,
-  String badgeText,
-  _PreviewPillTone badgeTone,
-  String headerTitle,
-  String headerRight,
-  String compactCue,
-  List<WidgetTimelineItem> items,
-  WidgetUpcomingExam? examBanner,
-  String emptyMessage,
-})
-_resolveTodayForPreview(
+// ---------------------------------------------------------------------------
+// 4. 视图模型解析（与 Android WidgetContentResolver.kt 1:1 同构）
+// ---------------------------------------------------------------------------
+
+class _TodayVm {
+  const _TodayVm({
+    this.signedIn = true,
+    this.isStale = false,
+    this.isTomorrow = false,
+    this.badgeText = '',
+    this.badgeTone = _PreviewPillTone.accent,
+    this.headerTitle = '',
+    this.headerRight = '',
+    this.compactCue = '',
+    this.items = const <WidgetTimelineItem>[],
+    this.examBanner,
+    this.emptyMessage = '',
+  });
+
+  final bool signedIn;
+  final bool isStale;
+  final bool isTomorrow;
+  final String badgeText;
+  final _PreviewPillTone badgeTone;
+  final String headerTitle;
+  final String headerRight;
+  final String compactCue;
+  final List<WidgetTimelineItem> items;
+  final WidgetUpcomingExam? examBanner;
+  final String emptyMessage;
+}
+
+class _NextVm {
+  const _NextVm({
+    required this.statusKind,
+    required this.badge,
+    required this.shortBadge,
+    required this.title,
+    this.timeText = '',
+    this.dateHint = '',
+    this.subtitle = '',
+    this.colorIndex = -1,
+    this.isExam = false,
+    this.hasCourseAccent = false,
+  });
+
+  final _PreviewNextStatusKind statusKind;
+  final String badge;
+  final String shortBadge;
+  final String title;
+  final String timeText;
+  final String dateHint;
+  final String subtitle;
+  final int colorIndex;
+  final bool isExam;
+  final bool hasCourseAccent;
+}
+
+class _WeekVm {
+  const _WeekVm({
+    required this.signedIn,
+    this.isStale = false,
+    this.isTermEnded = false,
+    this.weekPlan,
+    this.isCurrentWeek = false,
+    required this.todayWeekday,
+    required this.showWeekend,
+    this.dateRange = '',
+  });
+
+  final bool signedIn;
+  final bool isStale;
+  final bool isTermEnded;
+  final WidgetWeekPlan? weekPlan;
+  final bool isCurrentWeek;
+  final int todayWeekday;
+  final bool showWeekend;
+  final String dateRange;
+}
+
+_TodayVm _resolveTodayForPreview(
   WidgetSnapshot? snapshot,
   DesktopWidgetStyle style,
   DateTime now,
 ) {
   if (snapshot == null || !snapshot.signedIn) {
-    return (
+    return const _TodayVm(
       signedIn: false,
-      isStale: false,
-      isTomorrow: false,
-      badgeText: '',
       badgeTone: _PreviewPillTone.neutral,
       headerTitle: '今日课表',
       headerRight: '未登录',
-      compactCue: '',
-      items: const <WidgetTimelineItem>[],
-      examBanner: null,
       emptyMessage: '打开青科课表通登录后自动同步课表',
     );
   }
-
   final today = DateTime(now.year, now.month, now.day);
   final tomorrow = DateTime(now.year, now.month, now.day + 1);
-  final todayIso = formatIsoDate(today);
-  final tomorrowIso = formatIsoDate(tomorrow);
-  final todayPlan = _findDayPlan(snapshot.days, todayIso);
-  final tomorrowPlan = _findDayPlan(snapshot.days, tomorrowIso);
+  final todayPlan = _findDayPlan(snapshot.days, formatIsoDate(today));
+  final tomorrowPlan = _findDayPlan(snapshot.days, formatIsoDate(tomorrow));
 
   if (snapshot.days.isNotEmpty && todayPlan == null && tomorrowPlan == null) {
-    return (
-      signedIn: true,
+    return const _TodayVm(
       isStale: true,
-      isTomorrow: false,
       badgeText: '需刷新',
       badgeTone: _PreviewPillTone.neutral,
       headerTitle: '今日课表',
-      headerRight: '',
-      compactCue: '',
-      items: const <WidgetTimelineItem>[],
-      examBanner: null,
       emptyMessage: '课表数据已过期，轻触打开应用刷新',
     );
   }
 
   final nowMs = now.millisecondsSinceEpoch;
   bool allow(WidgetTimelineItem item) => style.showExams || !item.isExam;
-
   final todayAll = (todayPlan?.items ?? const <WidgetTimelineItem>[])
       .where(allow)
       .toList();
@@ -2034,78 +2151,48 @@ _resolveTodayForPreview(
   final visibleToday = style.finishedCourseMode == FinishedCourseMode.hide
       ? remainingToday
       : todayAll;
-  final todayWeekLabel = _weekAndWeekday(
+  final todayLabel = _weekAndWeekday(
     todayPlan?.week ?? 0,
     todayPlan?.weekday ?? today.weekday,
   );
 
   if (remainingToday.isNotEmpty) {
     final unit = remainingToday.every((i) => i.isExam) ? '场' : '节';
-    return (
-      signedIn: true,
-      isStale: false,
-      isTomorrow: false,
-      badgeText: '',
-      badgeTone: _PreviewPillTone.accent,
-      headerTitle: todayWeekLabel,
+    return _TodayVm(
+      headerTitle: todayLabel,
       headerRight: '剩${remainingToday.length}$unit',
-      compactCue: '',
       items: visibleToday,
-      examBanner: null,
-      emptyMessage: '',
+    );
+  }
+
+  _TodayVm? tryExamBanner() {
+    if (!style.showExams) return null;
+    final nearest = _findNearestExam(snapshot.upcomingExams, now, nowMs);
+    if (nearest == null) return null;
+    final count = snapshot.upcomingExams.where((e) => e.endMs > nowMs).length;
+    return _TodayVm(
+      badgeText: '近期考试',
+      badgeTone: _PreviewPillTone.exam,
+      headerRight: '$count场待考',
+      examBanner: nearest,
     );
   }
 
   if (!style.autoSwitchTomorrow) {
     if (todayAll.isNotEmpty) {
-      return (
-        signedIn: true,
-        isStale: false,
-        isTomorrow: false,
-        badgeText: '',
-        badgeTone: _PreviewPillTone.accent,
-        headerTitle: todayWeekLabel,
+      return _TodayVm(
+        headerTitle: todayLabel,
         headerRight: '已结束',
-        compactCue: '',
         items: visibleToday,
-        examBanner: null,
         emptyMessage: '今日课程已全部结束',
       );
     }
-    if (style.showExams) {
-      final nearest = _findNearestExam(snapshot.upcomingExams, now, nowMs);
-      if (nearest != null) {
-        final count = snapshot.upcomingExams
-            .where((e) => e.endMs > nowMs)
-            .length;
-        return (
-          signedIn: true,
-          isStale: false,
-          isTomorrow: false,
-          badgeText: '近期考试',
-          badgeTone: _PreviewPillTone.exam,
-          headerTitle: '',
-          headerRight: '$count场待考',
-          compactCue: '',
-          items: const <WidgetTimelineItem>[],
-          examBanner: nearest,
-          emptyMessage: '',
+    return tryExamBanner() ??
+        _TodayVm(
+          headerTitle: todayLabel,
+          headerRight: '无课',
+          emptyMessage: '今日无课，好好休息',
         );
-      }
-    }
-    return (
-      signedIn: true,
-      isStale: false,
-      isTomorrow: false,
-      badgeText: '',
-      badgeTone: _PreviewPillTone.accent,
-      headerTitle: todayWeekLabel,
-      headerRight: '无课',
-      compactCue: '',
-      items: const <WidgetTimelineItem>[],
-      examBanner: null,
-      emptyMessage: '今日无课，好好休息',
-    );
   }
 
   final tomorrowItems = (tomorrowPlan?.items ?? const <WidgetTimelineItem>[])
@@ -2114,9 +2201,7 @@ _resolveTodayForPreview(
   if (tomorrowItems.isNotEmpty) {
     final tomorrowWd = tomorrowPlan?.weekday ?? tomorrow.weekday;
     final unit = tomorrowItems.every((i) => i.isExam) ? '场' : '节';
-    return (
-      signedIn: true,
-      isStale: false,
+    return _TodayVm(
       isTomorrow: true,
       badgeText: '明日',
       badgeTone: _PreviewPillTone.tomorrow,
@@ -2124,75 +2209,30 @@ _resolveTodayForPreview(
       headerRight: '共${tomorrowItems.length}$unit',
       compactCue: '明日 · ${_weekdayName(tomorrowWd)}',
       items: tomorrowItems,
-      examBanner: null,
-      emptyMessage: '',
     );
   }
 
-  if (style.showExams) {
-    final nearest = _findNearestExam(snapshot.upcomingExams, now, nowMs);
-    if (nearest != null) {
-      final count = snapshot.upcomingExams.where((e) => e.endMs > nowMs).length;
-      return (
-        signedIn: true,
-        isStale: false,
-        isTomorrow: false,
-        badgeText: '近期考试',
-        badgeTone: _PreviewPillTone.exam,
-        headerTitle: '',
-        headerRight: '$count场待考',
-        compactCue: '',
-        items: const <WidgetTimelineItem>[],
-        examBanner: nearest,
-        emptyMessage: '',
+  return tryExamBanner() ??
+      _TodayVm(
+        headerTitle: todayLabel,
+        headerRight: todayAll.isNotEmpty ? '已结束' : '无课',
+        items: visibleToday,
+        emptyMessage: todayAll.isNotEmpty ? '今日课程已全部结束，明日无课' : '今明两日无课，好好休息',
       );
-    }
-  }
-
-  return (
-    signedIn: true,
-    isStale: false,
-    isTomorrow: false,
-    badgeText: '',
-    badgeTone: _PreviewPillTone.accent,
-    headerTitle: todayWeekLabel,
-    headerRight: todayAll.isNotEmpty ? '已结束' : '无课',
-    compactCue: '',
-    items: visibleToday,
-    examBanner: null,
-    emptyMessage: todayAll.isNotEmpty ? '今日课程已全部结束，明日无课' : '今明两日无课，好好休息',
-  );
 }
 
-({
-  bool signedIn,
-  _PreviewNextStatusKind statusKind,
-  String badge,
-  String title,
-  String timeText,
-  String dateHint,
-  String subtitle,
-  int colorIndex,
-  bool isExam,
-  bool hasCourseAccent,
-})
-_resolveNextForPreview(
+_NextVm _resolveNextForPreview(
   WidgetSnapshot? snapshot,
   DesktopWidgetStyle style,
   DateTime now,
 ) {
   if (snapshot == null || !snapshot.signedIn) {
-    return (
-      signedIn: false,
+    return const _NextVm(
       statusKind: _PreviewNextStatusKind.signedOut,
       badge: '青科课表通',
+      shortBadge: '未登录',
       title: '轻触登录同步课表',
-      timeText: '',
-      dateHint: '',
       subtitle: '登录后自动显示下一节课',
-      colorIndex: -1,
-      isExam: false,
-      hasCourseAccent: false,
     );
   }
 
@@ -2200,61 +2240,59 @@ _resolveNextForPreview(
   final tomorrow = DateTime(now.year, now.month, now.day + 1);
   final todayPlan = _findDayPlan(snapshot.days, formatIsoDate(today));
   final tomorrowPlan = _findDayPlan(snapshot.days, formatIsoDate(tomorrow));
-
   if (snapshot.days.isNotEmpty && todayPlan == null && tomorrowPlan == null) {
-    return (
-      signedIn: true,
+    return const _NextVm(
       statusKind: _PreviewNextStatusKind.stale,
       badge: '需刷新',
+      shortBadge: '需刷新',
       title: '课表数据已过期',
-      timeText: '',
-      dateHint: '',
       subtitle: '轻触打开青科课表通刷新',
-      colorIndex: -1,
-      isExam: false,
-      hasCourseAccent: false,
     );
   }
 
   final nowMs = now.millisecondsSinceEpoch;
   bool allow(WidgetTimelineItem item) => style.showExams || !item.isExam;
+  _NextVm fromItem(
+    WidgetTimelineItem item, {
+    required _PreviewNextStatusKind kind,
+    required String badge,
+    required String shortBadge,
+  }) => _NextVm(
+    statusKind: kind,
+    badge: badge,
+    shortBadge: shortBadge,
+    title: item.title,
+    timeText: _formatTimeRange(item.startLabel, item.endLabel),
+    subtitle: _itemSubtitle(item, style),
+    colorIndex: item.colorIndex,
+    isExam: item.isExam,
+    hasCourseAccent: true,
+  );
+
   final todayItems = (todayPlan?.items ?? const <WidgetTimelineItem>[])
       .where(allow)
       .toList();
-
   for (final item in todayItems) {
     if (item.startMs <= nowMs && item.endMs > nowMs) {
-      return (
-        signedIn: true,
-        statusKind: item.isExam
+      return fromItem(
+        item,
+        kind: item.isExam
             ? _PreviewNextStatusKind.examOngoing
             : _PreviewNextStatusKind.ongoing,
         badge: item.isExam ? '正在考试' : '正在上课',
-        title: item.title,
-        timeText: _formatTimeRange(item.startLabel, item.endLabel),
-        dateHint: '',
-        subtitle: _itemSubtitle(item, style),
-        colorIndex: item.colorIndex,
-        isExam: item.isExam,
-        hasCourseAccent: true,
+        shortBadge: item.isExam ? '考试中' : '上课中',
       );
     }
   }
   for (final item in todayItems) {
     if (item.startMs > nowMs) {
-      return (
-        signedIn: true,
-        statusKind: item.isExam
+      return fromItem(
+        item,
+        kind: item.isExam
             ? _PreviewNextStatusKind.examUpcoming
             : _PreviewNextStatusKind.today,
         badge: item.isExam ? '下一场考试' : '今日下一节',
-        title: item.title,
-        timeText: _formatTimeRange(item.startLabel, item.endLabel),
-        dateHint: '',
-        subtitle: _itemSubtitle(item, style),
-        colorIndex: item.colorIndex,
-        isExam: item.isExam,
-        hasCourseAccent: true,
+        shortBadge: item.isExam ? '考试' : '下一节',
       );
     }
   }
@@ -2264,19 +2302,13 @@ _resolveNextForPreview(
       .toList();
   if (tomorrowItems.isNotEmpty) {
     final item = tomorrowItems.first;
-    return (
-      signedIn: true,
-      statusKind: item.isExam
+    return fromItem(
+      item,
+      kind: item.isExam
           ? _PreviewNextStatusKind.examUpcoming
           : _PreviewNextStatusKind.tomorrow,
       badge: item.isExam ? '明日考试' : '明日第一节',
-      title: item.title,
-      timeText: _formatTimeRange(item.startLabel, item.endLabel),
-      dateHint: '',
-      subtitle: _itemSubtitle(item, style),
-      colorIndex: item.colorIndex,
-      isExam: item.isExam,
-      hasCourseAccent: true,
+      shortBadge: item.isExam ? '明考' : '明日',
     );
   }
 
@@ -2288,17 +2320,16 @@ _resolveNextForPreview(
         DateTime.fromMillisecondsSinceEpoch(exam.startMs),
       );
       final datePart = _shortMonthDay(exam.dateIso);
-      final hint = <String>[
-        if (datePart.isNotEmpty) datePart,
-        _weekdayName(exam.weekday),
-      ].where((s) => s.isNotEmpty).join(' ');
-      return (
-        signedIn: true,
+      return _NextVm(
         statusKind: _PreviewNextStatusKind.examUpcoming,
         badge: days <= 0 ? '今天考试' : '考试倒计时 $days天',
+        shortBadge: days <= 0 ? '今日考' : '$days天后考',
         title: exam.courseName,
         timeText: exam.timeLabel,
-        dateHint: hint,
+        dateHint: <String>[
+          if (datePart.isNotEmpty) datePart,
+          _weekdayName(exam.weekday),
+        ].where((s) => s.isNotEmpty).join(' '),
         subtitle: <String>[
           if (style.showLocation && exam.location.isNotEmpty) exam.location,
           if (style.showLocation && exam.seatNumber.isNotEmpty)
@@ -2311,51 +2342,31 @@ _resolveNextForPreview(
     }
   }
 
-  return (
-    signedIn: true,
+  return const _NextVm(
     statusKind: _PreviewNextStatusKind.empty,
     badge: '日程空闲',
+    shortBadge: '空闲',
     title: '近期暂无课程',
-    timeText: '',
-    dateHint: '',
     subtitle: '今明两日无课，好好休息',
-    colorIndex: -1,
-    isExam: false,
-    hasCourseAccent: false,
   );
 }
 
-({
-  bool signedIn,
-  bool isStale,
-  bool isTermEnded,
-  WidgetWeekPlan? weekPlan,
-  bool isCurrentWeek,
-  int todayWeekday,
-  bool showWeekend,
-  String dateRange,
-})
-_resolveWeekForPreview(
+_WeekVm _resolveWeekForPreview(
   WidgetSnapshot? snapshot,
   DesktopWidgetStyle style,
   DateTime now,
 ) {
   final today = DateTime(now.year, now.month, now.day);
   final todayWeekday = today.weekday;
+  final fallbackWeekend = style.weekendMode == WeekendColumnMode.show;
   if (snapshot == null || !snapshot.signedIn || snapshot.weeks.isEmpty) {
-    return (
+    return _WeekVm(
       signedIn: snapshot?.signedIn ?? false,
-      isStale: false,
-      isTermEnded: false,
-      weekPlan: null,
-      isCurrentWeek: false,
       todayWeekday: todayWeekday,
-      showWeekend: style.weekendMode == WeekendColumnMode.show,
-      dateRange: '',
+      showWeekend: fallbackWeekend,
     );
   }
-  final todayIso = formatIsoDate(today);
-  final todayPlan = _findDayPlan(snapshot.days, todayIso);
+  final todayPlan = _findDayPlan(snapshot.days, formatIsoDate(today));
   final mondayIso = formatIsoDate(mondayOf(today));
   WidgetWeekPlan? matched;
   for (final w in snapshot.weeks) {
@@ -2370,42 +2381,33 @@ _resolveWeekForPreview(
       mondayIso.compareTo(lastStart) > 0) {
     final isFreshPostTerm =
         todayPlan != null && todayPlan.week > snapshot.maxWeek;
-    return (
+    return _WeekVm(
       signedIn: true,
       isStale: !isFreshPostTerm,
       isTermEnded: isFreshPostTerm,
-      weekPlan: null,
-      isCurrentWeek: false,
       todayWeekday: todayWeekday,
-      showWeekend: style.weekendMode == WeekendColumnMode.show,
-      dateRange: '',
+      showWeekend: fallbackWeekend,
     );
   }
   final weekPlan = matched ?? snapshot.weeks.first;
-  final isCurrentWeek = weekPlan.startDateIso == mondayIso;
-  final hasWeekendClass = weekPlan.blocks.any((b) => b.day >= 6);
   final showWeekend = switch (style.weekendMode) {
     WeekendColumnMode.show => true,
     WeekendColumnMode.hide => false,
-    WeekendColumnMode.auto => hasWeekendClass,
+    WeekendColumnMode.auto => weekPlan.blocks.any((b) => b.day >= 6),
   };
-  final String dateRange;
-  if (weekPlan.dayLabels.length >= 2) {
-    final first = weekPlan.dayLabels.first.trim();
-    final last = weekPlan.dayLabels.last.trim();
-    dateRange = first.isNotEmpty && last.isNotEmpty ? '$first–$last' : '';
-  } else {
-    dateRange = '';
-  }
-  return (
+  final first = weekPlan.dayLabels.length >= 2
+      ? weekPlan.dayLabels.first.trim()
+      : '';
+  final last = weekPlan.dayLabels.length >= 2
+      ? weekPlan.dayLabels.last.trim()
+      : '';
+  return _WeekVm(
     signedIn: true,
-    isStale: false,
-    isTermEnded: false,
     weekPlan: weekPlan,
-    isCurrentWeek: isCurrentWeek,
+    isCurrentWeek: weekPlan.startDateIso == mondayIso,
     todayWeekday: todayWeekday,
     showWeekend: showWeekend,
-    dateRange: dateRange,
+    dateRange: first.isNotEmpty && last.isNotEmpty ? '$first–$last' : '',
   );
 }
 
@@ -2439,15 +2441,14 @@ String _formatTimeRange(String startLabel, String endLabel) {
   return e.isEmpty ? s : '$s-$e';
 }
 
-String _itemSubtitle(WidgetTimelineItem item, DesktopWidgetStyle style) {
-  return <String>[
-    if (style.showLocation && item.location.isNotEmpty) item.location,
-    if (item.isExam && style.showLocation && item.seatNumber.isNotEmpty)
-      '${item.seatNumber}座',
-    if (!item.isExam && style.showTeacher && item.teacher.isNotEmpty)
-      item.teacher,
-  ].join(' · ');
-}
+String _itemSubtitle(WidgetTimelineItem item, DesktopWidgetStyle style) =>
+    <String>[
+      if (style.showLocation && item.location.isNotEmpty) item.location,
+      if (item.isExam && style.showLocation && item.seatNumber.isNotEmpty)
+        '${item.seatNumber}座',
+      if (!item.isExam && style.showTeacher && item.teacher.isNotEmpty)
+        item.teacher,
+    ].join(' · ');
 
 String _weekAndWeekday(int week, int weekday) {
   final wd = _weekdayName(weekday);
@@ -2459,15 +2460,14 @@ String _shortMonthDay(String isoDate) {
   if (parts.length != 3) return isoDate;
   final m = int.tryParse(parts[1]);
   final d = int.tryParse(parts[2]);
-  if (m == null || d == null) return isoDate;
-  return '$m/$d';
+  return (m == null || d == null) ? isoDate : '$m/$d';
 }
 
-int _calendarDayDiff(DateTime from, DateTime to) {
-  final a = DateTime.utc(from.year, from.month, from.day);
-  final b = DateTime.utc(to.year, to.month, to.day);
-  return b.difference(a).inDays;
-}
+int _calendarDayDiff(DateTime from, DateTime to) => DateTime.utc(
+  to.year,
+  to.month,
+  to.day,
+).difference(DateTime.utc(from.year, from.month, from.day)).inDays;
 
 String _weekdayName(int weekday) => const <String>[
   '',

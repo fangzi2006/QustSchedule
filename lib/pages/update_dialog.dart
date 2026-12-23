@@ -5,6 +5,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../src/route_settled.dart' show peekModalRoute;
 import '../src/updater/update_flow_controller.dart';
 import '../src/updater/update_models.dart';
 import '../theme/app_theme.dart';
@@ -156,7 +157,7 @@ class _UpdateFlowDialogState extends State<_UpdateFlowDialog>
 
   void _popSelf() {
     if (_hasPopped || !mounted) return;
-    final route = ModalRoute.of(context);
+    final route = peekModalRoute(context);
     if (route == null || !route.isActive) return;
     _hasPopped = true;
     if (route.isCurrent) {

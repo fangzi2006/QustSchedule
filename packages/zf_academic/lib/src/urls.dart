@@ -11,6 +11,23 @@ import 'types.dart';
 
 export 'types.dart' show ZfEndpoints;
 
+final RegExp _validHostRe = RegExp(r'^[a-zA-Z0-9.\-:\[\]]+$');
+final RegExp _trailingSlashesRe = RegExp(r'/+$');
+final RegExp _leadingSlashesRe = RegExp(r'^/+');
+final RegExp _featurePathRe = RegExp(
+  r'/(?:framework|xtgl|xsxk|xsxkkc|xk|xkgl)(?:/|$)',
+);
+final RegExp _pageExtRe = RegExp(
+  r'\.(?:aspx|jsp|htmlx?|do|action)$',
+  caseSensitive: false,
+);
+final RegExp _httpSchemePrefixRe = RegExp(r'^https?://', caseSensitive: false);
+final RegExp _baseUrlPartsRe = RegExp(r'^(https?)://([^/]+)(/[^?#]*)?');
+final RegExp _lastPathSegmentRe = RegExp(r'[^/]*$');
+final RegExp _queryOrFragmentRe = RegExp(r'[?#].*$');
+final RegExp _leadingDotRe = RegExp(r'^\.');
+final RegExp _termIdRe = RegExp(r'(\d{4})\D+(\d{4})\D+(\d{1,2})(?:\D|$)');
+
 /// 从用户给的地址里推导 protocol / domain / basePath，调用方只填 `baseUrl` 也能用。
 SchoolAddress? parseAcademicAddress(String input) {
   final text = input.trim();
@@ -19,18 +36,15 @@ SchoolAddress? parseAcademicAddress(String input) {
   if (uri.scheme != 'http' && uri.scheme != 'https') return null;
   if (uri.userInfo.isNotEmpty) return null;
   // 主机名必须是合法形态（Dart 的 Uri 对空格等字符比 JS 的 URL 宽容，这里补上校验）。
-  if (!RegExp(r'^[a-zA-Z0-9.\-:\[\]]+$').hasMatch(uri.host) ||
-      uri.host.isEmpty) {
+  if (!_validHostRe.hasMatch(uri.host) || uri.host.isEmpty) {
     return null;
   }
-  final path = uri.path.replaceAll(RegExp(r'/+$'), '');
-  final feature = RegExp(r'/(?:framework|xtgl|xsxk|xsxkkc|xk|xkgl)(?:/|$)')
-      .firstMatch(path);
+  final path = uri.path.replaceAll(_trailingSlashesRe, '');
+  final feature = _featurePathRe.firstMatch(path);
   late final String root;
   if (feature != null) {
     root = path.substring(0, feature.start);
-  } else if (RegExp(r'\.(?:aspx|jsp|htmlx?|do|action)$', caseSensitive: false)
-      .hasMatch(path)) {
+  } else if (_pageExtRe.hasMatch(path)) {
     root = path.substring(0, path.lastIndexOf('/'));
   } else {
     root = path;
@@ -46,13 +60,15 @@ SchoolAddress? parseAcademicAddress(String input) {
 
 /// 与 Kotlin `AcademicUrls.resolve` 等价：应用根路径总是补上，除非端点本身已包含它。
 String resolveAppUrl(String origin, String basePath, String path) {
-  if (RegExp(r'^https?://', caseSensitive: false).hasMatch(path)) return path;
-  final root =
-      basePath.replaceAll(RegExp(r'^/+'), '').replaceAll(RegExp(r'/+$'), '');
-  final endpoint = path.replaceAll(RegExp(r'^/+'), '');
-  final base = '${origin.replaceAll(RegExp(r'/+$'), '')}/';
+  if (_httpSchemePrefixRe.hasMatch(path)) return path;
+  final root = basePath
+      .replaceAll(_leadingSlashesRe, '')
+      .replaceAll(_trailingSlashesRe, '');
+  final endpoint = path.replaceAll(_leadingSlashesRe, '');
+  final base = '${origin.replaceAll(_trailingSlashesRe, '')}/';
   if (endpoint.isEmpty) {
-    return base.replaceAll(RegExp(r'/+$'), '') + (root.isEmpty ? '' : '/$root');
+    return base.replaceAll(_trailingSlashesRe, '') +
+        (root.isEmpty ? '' : '/$root');
   }
   final relative =
       root.isEmpty || endpoint == root || endpoint.startsWith('$root/')
@@ -63,10 +79,10 @@ String resolveAppUrl(String origin, String basePath, String path) {
 
 /// 相对地址解析（移植自手写的 `resolve`，保留其 `//` 与 `?` 的特殊分支）。
 String resolveUrl(String base, String relative) {
-  if (RegExp(r'^https?://', caseSensitive: false).hasMatch(relative)) {
+  if (_httpSchemePrefixRe.hasMatch(relative)) {
     return relative;
   }
-  final match = RegExp(r'^(https?)://([^/]+)(/[^?#]*)?').firstMatch(base);
+  final match = _baseUrlPartsRe.firstMatch(base);
   if (match == null) throw AcademicError(ErrorCode.untrustedUrl, '无效学校地址');
   final scheme = match.group(1)!;
   final host = match.group(2)!;
@@ -77,10 +93,10 @@ String resolveUrl(String base, String relative) {
   }
   final path = relative.startsWith('/')
       ? relative
-      : (pathPart ?? '/').replaceAll(RegExp(r'[^/]*$'), '') + relative;
-  final suffix = RegExp(r'[?#].*$').firstMatch(path)?.group(0) ?? '';
+      : (pathPart ?? '/').replaceAll(_lastPathSegmentRe, '') + relative;
+  final suffix = _queryOrFragmentRe.firstMatch(path)?.group(0) ?? '';
   final pieces = <String>[];
-  for (final piece in path.replaceAll(RegExp(r'[?#].*$'), '').split('/')) {
+  for (final piece in path.replaceAll(_queryOrFragmentRe, '').split('/')) {
     if (piece == '..') {
       if (pieces.isNotEmpty) pieces.removeLast();
     } else if (piece != '.') {
@@ -119,12 +135,6 @@ String withQuery(String url, Map<String, String> fields) {
   return '$path${query.isEmpty ? '' : '?$query'}$fragment';
 }
 
-String originOf(String url) =>
-    RegExp(r'^(https?://[^/?#]+)', caseSensitive: false)
-        .firstMatch(url)
-        ?.group(1) ??
-    '';
-
 /// 重定向/请求目标是否落在已声明的主机与端口上。与原项目 `AcademicUrlPolicy.isAllowed` 等价。
 bool isAllowedUrl(
     String value, SchoolProtocol protocol, Iterable<String> hosts) {
@@ -153,8 +163,8 @@ bool isAllowedUrl(
 String normalizeHost(String value) => value
     .trim()
     .toLowerCase()
-    .replaceAll(RegExp(r'^https?://'), '')
-    .replaceAll(RegExp(r'^\.'), '')
+    .replaceAll(_httpSchemePrefixRe, '')
+    .replaceAll(_leadingDotRe, '')
     .split('/')
     .first;
 
@@ -205,8 +215,7 @@ ZfEndpoints normalizeEndpoints(ZfEndpoints? endpoints) {
 
 /// `2026-2027 第1学期` / `2026-2027-1` / `2024-2025-12` → Term；学年必须相邻。
 Term? parseTerm(String value) {
-  final match =
-      RegExp(r'(\d{4})\D+(\d{4})\D+(\d{1,2})(?:\D|$)').firstMatch(value);
+  final match = _termIdRe.firstMatch(value);
   if (match == null) return null;
   final year = int.parse(match.group(1)!);
   final nextYear = int.parse(match.group(2)!);

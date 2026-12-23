@@ -15,7 +15,8 @@ import io.flutter.plugin.common.MethodChannel
 /**
  * `qustschedule/reminder` 通道的唯一入口。
  *
- * `sync` / `cancel` / `status` / `testReminder` 会读写偏好或操作 AlarmManager，
+ * `sync` / `cancel` / `status` / `testReminder` / `openAutostartSettings` / `previewReminder` / `stopFluid`
+ * 会读写偏好、探测 OEM 组件或操作 AlarmManager / NotificationManager，
  * 全部放到共用后台单线程执行，结果回到主线程回复，避免阻塞 UI 线程。
  */
 class ReminderBridge(
@@ -54,8 +55,13 @@ class ReminderBridge(
 
             "cancel" -> {
                 ReminderWorker.execute {
-                    scheduler.cancelAll()
-                    postReply { result.success(null) }
+                    try {
+                        scheduler.cancelAll()
+                        postReply { result.success(null) }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "failed to cancel reminders", e)
+                        postReply { result.error("CANCEL_FAILED", e.message, null) }
+                    }
                 }
             }
 
@@ -91,8 +97,21 @@ class ReminderBridge(
             }
 
             // 返回 true = 跳到了厂商自启动页；false = 退到系统设置主页。
+            // 15 项 PackageManager.resolveActivity 探测放后台单线程执行，避免阻塞主线程。
             "openAutostartSettings" -> {
-                result.success(ReminderPermissions.openAutostartSettings(activity))
+                ReminderWorker.execute {
+                    try {
+                        val candidates = ReminderPermissions.resolveAutostartCandidates(appContext)
+                        postReply {
+                            result.success(
+                                ReminderPermissions.launchAutostartSettings(activity, candidates),
+                            )
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "failed to open autostart settings", e)
+                        postReply { result.error("AUTOSTART_FAILED", e.message, null) }
+                    }
+                }
             }
 
             "testReminder" -> {
@@ -100,37 +119,53 @@ class ReminderBridge(
                 val style = call.argument<String>("style")
                     ?: ReminderPayload.STYLE_BANNER
                 ReminderWorker.execute {
-                    val epoch = scheduler.scheduleTest(delay, style)
-                    postReply {
-                        if (epoch == null) {
-                            result.error("TEST_FAILED", "cannot schedule test alarm", null)
-                        } else {
-                            result.success(epoch)
+                    try {
+                        val epoch = scheduler.scheduleTest(delay, style)
+                        postReply {
+                            if (epoch == null) {
+                                result.error("TEST_FAILED", "cannot schedule test alarm", null)
+                            } else {
+                                result.success(epoch)
+                            }
                         }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "failed to schedule test reminder", e)
+                        postReply { result.error("TEST_FAILED", e.message, null) }
                     }
                 }
             }
 
             // 诊断页「立即显示通知」：只发一条示例，不挂闹钟、不碰账本。
-            // untilEnd 为保留兼容参数：按 REMINDER.md 约定，原生流体云卡片统一在上课时刻（startMs）收起。
             "previewReminder" -> {
                 val style = call.argument<String>("style")
                     ?: ReminderPayload.STYLE_BANNER
                 val lead = call.argument<Int>("leadMinutes") ?: 10
-                @Suppress("UNUSED_VARIABLE")
-                val untilEnd = call.argument<Boolean>("untilEnd") ?: false
-                val event = ReminderSamples.event(lead)
-                val shown = if (style == ReminderPayload.STYLE_FLUID) {
-                    ReminderFluidService.start(activity, event)
-                } else {
-                    ReminderNotifier.show(activity, event, lead)
+                ReminderWorker.execute {
+                    try {
+                        val event = ReminderSamples.event(lead)
+                        val shown = if (style == ReminderPayload.STYLE_FLUID) {
+                            ReminderFluidService.start(appContext, event)
+                        } else {
+                            ReminderNotifier.show(appContext, event, lead)
+                        }
+                        postReply { result.success(shown) }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "failed to preview reminder", e)
+                        postReply { result.error("PREVIEW_FAILED", e.message, null) }
+                    }
                 }
-                result.success(shown)
             }
 
             "stopFluid" -> {
-                ReminderFluidService.stop(activity)
-                result.success(null)
+                ReminderWorker.execute {
+                    try {
+                        ReminderFluidService.stop(appContext)
+                        postReply { result.success(null) }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "failed to stop fluid service", e)
+                        postReply { result.error("STOP_FLUID_FAILED", e.message, null) }
+                    }
+                }
             }
 
             "toast" -> {

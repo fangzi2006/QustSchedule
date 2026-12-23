@@ -4,14 +4,14 @@
 ///  1. 保存账号密码后，用已保存的 Cookie 获取课表（[bootstrap] / [getSchedule]）；
 ///  2. 获取过程中检测到 Cookie 失效时，自动用保存的账号密码重新登录并换新 Cookie
 ///     （只有 `SESSION_EXPIRED` 触发；页面结构变化等错误原样上抛——重登解决不了，
-///     还会白耗学校的失败次数，青科大 3 次失败锁号）；
+///     只会无意义消耗登录失败次数）；
 ///  3. 登录与课表可单独调用：本类两个入口互不依赖，也可以只用 [ZhengfangClient]。
 ///
 /// 防呆设计（全部有对应测试）：
 ///  - 单 flight + 会话版本号：并发遇失效合并为单次重登，慢半拍旧请求检测到版本号已升级时直接用新会话重试，不重复重登；
 ///  - 回滚边界：仅重登动作本身失败时恢复旧 Cookie；重登成功持久化后，后续业务重试失败绝不回滚成过期旧 Cookie；
 ///  - 精细熔断：仅真实认证失败计次（密码错立刻熔断防锁号；其余真认证失败默认 10 分钟 3 次；一切网络/超时/劫持/维护/取消验证码永不计次）；
-///  - 可见/静默阶段解耦：仅当至少存在一个需要进度反馈的任务等待重登时广播 `relogin`，重登结束统一广播 `relogin_finished` 自己摘牌；
+///  - 统一阶段反馈：自动重登期间统一广播 `relogin`，重登结束广播 `relogin_finished` 自行摘牌，恢复抓取课表前广播 `fetching_schedule`；
 ///  - 验证码：无人值守时不静默失败，通过 [captchaHandler] 上抛给 UI；返回 null 视为放弃且不扣熔断次数。
 library;
 
@@ -56,8 +56,8 @@ class ScheduleService {
   Future<String?> Function(CaptchaState state) captchaHandler;
 
   /// 阶段回调：
-  /// - `relogin`：存在需要展示进度的任务等待自动重登；
-  /// - `relogin_finished`：前述已亮牌的自动重登结束（成功或失败均由网关自行摘牌）；
+  /// - `relogin`：正在执行自动重登；
+  /// - `relogin_finished`：自动重登结束（成功或失败均由网关自行摘牌）；
   /// - `fetching_schedule`：课表自动重登成功，正在重新抓取课表。
   void Function(String stage)? onStage;
 
@@ -85,9 +85,12 @@ class ScheduleService {
 
   ScheduleBackend? _client;
   Future<ScheduleBackend>? _clientFlight;
+  bool _clientFlightLoadCookies = true;
+  bool _disposed = false;
 
-  /// 单 flight：进行中的取课表任务。
-  Future<Schedule>? _inFlight;
+  /// 按学期分桶的单 flight：进行中的取课表任务（不同 termId 互不串用）。
+  final Map<String, Future<Schedule>> _inFlightByTerm =
+      <String, Future<Schedule>>{};
 
   /// 登录遇到验证码时暂存本次凭据，待验证码提交成功后按用户意愿持久化。
   ({Credentials credentials, bool remember})? _pendingSignIn;
@@ -99,18 +102,19 @@ class ScheduleService {
   int _reloginEpoch = 0;
   int _lastFailureRecordedReloginEpoch = -1;
 
-  /// 会话凭证版本号：每次登录成功、切校或退出递增；
-  /// 慢半拍并发请求返回 sessionExpired 时若检测到版本号已前进，直接复用新凭证重试而不再发起二次重登。
+  /// 会话凭证版本号：每次登录成功、切校、清 Cookie 或退出递增；
+  /// 结合 [_resetVersion] 区分「并发请求已完成重登」与「破坏性重置」。
   int _sessionVersion = 0;
+
+  /// 破坏性会话重置世代号：仅在 `signOut` / `switchSchool` / `clearSessionCookiesForDebug` / `dispose` 递增，
+  /// 防止破坏性重置后在途请求把 `_sessionVersion` 变化误判为“其他并发任务已重登成功”。
+  int _resetVersion = 0;
 
   /// 同批次自动重登失败防重入记录：防止慢半拍并发请求在 `_reloginFlight` 刚失败后
   /// 对同一旧会话再发起二次重登（或把原错误覆盖为熔断报错）。
   int _reloginAttemptSeq = 0;
   int _lastFailedReloginVersion = -1;
   Object? _lastFailedReloginError;
-
-  /// 当前在途自动重登是否已向 UI 广播过 `stageRelogin`。
-  bool _reloginStageNotified = false;
 
   /// 熔断是否已打开（需要用户手动登录一次来解除）。
   bool _breakerOpen = false;
@@ -191,10 +195,10 @@ class ScheduleService {
     _client?.close();
     _client = null;
     _clientFlight = null;
-    _inFlight = null;
+    _inFlightByTerm.clear();
     _reloginFlight = null;
-    _reloginStageNotified = false;
     _sessionVersion++;
+    _resetVersion++;
     await cookieStorage.clear();
     onDebugEvent?.call('auth:cookies-cleared', <String, Object?>{
       'sessionVersion': _sessionVersion,
@@ -207,13 +211,14 @@ class ScheduleService {
 
   /// 释放底层传输。之后本实例不再可用。
   void dispose() {
+    _disposed = true;
     _client?.close();
     _client = null;
     _clientFlight = null;
-    _inFlight = null;
+    _inFlightByTerm.clear();
     _reloginFlight = null;
-    _reloginStageNotified = false;
     _sessionVersion++;
+    _resetVersion++;
   }
 
   /// 用户换了学校：丢掉旧客户端与旧 Cookie（快照与主机绑定，不能跨校复用）。
@@ -226,10 +231,10 @@ class ScheduleService {
     _client?.close();
     _client = null;
     _clientFlight = null;
-    _inFlight = null;
+    _inFlightByTerm.clear();
     _reloginFlight = null;
-    _reloginStageNotified = false;
     _sessionVersion++;
+    _resetVersion++;
     _breakerOpen = false;
     _autoLoginFailures.clear();
     _lastFailureRecordedReloginEpoch = -1;
@@ -247,60 +252,45 @@ class ScheduleService {
   // -------------------------------------------------------------------------
 
   /// 取学期列表。与取课表共用同一个客户端；失效时同样走回退登录。
-  Future<Terms> fetchTerms({bool reportReloginStage = true}) =>
-      _runWithReloginRetry(
-        (client) => client.fetchTerms(),
-        reportReloginStage: reportReloginStage,
-      );
+  Future<Terms> fetchTerms() =>
+      _runWithReloginRetry((client) => client.fetchTerms());
 
   /// 取考试安排。与取课表共用同一个客户端；失效时同样走回退登录。
-  Future<List<ExamItem>> fetchExams([
-    String? termId,
-    bool reportReloginStage = true,
-  ]) => _runWithReloginRetry(
-    (client) => client.fetchExams(termId),
-    reportReloginStage: reportReloginStage,
-  );
+  Future<List<ExamItem>> fetchExams([String? termId]) =>
+      _runWithReloginRetry((client) => client.fetchExams(termId));
 
   /// 取成绩明细。与取课表共用同一个客户端；失效时同样走回退登录。
-  Future<List<GradeItem>> fetchGrades([
-    String? termId,
-    bool reportReloginStage = true,
-  ]) => _runWithReloginRetry(
-    (client) => client.fetchGrades(termId),
-    reportReloginStage: reportReloginStage,
-  );
-
-  void _promoteReloginStageIfNeeded(bool reportReloginStage) {
-    if (!reportReloginStage || _reloginStageNotified) return;
-    _reloginStageNotified = true;
-    onStage?.call(stageRelogin);
-  }
+  Future<List<GradeItem>> fetchGrades([String? termId]) =>
+      _runWithReloginRetry((client) => client.fetchGrades(termId));
 
   Future<T> _runWithReloginRetry<T>(
     Future<T> Function(ScheduleBackend client) run, {
-    bool reportReloginStage = true,
     VoidCallback? onAfterReloginBeforeRetry,
   }) async {
     final waitedOnEntry = _reloginFlight != null;
-    await _waitForRelogin(reportReloginStage: reportReloginStage);
+    await _waitForRelogin();
     if (waitedOnEntry) {
       onAfterReloginBeforeRetry?.call();
     }
     final versionAtStart = _sessionVersion;
+    final resetAtStart = _resetVersion;
     final reloginAttemptAtStart = _reloginAttemptSeq;
     final client = await _ensureClient();
     try {
       return await run(client);
     } on AcademicError catch (error) {
       if (error.code != ErrorCode.sessionExpired) rethrow;
+      if (_disposed || _resetVersion != resetAtStart) rethrow;
     }
 
     int reloginEpoch;
     if (_sessionVersion != versionAtStart) {
       // 并发时间差防重复重登：出发后已有其他任务完成重登并更新会话版本号，
       // 直接等待可能存在的新一轮重登后拿现成新凭证重试 1 次，绝不发起二次重登。
-      await _waitForRelogin(reportReloginStage: reportReloginStage);
+      await _waitForRelogin();
+      if (_disposed || _resetVersion != resetAtStart) {
+        throw const AcademicError(ErrorCode.cancelled, '会话已重置或服务已释放');
+      }
       reloginEpoch = _reloginEpoch;
     } else if (_reloginFlight == null &&
         _reloginAttemptSeq != reloginAttemptAtStart &&
@@ -309,16 +299,17 @@ class ScheduleService {
       // 同批次已有并发请求触发过自动重登并失败，直接沿用该次失败结果，不重复发起重登。
       throw _lastFailedReloginError!;
     } else {
-      reloginEpoch = await _reloginWithSavedCredentials(
-        reportReloginStage: reportReloginStage,
-      );
+      reloginEpoch = await _reloginWithSavedCredentials();
+      if (_disposed || _resetVersion != resetAtStart) {
+        throw const AcademicError(ErrorCode.cancelled, '会话已重置或服务已释放');
+      }
     }
     onAfterReloginBeforeRetry?.call();
 
     // 重登后只重试一次，不循环。
     try {
       final result = await run(await _ensureClient());
-      _onReloginRetrySucceeded();
+      _onReloginRetrySucceeded(reloginEpoch);
       return result;
     } on AcademicError catch (error) {
       if (error.code == ErrorCode.sessionExpired) {
@@ -338,30 +329,20 @@ class ScheduleService {
   /// 等待当前正在进行的回退登录（若有）。
   ///
   /// 确保重登期间为全局阻塞式，防止一边登录一边发出业务查询请求；
-  /// 若有需要展示进度的任务加入等待，立即升格广播 `stageRelogin`；
   /// 若重登失败，向等待方传递错误，防止使用失效凭据盲目重发请求。
-  Future<void> _waitForRelogin({bool reportReloginStage = false}) {
-    final pending = _reloginFlight;
-    if (pending != null) {
-      _promoteReloginStageIfNeeded(reportReloginStage);
-      return pending;
-    }
-    return Future.value();
-  }
+  Future<void> _waitForRelogin() => _reloginFlight ?? Future<void>.value();
 
   /// 全局阻塞式回退登录。
   ///
   /// 无论是取课表、学期、考试还是成绩遇会话过期，均共用同一单 flight 登录任务。
   /// 并发请求合并为单次登录，避免多次重复并发登录与重复扣减熔断额度；
-  /// 若本次重登曾向 UI 亮牌，结束时由网关自己广播 `stageReloginFinished` 摘牌。
-  Future<int> _reloginWithSavedCredentials({bool reportReloginStage = true}) {
+  /// 重登开始时统一广播 `stageRelogin`，结束时由网关广播 `stageReloginFinished` 摘牌。
+  Future<int> _reloginWithSavedCredentials() {
     final pending = _reloginFlight;
     if (pending != null) {
-      _promoteReloginStageIfNeeded(reportReloginStage);
       return pending;
     }
-    _reloginStageNotified = false;
-    _promoteReloginStageIfNeeded(reportReloginStage);
+    onStage?.call(stageRelogin);
     _reloginAttemptSeq++;
     final attemptVersion = _sessionVersion;
     final task = () async {
@@ -376,16 +357,15 @@ class ScheduleService {
         rethrow;
       }
     }();
-    _reloginFlight = task;
-    return task.whenComplete(() {
-      if (_reloginFlight == task) {
+    late final Future<int> tracked;
+    tracked = task.whenComplete(() {
+      if (identical(_reloginFlight, tracked)) {
         _reloginFlight = null;
-        if (_reloginStageNotified) {
-          _reloginStageNotified = false;
-          onStage?.call(stageReloginFinished);
-        }
+        onStage?.call(stageReloginFinished);
       }
     });
+    _reloginFlight = tracked;
+    return tracked;
   }
 
   Future<int> _loginWithSavedCredentials() async {
@@ -430,7 +410,7 @@ class ScheduleService {
     }
     if (state is WebLoginState) {
       _restore(client, rollback);
-      _autoLoginFailures.add(DateTime.now());
+      _appendAutoLoginFailure(reason: ErrorCode.webLoginRequired.wire);
       throw AcademicError(
         ErrorCode.webLoginRequired,
         '教务系统要求先完成网页统一认证，暂不支持自动登录',
@@ -438,18 +418,21 @@ class ScheduleService {
     }
     if (state is! AuthenticatedState) {
       _restore(client, rollback);
-      _autoLoginFailures.add(DateTime.now());
+      _appendAutoLoginFailure(reason: 'incomplete:${state.runtimeType}');
       throw AcademicError(
         ErrorCode.sessionExpired,
         '自动登录未完成（${state.runtimeType}）',
       );
     }
 
-    if (_client != client) {
+    if (_disposed || !identical(_client, client)) {
       throw const AcademicError(ErrorCode.sessionExpired, '登录已取消或客户端已重置');
     }
 
     await _persist(client);
+    if (_disposed || !identical(_client, client)) {
+      throw const AcademicError(ErrorCode.sessionExpired, '登录已取消或客户端已重置');
+    }
     _sessionVersion++;
     final epoch = ++_reloginEpoch;
     onDebugEvent?.call('relogin:succeeded', <String, Object?>{
@@ -471,10 +454,11 @@ class ScheduleService {
     CookieStoreSnapshot? preloadedSnapshot,
     bool hasPreloadedSnapshot = false,
   }) async {
+    if (_disposed) return null;
     final snapshot = hasPreloadedSnapshot
         ? preloadedSnapshot
         : await cookieStorage.load();
-    if (snapshot == null) return null;
+    if (_disposed || snapshot == null) return null;
     if (!sameSchool(snapshot.baseUrl, _baseUrl)) {
       await cookieStorage.clear();
       return null;
@@ -490,37 +474,25 @@ class ScheduleService {
   // 入口二：取课表（Cookie 优先，失效回退登录——需求 2）
   // -------------------------------------------------------------------------
 
-  /// 取课表。并发调用共享同一次任务（单 flight）。
-  Future<Schedule> getSchedule({
-    String? termId,
-    bool reportReloginStage = true,
-  }) {
-    final pending = _inFlight;
+  /// 取课表。同学期并发调用共享同一次任务（按 termId 分桶单 flight）。
+  Future<Schedule> getSchedule({String? termId}) {
+    final key = termId ?? '';
+    final pending = _inFlightByTerm[key];
     if (pending != null) {
-      if (_reloginFlight != null) {
-        _promoteReloginStageIfNeeded(reportReloginStage);
-      }
       return pending;
     }
-    final task = _getScheduleOnce(
-      termId: termId,
-      reportReloginStage: reportReloginStage,
-    );
-    _inFlight = task;
+    final task = _getScheduleOnce(termId: termId);
+    _inFlightByTerm[key] = task;
     return task.whenComplete(() {
-      if (_inFlight == task) _inFlight = null;
+      if (identical(_inFlightByTerm[key], task)) {
+        _inFlightByTerm.remove(key);
+      }
     });
   }
 
-  Future<Schedule> _getScheduleOnce({
-    String? termId,
-    bool reportReloginStage = true,
-  }) => _runWithReloginRetry(
+  Future<Schedule> _getScheduleOnce({String? termId}) => _runWithReloginRetry(
     (client) => client.fetchSchedule(termId),
-    reportReloginStage: reportReloginStage,
-    onAfterReloginBeforeRetry: reportReloginStage
-        ? () => onStage?.call(stageFetchingSchedule)
-        : null,
+    onAfterReloginBeforeRetry: () => onStage?.call(stageFetchingSchedule),
   );
 
   // -------------------------------------------------------------------------
@@ -611,13 +583,32 @@ class ScheduleService {
 
   /// 用 Cookie 恢复会话后补齐身份信息。
   ///
-  /// 课表接口不返回"我是谁"，所以冷启动免登时 `sessionInfo` 里的姓名学号是空的。
+  /// 课表接口不返回"我是谁"，所以冷启动免登时 `sessionInfo` 里的姓名学号是空的；
+  /// 缓存命中路径下 `_client` 尚未创建，此处按需构建并校验版本防过期引用。
   /// 失败不影响课表，静默忽略即可。
   Future<void> ensureIdentity() async {
-    final client = _client;
-    if (client == null) return;
-    if (client.session.authenticated) return;
-    await _waitForRelogin();
+    if (_disposed) return;
+    final existing = _client;
+    if (existing != null && existing.session.authenticated) return;
+    try {
+      await _waitForRelogin();
+    } catch (_) {
+      return;
+    }
+    if (_disposed) return;
+    final versionAtStart = _sessionVersion;
+    final ScheduleBackend client;
+    try {
+      client = await _ensureClient();
+    } catch (_) {
+      return;
+    }
+    if (_disposed ||
+        _sessionVersion != versionAtStart ||
+        !identical(_client, client) ||
+        client.session.authenticated) {
+      return;
+    }
     try {
       await client.checkSession();
     } catch (_) {
@@ -640,10 +631,10 @@ class ScheduleService {
     _client?.close();
     _client = null;
     _clientFlight = null;
-    _inFlight = null;
+    _inFlightByTerm.clear();
     _reloginFlight = null;
-    _reloginStageNotified = false;
     _sessionVersion++;
+    _resetVersion++;
     _pendingSignIn = null;
     accountHint = null;
     await cookieStorage.clear();
@@ -713,22 +704,39 @@ class ScheduleService {
   }
 
   Future<ScheduleBackend> _ensureClient({bool loadCookies = true}) {
+    if (_disposed) {
+      return Future<ScheduleBackend>.error(
+        const AcademicError(ErrorCode.cancelled, '服务已释放'),
+      );
+    }
     final existing = _client;
     if (existing != null) return Future.value(existing);
     final pending = _clientFlight;
-    if (pending != null) return pending;
+    if (pending != null && (_clientFlightLoadCookies || !loadCookies)) {
+      return pending;
+    }
     final task = _createClient(loadCookies: loadCookies);
     _clientFlight = task;
+    _clientFlightLoadCookies = loadCookies;
     return task.whenComplete(() {
-      if (_clientFlight == task) _clientFlight = null;
+      if (identical(_clientFlight, task)) _clientFlight = null;
     });
   }
 
   Future<ScheduleBackend> _createClient({bool loadCookies = true}) async {
+    final versionAtStart = _sessionVersion;
+    final baseUrlAtStart = _baseUrl;
     final snapshot = loadCookies ? await bootstrap() : null;
+    if (_disposed ||
+        _sessionVersion != versionAtStart ||
+        _baseUrl != baseUrlAtStart) {
+      throw const AcademicError(ErrorCode.cancelled, '会话已重置或服务已释放');
+    }
+    final existing = _client;
+    if (existing != null) return existing;
     final client = backendFactory(
       ZfClientConfig(
-        baseUrl: _baseUrl,
+        baseUrl: baseUrlAtStart,
         endpoints: qustZfEndpoints,
         cookies: snapshot,
         requestTimeoutMs: 10000,
@@ -745,10 +753,16 @@ class ScheduleService {
     await cookieStorage.save(client.exportCookies());
   }
 
-  /// 恢复旧 Cookie（重登失败的回滚）。快照作废后 generation 会变，上层回调据此丢弃。
+  /// 恢复旧 Cookie（重登失败的回滚）。快照作废或客户端已关闭时安全跳过，避免掩盖原异常。
   void _restore(ScheduleBackend client, CookieStoreSnapshot snapshot) {
-    if (snapshot.cookies.isEmpty) return;
-    client.importCookies(snapshot);
+    if (_disposed || !identical(_client, client) || snapshot.cookies.isEmpty) {
+      return;
+    }
+    try {
+      client.importCookies(snapshot);
+    } on AcademicError {
+      // 并发重置/释放期间客户端已关闭，忽略回滚异常避免吞掉上层错误。
+    }
   }
 
   /// 窗口内的自动登录是否还允许。超限时打开熔断并返回 false。
@@ -773,7 +787,7 @@ class ScheduleService {
 
   /// 仅对真实登录/认证失败计次：
   /// - 密码错误（invalidCredentials）立刻熔断防锁号；
-  /// - 验证码校验失败/统一认证拦截计入 10 分钟窗口；
+  /// - 验证码校验失败/统一认证拦截计入 10 分钟窗口，达阈值即刻打开熔断并埋点；
   /// - 一切网络/超时/5xx/403/劫持/页面残缺/验证无法确认/取消永不计次。
   void _recordAutoLoginFailure(Object error) {
     final academic = asAcademicError(error);
@@ -785,11 +799,7 @@ class ScheduleService {
       return;
     }
     if (_isRealAuthFailure(academic)) {
-      _autoLoginFailures.add(DateTime.now());
-      onDebugEvent?.call('relogin:failure-recorded', <String, Object?>{
-        'code': academic.code.wire,
-        'windowFailures': _autoLoginFailures.length,
-      });
+      _appendAutoLoginFailure(reason: academic.code.wire);
     }
   }
 
@@ -799,12 +809,31 @@ class ScheduleService {
       return;
     }
     _lastFailureRecordedReloginEpoch = reloginEpoch;
-    _autoLoginFailures.add(DateTime.now());
+    _appendAutoLoginFailure(reason: 'postRetrySessionExpired');
   }
 
-  /// 自动重登且紧接着的业务请求成功拿到数据，清空窗口内历史失败计数。
-  void _onReloginRetrySucceeded() {
-    if (!_breakerOpen) {
+  void _appendAutoLoginFailure({required String reason}) {
+    final now = DateTime.now();
+    _autoLoginFailures.removeWhere(
+      (at) => now.difference(at) > autoLoginWindow,
+    );
+    _autoLoginFailures.add(now);
+    onDebugEvent?.call('relogin:failure-recorded', <String, Object?>{
+      'code': reason,
+      'windowFailures': _autoLoginFailures.length,
+    });
+    if (!_breakerOpen && _autoLoginFailures.length >= autoLoginLimit) {
+      _breakerOpen = true;
+      onDebugEvent?.call('relogin:breaker-opened', <String, Object?>{
+        'reason': reason,
+        'windowFailures': _autoLoginFailures.length,
+      });
+    }
+  }
+
+  /// 自动重登且紧接着的业务请求成功拿到数据（且同重登世代无其他请求报过期），清空窗口内历史失败计数。
+  void _onReloginRetrySucceeded(int reloginEpoch) {
+    if (!_breakerOpen && _lastFailureRecordedReloginEpoch != reloginEpoch) {
       _autoLoginFailures.clear();
     }
   }

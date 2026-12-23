@@ -10,9 +10,10 @@
 /// 方便直接观察底层课表底端与悬浮 Dock 的对齐位置。
 library;
 
-import 'dart:async' show unawaited;
+import 'dart:async' show scheduleMicrotask, unawaited;
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, visibleForTesting;
 import 'package:flutter/material.dart';
 
 import '../src/app_model.dart';
@@ -26,6 +27,7 @@ Future<void> showAppearanceSheet(
   BuildContext context,
   AppModel model, {
   ValueListenable<double>? effectiveCellHeight,
+  ValueChanged<bool>? onDraggingChanged,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -37,8 +39,18 @@ Future<void> showAppearanceSheet(
     builder: (_) => _AppearanceSheet(
       model: model,
       effectiveCellHeight: effectiveCellHeight,
+      onDraggingChanged: onDraggingChanged,
     ),
   );
+}
+
+/// 仅供测试读取背景直绘层的当前不透明度。
+@visibleForTesting
+double? debugAppearanceSheetSurfaceOpacity(Widget widget) {
+  if (widget is CustomPaint && widget.painter is _SheetSurfacePainter) {
+    return (widget.painter! as _SheetSurfacePainter).opacity.value;
+  }
+  return null;
 }
 
 enum _AppearanceTab { size, display }
@@ -46,10 +58,15 @@ enum _AppearanceTab { size, display }
 enum _DragTarget { cellHeight, textScale }
 
 class _AppearanceSheet extends StatefulWidget {
-  const _AppearanceSheet({required this.model, this.effectiveCellHeight});
+  const _AppearanceSheet({
+    required this.model,
+    this.effectiveCellHeight,
+    this.onDraggingChanged,
+  });
 
   final AppModel model;
   final ValueListenable<double>? effectiveCellHeight;
+  final ValueChanged<bool>? onDraggingChanged;
 
   @override
   State<_AppearanceSheet> createState() => _AppearanceSheetState();
@@ -77,6 +94,7 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
 
   _AppearanceTab _tab = _AppearanceTab.size;
   _DragTarget? _draggingTarget;
+  bool _notifiedDragging = false;
 
   /// 记录最近一次拖动的滑块，在松手淡回期间保持同一条滑块的标题底衬平滑收敛，不瞬间跳变。
   _DragTarget? _lastDraggedTarget;
@@ -84,25 +102,44 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
   /// 上一次是不是停在默认值上：只在"刚刚进入默认值"那一刻震一下。
   late bool _heightAtDefault;
   late bool _scaleAtDefault;
-  late Listenable _sheetListenable;
 
   AppModel get model => widget.model;
 
-  void _initSheetListenable() {
-    _sheetListenable = Listenable.merge(<Listenable>[
-      model.prefsNotifier,
-      model.prefs.appearanceNotifier,
-      if (widget.effectiveCellHeight != null) widget.effectiveCellHeight!,
-    ]);
+  void _attachListeners() {
+    model.prefs.appearanceNotifier.addListener(_onAppearanceChanged);
+    widget.effectiveCellHeight?.addListener(_onEffectiveCellHeightChanged);
+  }
+
+  void _detachListeners(AppModel targetModel, ValueListenable<double>? height) {
+    targetModel.prefs.appearanceNotifier.removeListener(_onAppearanceChanged);
+    height?.removeListener(_onEffectiveCellHeightChanged);
+  }
+
+  void _onAppearanceChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  void _onEffectiveCellHeightChanged() {
+    // 非「自动铺满」模式下手动拖滑块已由 appearanceNotifier 驱动，
+    // 忽略紧随其后的 post-frame 行高回传，避免每格拖动多触发一次 Frame N+1 重建。
+    if (!mounted || !model.prefs.autoFitCellHeight) return;
+    setState(() {});
+  }
+
+  void _setDraggingNotified(bool dragging) {
+    if (_notifiedDragging == dragging) return;
+    _notifiedDragging = dragging;
+    widget.onDraggingChanged?.call(dragging);
   }
 
   @override
   void initState() {
     super.initState();
-    _heightAtDefault = (model.cellHeight - defaultCellHeight).abs() < 1;
+    _heightAtDefault = (model.prefs.cellHeight - defaultCellHeight).abs() < 1;
     _scaleAtDefault =
-        (model.courseTextScale - defaultCourseTextScale).abs() < 0.026;
-    _initSheetListenable();
+        (model.prefs.courseTextScale - defaultCourseTextScale).abs() < 0.026;
+    _attachListeners();
   }
 
   @override
@@ -110,15 +147,25 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.model != widget.model ||
         oldWidget.effectiveCellHeight != widget.effectiveCellHeight) {
-      _initSheetListenable();
+      _detachListeners(oldWidget.model, oldWidget.effectiveCellHeight);
+      _attachListeners();
     }
   }
 
   @override
   void dispose() {
+    if (_notifiedDragging) {
+      _notifiedDragging = false;
+      final notify = widget.onDraggingChanged;
+      if (notify != null) {
+        // 避免在 finalizeTree 锁定阶段同步触发父页 ValueNotifier / setState。
+        scheduleMicrotask(() => notify(false));
+      }
+    }
+    _detachListeners(model, widget.effectiveCellHeight);
     _ghostController.dispose();
     // 关面板（包括点外面关掉）立即落盘，不等防抖定时器。
-    unawaited(model.flushAppearance());
+    unawaited(model.prefs.flushAppearance());
     super.dispose();
   }
 
@@ -133,14 +180,16 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
     switch (_tab) {
       case _AppearanceTab.size:
         model.prefs.setAutoFitCellHeight(defaultAutoFitCellHeight);
-        model.setCellHeight(defaultCellHeight);
-        model.setCourseTextScale(defaultCourseTextScale);
+        model.prefs.setCellHeight(defaultCellHeight);
+        model.prefs.setCourseTextScale(defaultCourseTextScale);
         _heightAtDefault = true;
         _scaleAtDefault = true;
       case _AppearanceTab.display:
-        unawaited(model.setShowTeacher(true));
-        unawaited(model.setShowLocation(true));
-        unawaited(model.setShowScheduleRemarks(defaultShowScheduleRemarks));
+        unawaited(model.prefs.setShowTeacher(true));
+        unawaited(model.prefs.setShowLocation(true));
+        unawaited(
+          model.prefs.setShowScheduleRemarks(defaultShowScheduleRemarks),
+        );
         unawaited(
           model.prefs.setShowExamsInSchedule(defaultShowExamsInSchedule),
         );
@@ -149,6 +198,7 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
 
   void _startDrag(_DragTarget target) {
     if (_draggingTarget == target) return;
+    _setDraggingNotified(true);
     setState(() {
       _draggingTarget = target;
       _lastDraggedTarget = target;
@@ -158,63 +208,52 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
 
   void _endDrag(_DragTarget target) {
     if (_draggingTarget != target) return;
+    _setDraggingNotified(false);
     setState(() => _draggingTarget = null);
     unawaited(_ghostController.reverse());
   }
 
   @override
   Widget build(BuildContext context) {
-    // 仅订阅外观通道、偏好通道与当前生效行高：避免非外观状态变化引发整张弹窗无谓重建。
-    return ListenableBuilder(
-      listenable: _sheetListenable,
-      builder: (context, _) {
-        final theme = Theme.of(context);
-        final scheme = theme.colorScheme;
-        final isDragging = _draggingTarget != null;
-        final surfaceColor =
-            theme.bottomSheetTheme.backgroundColor ??
-            scheme.surfaceContainerLow;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isDragging = _draggingTarget != null;
+    final surfaceColor =
+        theme.bottomSheetTheme.backgroundColor ?? scheme.surfaceContainerLow;
 
-        return Stack(
-          children: <Widget>[
-            // 独立背景层整体做透明度淡出：卡片底色在离屏层中始终 100% 遮住内部阴影，
-            // 不会因底色变透明而露出实心阴影黑块，也不会出现透明黑 RGB 脏插值。
-            Positioned.fill(
-              child: IgnorePointer(
-                child: FadeTransition(
-                  key: const ValueKey<String>('appearance-sheet-surface'),
-                  opacity: _chromeOpacity,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: surfaceColor,
-                      borderRadius: const BorderRadius.vertical(
-                        top: Radius.circular(24),
-                      ),
-                      border: Border(
-                        top: BorderSide(
-                          color: scheme.outlineVariant.withValues(alpha: 0.45),
-                          width: 0.5,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
+    return Stack(
+      children: <Widget>[
+        // 背景层使用 CustomPaint 直接按通道乘法淡出，零离屏 OpacityLayer / saveLayer，
+        // 避免透视动画每帧分配整块弹窗 GPU 离屏纹理。
+        Positioned.fill(
+          child: IgnorePointer(
+            child: CustomPaint(
+              key: const ValueKey<String>('appearance-sheet-surface'),
+              painter: _SheetSurfacePainter(
+                opacity: _chromeOpacity,
+                surfaceColor: surfaceColor,
+                borderColor: scheme.outlineVariant.withValues(alpha: 0.45),
               ),
             ),
-            SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    // 自定义拖拽条：与背景层共用同一条淡出曲线。
-                    IgnorePointer(
-                      ignoring: isDragging,
-                      child: FadeTransition(
-                        opacity: _chromeOpacity,
-                        child: Center(
+          ),
+        ),
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                // 拖拽条与顶部栏合并为单一 FadeTransition，减少透视态离屏合成层数量。
+                IgnorePointer(
+                  ignoring: isDragging,
+                  child: FadeTransition(
+                    opacity: _chromeOpacity,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Center(
                           child: Container(
                             width: 34,
                             height: 4,
@@ -227,14 +266,7 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
                             ),
                           ),
                         ),
-                      ),
-                    ),
-                    // 顶部栏：左侧双页签切换 + 右侧恢复默认。
-                    IgnorePointer(
-                      ignoring: isDragging,
-                      child: FadeTransition(
-                        opacity: _chromeOpacity,
-                        child: Row(
+                        Row(
                           children: <Widget>[
                             SchedulePillSwitch(
                               leftLabel: '尺寸',
@@ -245,6 +277,7 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
                                     ? _AppearanceTab.display
                                     : _AppearanceTab.size;
                                 if (_tab == next) return;
+                                _setDraggingNotified(false);
                                 setState(() {
                                   _tab = next;
                                   _draggingTarget = null;
@@ -260,31 +293,32 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
                             ),
                           ],
                         ),
-                      ),
+                      ],
                     ),
-                    const SizedBox(height: 12),
-                    AnimatedSize(
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOutCubic,
-                      alignment: Alignment.topCenter,
-                      child: _tab == _AppearanceTab.size
-                          ? _buildSizeTab(context, isDragging)
-                          : _buildDisplayTab(context),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
+                const SizedBox(height: 12),
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.topCenter,
+                  child: _tab == _AppearanceTab.size
+                      ? _buildSizeTab(context, isDragging)
+                      : _buildDisplayTab(context),
+                ),
+              ],
             ),
-          ],
-        );
-      },
+          ),
+        ),
+      ],
     );
   }
 
   Widget _buildSizeTab(BuildContext context, bool isDragging) {
     final autoFit = model.prefs.autoFitCellHeight;
-    final liveHeight = widget.effectiveCellHeight?.value ?? model.cellHeight;
-    final shownHeight = autoFit ? liveHeight : model.cellHeight;
+    final liveHeight =
+        widget.effectiveCellHeight?.value ?? model.prefs.cellHeight;
+    final shownHeight = autoFit ? liveHeight : model.prefs.cellHeight;
     final sliderHeight = clampCellHeight(shownHeight);
 
     final activeTarget = _draggingTarget ?? _lastDraggedTarget;
@@ -315,6 +349,9 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
                   : const AlwaysStoppedAnimation<double>(0.0),
               headerExtra: _AutoFitChip(
                 selected: autoFit,
+                ghostProgress: activeTarget == _DragTarget.cellHeight
+                    ? _ghostProgress
+                    : const AlwaysStoppedAnimation<double>(0.0),
                 onTap: () => model.prefs.setAutoFitCellHeight(!autoFit),
               ),
               onChangeStart: (_) => _startDrag(_DragTarget.cellHeight),
@@ -326,7 +363,7 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
                 final atDefault = (rounded - defaultCellHeight).abs() < 1;
                 _maybeHaptic(atDefault, _heightAtDefault);
                 _heightAtDefault = atDefault;
-                model.setCellHeight(rounded);
+                model.prefs.setCellHeight(rounded);
               },
               onChangeEnd: (_) => _endDrag(_DragTarget.cellHeight),
             ),
@@ -341,22 +378,24 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
                 : const AlwaysStoppedAnimation<double>(1.0),
             child: _SliderRow(
               label: '课程文字大小',
-              valueText: '${(model.courseTextScale * 100).round()}%',
+              valueText: '${(model.prefs.courseTextScale * 100).round()}%',
               min: minCourseTextScale,
               max: maxCourseTextScale,
               divisions: _scaleDivisions,
               defaultValue: defaultCourseTextScale,
-              value: model.courseTextScale,
+              value: model.prefs.courseTextScale,
               ghostProgress: activeTarget == _DragTarget.textScale
                   ? _ghostProgress
                   : const AlwaysStoppedAnimation<double>(0.0),
               onChangeStart: (_) => _startDrag(_DragTarget.textScale),
               onChanged: (value) {
+                // 量化到精确 0.05 步进，消除浮点尾数漂移以最大化 _BlockPlan 缓存命中。
+                final quantized = (value * 20).round() / 20.0;
                 final atDefault =
-                    (value - defaultCourseTextScale).abs() < 0.026;
+                    (quantized - defaultCourseTextScale).abs() < 0.026;
                 _maybeHaptic(atDefault, _scaleAtDefault);
                 _scaleAtDefault = atDefault;
-                model.setCourseTextScale(value);
+                model.prefs.setCourseTextScale(quantized);
               },
               onChangeEnd: (_) => _endDrag(_DragTarget.textScale),
             ),
@@ -373,22 +412,23 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
         _DisplaySwitchRow(
           icon: Icons.person_outline_rounded,
           label: '显示教师',
-          value: model.showTeacher,
-          onChanged: (value) => unawaited(model.setShowTeacher(value)),
+          value: model.prefs.showTeacher,
+          onChanged: (value) => unawaited(model.prefs.setShowTeacher(value)),
         ),
         const Divider(height: 0, indent: 36),
         _DisplaySwitchRow(
           icon: Icons.place_outlined,
           label: '显示上课地点',
-          value: model.showLocation,
-          onChanged: (value) => unawaited(model.setShowLocation(value)),
+          value: model.prefs.showLocation,
+          onChanged: (value) => unawaited(model.prefs.setShowLocation(value)),
         ),
         const Divider(height: 0, indent: 36),
         _DisplaySwitchRow(
           icon: Icons.sticky_note_2_outlined,
           label: '显示课表备注',
-          value: model.showScheduleRemarks,
-          onChanged: (value) => unawaited(model.setShowScheduleRemarks(value)),
+          value: model.prefs.showScheduleRemarks,
+          onChanged: (value) =>
+              unawaited(model.prefs.setShowScheduleRemarks(value)),
         ),
         const Divider(height: 0, indent: 36),
         _DisplaySwitchRow(
@@ -398,10 +438,16 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
           onChanged: (value) {
             unawaited(model.prefs.setShowExamsInSchedule(value));
             if (value &&
-                model.termId.isNotEmpty &&
-                model.academic.currentTermExamsFor(model.termId).isEmpty &&
+                model.scheduleState.termId.isNotEmpty &&
+                model.academic
+                    .currentTermExamsFor(model.scheduleState.termId)
+                    .isEmpty &&
                 !model.academic.academicLoading) {
-              unawaited(model.academic.loadAcademicData(termId: model.termId));
+              unawaited(
+                model.academic.loadAcademicData(
+                  termId: model.scheduleState.termId,
+                ),
+              );
             }
           },
         ),
@@ -411,55 +457,79 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
 }
 
 /// 「自动铺满」紧凑切换胶囊，紧贴在「课表格子高度」标题行右侧。
+///
+/// 透视态直接衰减自身配色 Alpha，避免嵌套 `Opacity` 产生额外离屏 `saveLayer`。
 class _AutoFitChip extends StatelessWidget {
-  const _AutoFitChip({required this.selected, required this.onTap});
+  const _AutoFitChip({
+    required this.selected,
+    required this.ghostProgress,
+    required this.onTap,
+  });
 
   final bool selected;
+  final Animation<double> ghostProgress;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final fg = selected ? scheme.primary : scheme.onSurfaceVariant;
-    final bg = selected
+    final baseFg = selected ? scheme.primary : scheme.onSurfaceVariant;
+    final baseBg = selected
         ? scheme.primaryContainer.withValues(alpha: 0.75)
         : scheme.surfaceContainerHighest.withValues(alpha: 0.65);
+    final baseBorderAlpha = selected ? 0.35 : 0.0;
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: scheme.primary.withValues(alpha: selected ? 0.35 : 0.0),
-          ),
-        ),
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: selected ? 8 : 9,
-            vertical: 3,
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              if (selected) ...<Widget>[
-                Icon(Icons.check_rounded, size: 13, color: fg),
-                const SizedBox(width: 3),
-              ],
-              Text(
-                '自动铺满',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: fg,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+    return AnimatedBuilder(
+      animation: ghostProgress,
+      builder: (context, _) {
+        final t = ghostProgress.value.clamp(0.0, 1.0);
+        final alpha = 1.0 - t;
+        final fg = baseFg.withValues(alpha: baseFg.a * alpha);
+        final bg = baseBg.withValues(alpha: baseBg.a * alpha);
+        return IgnorePointer(
+          ignoring: t > 0.05,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: scheme.primary.withValues(
+                    alpha: baseBorderAlpha * alpha,
+                  ),
                 ),
               ),
-            ],
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: selected ? 8 : 9,
+                  vertical: 3,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    if (selected) ...<Widget>[
+                      Icon(Icons.check_rounded, size: 13, color: fg),
+                      const SizedBox(width: 3),
+                    ],
+                    Text(
+                      '自动铺满',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: fg,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -550,47 +620,35 @@ class _SliderRow extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        AnimatedBuilder(
-          animation: ghostProgress,
-          builder: (context, _) {
-            final t = ghostProgress.value;
-            // 固定内边距保持拖动前后滑块 0 像素位移；同色系 Alpha 渐显杜绝灰黑过渡帧。
-            return Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerLow.withValues(alpha: 0.92 * t),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: scheme.outlineVariant.withValues(alpha: 0.45 * t),
-                ),
-              ),
-              child: Row(
-                children: <Widget>[
-                  Text(label, style: theme.textTheme.bodyMedium),
-                  const Spacer(),
-                  if (headerExtra != null) ...<Widget>[
-                    IgnorePointer(
-                      ignoring: t > 0.05,
-                      child: Opacity(
-                        opacity: (1.0 - t).clamp(0.0, 1.0),
-                        child: headerExtra,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                  ],
-                  Text(
-                    valueText,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      fontFeatures: const <FontFeature>[
-                        FontFeature.tabularFigures(),
-                      ],
-                    ),
-                  ),
+        // 标题底衬经 CustomPaint(repaint: ghostProgress) 驱动，透视过渡期 0 Widget rebuild。
+        CustomPaint(
+          painter: _GhostHeaderBackdropPainter(
+            progress: ghostProgress,
+            fillColor: scheme.surfaceContainerLow,
+            borderColor: scheme.outlineVariant,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            child: Row(
+              children: <Widget>[
+                Text(label, style: theme.textTheme.bodyMedium),
+                const Spacer(),
+                if (headerExtra != null) ...<Widget>[
+                  headerExtra!,
+                  const SizedBox(width: 10),
                 ],
-              ),
-            );
-          },
+                Text(
+                  valueText,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontFeatures: const <FontFeature>[
+                      FontFeature.tabularFigures(),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
         const SizedBox(height: 6),
         SizedBox(
@@ -631,4 +689,101 @@ class _SliderRow extends StatelessWidget {
       ],
     );
   }
+}
+
+/// 面板背景直绘层：按 [opacity] 同步缩放背景与顶部细边 Alpha，零离屏缓冲。
+class _SheetSurfacePainter extends CustomPainter {
+  _SheetSurfacePainter({
+    required this.opacity,
+    required this.surfaceColor,
+    required this.borderColor,
+  }) : super(repaint: opacity);
+
+  final Animation<double> opacity;
+  final Color surfaceColor;
+  final Color borderColor;
+
+  static const double _radius = 24.0;
+  static const Radius _topRadius = Radius.circular(_radius);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final alpha = opacity.value.clamp(0.0, 1.0);
+    if (alpha <= 0.001 || size.isEmpty) return;
+
+    final rrect = RRect.fromRectAndCorners(
+      Offset.zero & size,
+      topLeft: _topRadius,
+      topRight: _topRadius,
+    );
+    canvas.drawRRect(
+      rrect,
+      Paint()..color = surfaceColor.withValues(alpha: surfaceColor.a * alpha),
+    );
+
+    final effectiveRadius = size.width < _radius * 2 ? size.width / 2 : _radius;
+    final topBorderPath = Path()
+      ..moveTo(0, effectiveRadius)
+      ..arcToPoint(
+        Offset(effectiveRadius, 0),
+        radius: Radius.circular(effectiveRadius),
+      )
+      ..lineTo(size.width - effectiveRadius, 0)
+      ..arcToPoint(
+        Offset(size.width, effectiveRadius),
+        radius: Radius.circular(effectiveRadius),
+      );
+    canvas.drawPath(
+      topBorderPath,
+      Paint()
+        ..color = borderColor.withValues(alpha: borderColor.a * alpha)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.5,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _SheetSurfacePainter oldDelegate) =>
+      oldDelegate.opacity != opacity ||
+      oldDelegate.surfaceColor != surfaceColor ||
+      oldDelegate.borderColor != borderColor;
+}
+
+/// 滑块标题行透视底衬直绘层：透视动画期间 0 Widget rebuild。
+class _GhostHeaderBackdropPainter extends CustomPainter {
+  _GhostHeaderBackdropPainter({
+    required this.progress,
+    required this.fillColor,
+    required this.borderColor,
+  }) : super(repaint: progress);
+
+  final Animation<double> progress;
+  final Color fillColor;
+  final Color borderColor;
+
+  static const Radius _radius = Radius.circular(10);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final t = progress.value.clamp(0.0, 1.0);
+    if (t <= 0.001 || size.isEmpty) return;
+    final rrect = RRect.fromRectAndRadius(Offset.zero & size, _radius);
+    canvas.drawRRect(
+      rrect,
+      Paint()..color = fillColor.withValues(alpha: 0.92 * t),
+    );
+    canvas.drawRRect(
+      rrect.deflate(0.5),
+      Paint()
+        ..color = borderColor.withValues(alpha: 0.45 * t)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _GhostHeaderBackdropPainter oldDelegate) =>
+      oldDelegate.progress != progress ||
+      oldDelegate.fillColor != fillColor ||
+      oldDelegate.borderColor != borderColor;
 }

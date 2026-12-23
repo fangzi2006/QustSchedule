@@ -290,29 +290,27 @@ class _ChangelogPageState extends State<ChangelogPage> {
     final bulletDotColor = theme.colorScheme.primary.withValues(alpha: 0.7);
 
     // 行级视口懒构建：
-    // 1. 入场滑行期 cacheExtent=0.0 仅构建与光栅化可视区内的 6~8 行，落稳后恢复 250dp；
+    // 1. 直接由 ListView.builder 按视口懒构建，避免入场结束时 cacheExtent 突刺；
     // 2. 移动端不挂载 SelectionArea（避免 SelectableRegion 逐段注册开销），桌面端保留框选复制；
     // 3. 切片背景与边框仅用硬件快速路径 RRect/Rect/Line 绘制（零 Path 细分）。
     final isDesktop =
         defaultTargetPlatform == TargetPlatform.windows ||
         defaultTargetPlatform == TargetPlatform.linux ||
         defaultTargetPlatform == TargetPlatform.macOS;
-    final Widget list = TransitionCacheExtentBuilder(
-      builder: (context, scrollCacheExtent) => ListView.builder(
-        scrollCacheExtent: scrollCacheExtent,
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-        itemCount: _rows.length,
-        itemBuilder: (context, index) => _buildRow(
-          context,
-          theme,
-          _rows[index],
-          cardColor: cardColor,
-          currentSide: currentSide,
-          normalSide: normalSide,
-          descBaseStyle: descBaseStyle,
-          itemBaseStyle: itemBaseStyle,
-          bulletDotColor: bulletDotColor,
-        ),
+    final Widget list = ListView.builder(
+      addAutomaticKeepAlives: false,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      itemCount: _rows.length,
+      itemBuilder: (context, index) => _buildRow(
+        context,
+        theme,
+        _rows[index],
+        cardColor: cardColor,
+        currentSide: currentSide,
+        normalSide: normalSide,
+        descBaseStyle: descBaseStyle,
+        itemBaseStyle: itemBaseStyle,
+        bulletDotColor: bulletDotColor,
       ),
     );
     return KeyedSubtree(

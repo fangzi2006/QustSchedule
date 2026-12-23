@@ -279,9 +279,9 @@ Map<String, String> formValues(String scope) {
 }
 
 /// 页面里所有 `type=hidden` 输入框（不限是否在 form 内）。
-Map<String, String> hiddenFields(String html) {
+Map<String, String> hiddenFields(String html, {List<TagMatch>? tags}) {
   final values = <String, String>{};
-  for (final element in allTags(html)) {
+  for (final element in tags ?? allTags(html)) {
     if (element.tag != 'input') continue;
     if ((element.attrs['type'] ?? '').toLowerCase() != 'hidden') continue;
     final name = element.attrs['name'];
@@ -335,7 +335,8 @@ bool _isLoginPageWithTags(String html, List<TagMatch> tags) {
   return false;
 }
 
-bool isLoginPage(String html) => _isLoginPageWithTags(html, allTags(html));
+bool isLoginPage(String html, {List<TagMatch>? tags}) =>
+    _isLoginPageWithTags(html, tags ?? allTags(html));
 
 class LoginForm {
   final Map<String, String> attrs;
@@ -345,9 +346,10 @@ class LoginForm {
 }
 
 /// 页面里承载登录提交的表单：优先"含 execution + password"，其次"含密码框"，最后第一个 form。
-LoginForm? loginForm(String html) {
-  final forms =
-      allTags(html).where((element) => element.tag == 'form').toList();
+LoginForm? loginForm(String html, {List<TagMatch>? tags}) {
+  final forms = (tags ?? allTags(html))
+      .where((element) => element.tag == 'form')
+      .toList();
   if (forms.isEmpty) return null;
   bool containsPassword(TagMatch form) => hasPasswordInput(innerOf(html, form));
   bool containsExecution(TagMatch form) =>
@@ -383,11 +385,12 @@ class CaptchaScan {
 CaptchaScan detectCaptcha(
   String html, {
   List<String> fieldNames = const ['RANDOMCODE', 'yzm', 'authcode', 'captcha'],
+  List<TagMatch>? tags,
 }) {
-  final form = loginForm(html);
+  final form = loginForm(html, tags: tags);
   final scope = form == null ? html : form.inner;
   final wanted = fieldNames.map((name) => name.toLowerCase()).toSet();
-  final scopeTags = allTags(scope);
+  final scopeTags = form == null && tags != null ? tags : allTags(scope);
   final field = _firstOrNull(scopeTags.where((element) {
     final name = element.attrs['name'] ?? '';
     return element.tag == 'input' &&
@@ -452,13 +455,13 @@ String _cleanIdentityText(String raw, bool stripRoleSuffix) {
 /// 从首页 HTML 读学号/姓名。移植自原项目 `parseName()`：
 /// `.infoContentTitle` 一类"姓名-学号"标题 → 姓名/学号输入框 → `.middletopdwxxtit` 标签对，
 /// 兼容正方 v5 定制首页与"只有姓名没有学号"的变体。
-Identity identity(String html) {
-  final tags = allTags(html);
-  if (_isLoginPageWithTags(html, tags)) {
+Identity identity(String html, {List<TagMatch>? tags}) {
+  final resolvedTags = tags ?? allTags(html);
+  if (_isLoginPageWithTags(html, resolvedTags)) {
     return const Identity(studentName: '', studentId: '');
   }
 
-  for (final element in tags) {
+  for (final element in resolvedTags) {
     if (!const {'infoContentTitle', 'userInfo', 'user-info'}
         .any((token) => hasClass(element.attrs, token))) {
       continue;
@@ -474,8 +477,8 @@ Identity identity(String html) {
   }
 
   final profile = <String, String>{};
-  for (final label
-      in tags.where((element) => hasClass(element.attrs, 'middletopdwxxtit'))) {
+  for (final label in resolvedTags
+      .where((element) => hasClass(element.attrs, 'middletopdwxxtit'))) {
     final next = _nextSiblingElement(html, label);
     if (next == null || !hasClass(next.attrs, 'middletopdwxxcont')) continue;
     final key = textOf(html, label)
@@ -494,7 +497,7 @@ Identity identity(String html) {
   ];
   var studentName = '';
   for (final predicate in nameSelectors) {
-    final found = _firstOrNull(tags.where(predicate));
+    final found = _firstOrNull(resolvedTags.where(predicate));
     if (found == null) continue;
     // input 的 value 是纯姓名，不做角色后缀剥离；文本节点可能带"学生/教师"标签。
     studentName =
@@ -511,7 +514,7 @@ Identity identity(String html) {
   ];
   var studentId = '';
   for (final predicate in idSelectors) {
-    final found = _firstOrNull(tags.where(predicate));
+    final found = _firstOrNull(resolvedTags.where(predicate));
     if (found == null) continue;
     studentId = elementText(html, found).trim();
     if (studentId.isNotEmpty) break;
@@ -522,7 +525,15 @@ Identity identity(String html) {
 }
 
 TagMatch? _nextSiblingElement(String html, TagMatch element) {
-  for (final match in _tagPattern.allMatches(html, element.endOfStartTag)) {
+  var startFrom = element.endOfStartTag;
+  final closeStart = closingIndex(html, element);
+  if (closeStart >= 0) {
+    final closeEnd = html.indexOf('>', closeStart);
+    if (closeEnd >= 0) {
+      startFrom = closeEnd + 1;
+    }
+  }
+  for (final match in _tagPattern.allMatches(html, startFrom)) {
     final raw = match.group(0) ?? '';
     final tag = (match.group(1) ?? '').toLowerCase();
     if (raw.startsWith('</') || tag == '!doctype') continue;

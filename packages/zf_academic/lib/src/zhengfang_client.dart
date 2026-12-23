@@ -43,6 +43,34 @@ const List<String> _messageIds = [
 ];
 const List<String> _messageClasses = ['alert-danger', 'alert-error'];
 
+final RegExp _zfProbeHintRe = RegExp(
+  r'login_getPublicKey|xtgl/|教学管理信息服务平台',
+  caseSensitive: false,
+);
+final RegExp _titleRe = RegExp(
+  r'<title[^>]*>([\s\S]*?)</title>',
+  caseSensitive: false,
+);
+final RegExp _hexOnlyRe = RegExp(r'^[0-9a-f]+$', caseSensitive: false);
+final RegExp _base64ShapeRe = RegExp(r'^[A-Za-z0-9+/]+=*$');
+final RegExp _controlCharsRe = RegExp(r'[\u0000-\u001f\u007f]');
+final RegExp _whitespaceCollapseRe = RegExp(r'\s+');
+final RegExp _credHintRe = RegExp(r'密码错误|用户名或密码');
+final RegExp _alertRe = RegExp(r"""alert\s*\(\s*['"]([^'"\r\n]+)['"]\s*\)""");
+final RegExp _captchaFailureRe = RegExp(
+  r'(?:验证码|校验码|附加码|captcha|verification\s*code).{0,24}(?:错误|不正确|有误|不对|失效|过期|incorrect|invalid|expired)|(?:invalid|incorrect|expired)\s+(?:captcha|verification\s*code)',
+  caseSensitive: false,
+);
+final RegExp _credentialFailureRe = RegExp(
+  r'密码错误|密码不正确|密码有误|用户名或密码|账号或密码|帐号或密码|账户或密码|用户名不存在|用户不存在|账号不存在|帐号不存在|学号不存在|(?:invalid|incorrect)\s+(?:username|password|credentials)|password\s+(?:is\s+)?(?:incorrect|invalid)',
+  caseSensitive: false,
+);
+final RegExp _trailingSlashesRe = RegExp(r'/+$');
+final RegExp _clickMenuRe = RegExp(
+  r"""^\s*clickMenu\(\s*['"](N\d+)['"]\s*,\s*['"]([^'"]+)['"]\s*,""",
+);
+final RegExp _httpSchemePrefixRe = RegExp(r'^https?://', caseSensitive: false);
+
 int _sequence = 0;
 
 String _newContinuationId() {
@@ -105,8 +133,8 @@ final class FormPendingLogin extends PendingLogin {
 /// 登录失败的归类结果。
 typedef LoginFailure = ({ErrorCode code, String message});
 
-String _messageElementText(String html) {
-  return allTags(html)
+String _messageElementText(String html, {List<TagMatch>? tags}) {
+  return (tags ?? allTags(html))
       .where((element) =>
           _messageIds.contains(element.attrs['id'] ?? '') ||
           _messageClasses.any((token) => hasClass(element.attrs, token)))
@@ -134,8 +162,8 @@ String _jsonMessageField(String html) {
 /// 读页面里的密码加密开关（`mmsfjm`）。对齐 SDK 的口径：取**所有** `input[name=mmsfjm]`
 /// 或 `input#mmsfjm`（不限 type），取值必须唯一且是 `0`/`1`，否则按结构变化处理，
 /// 而不是拿着一个不确定的值去赌。
-String? _readEncryptionFlag(String html) {
-  final values = allTags(html)
+String? _readEncryptionFlag(String html, {List<TagMatch>? tags}) {
+  final values = (tags ?? allTags(html))
       .where((element) =>
           element.tag == 'input' &&
           (element.attrs['name'] == 'mmsfjm' ||
@@ -270,22 +298,7 @@ class ZhengfangClient {
     _pending = null;
   }
 
-  /// 作废当前会话：清空 Cookie、递增世代、丢弃登录续期信息。
-  void invalidate() {
-    _cookies.invalidate();
-    _pending = null;
-    _identity = const Identity(studentName: '', studentId: '');
-    _username = '';
-    _route = null;
-    _lastTerms = null;
-    _csrfTokenLogout = null;
-  }
-
-  /// 释放客户端与底层传输（dart:io 连接池），并作废会话。幂等，可重复调用。
-  void close() {
-    if (_closed) return;
-    _closed = true;
-    invalidate();
+  void _clearLastDebugPayloads() {
     lastScheduleRawBody = null;
     lastScheduleRows = const <Map<String, dynamic>>[];
     lastScheduleRemarkRows = const <Map<String, dynamic>>[];
@@ -294,6 +307,25 @@ class ZhengfangClient {
     lastExamsRows = const <Map<String, dynamic>>[];
     lastGradesRawBody = null;
     lastGradesRows = const <Map<String, dynamic>>[];
+  }
+
+  /// 作废当前会话：清空 Cookie、递增世代、丢弃登录续期信息与上一次查询缓存。
+  void invalidate() {
+    _cookies.invalidate();
+    _pending = null;
+    _identity = const Identity(studentName: '', studentId: '');
+    _username = '';
+    _route = null;
+    _lastTerms = null;
+    _csrfTokenLogout = null;
+    _clearLastDebugPayloads();
+  }
+
+  /// 释放客户端与底层传输（dart:io 连接池），并作废会话。幂等，可重复调用。
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    invalidate();
     _http.close();
   }
 
@@ -375,21 +407,22 @@ class ZhengfangClient {
     reachable = true;
     httpStatus = page.status;
 
-    final hidden = hiddenFields(page.body);
-    if (isLoginPage(page.body)) looksLikeZhengfang = true;
+    final pageTags = allTags(page.body);
+    final hidden = hiddenFields(page.body, tags: pageTags);
+    if (isLoginPage(page.body, tags: pageTags)) looksLikeZhengfang = true;
     if (hidden['csrftoken'] != null) looksLikeZhengfang = true;
-    if (RegExp(r'login_getPublicKey|xtgl/|教学管理信息服务平台', caseSensitive: false)
-        .hasMatch(page.body)) {
+    if (_zfProbeHintRe.hasMatch(page.body)) {
       looksLikeZhengfang = true;
     }
     try {
-      passwordEncryption = _readEncryptionFlag(page.body) == '1';
+      passwordEncryption =
+          _readEncryptionFlag(page.body, tags: pageTags) == '1';
     } catch (error) {
       passwordEncryption = false;
       notes.add('密码加密标记无法判定：${_describe(error)}');
     }
 
-    final captcha = detectCaptcha(page.body);
+    final captcha = detectCaptcha(page.body, tags: pageTags);
     captchaRequired = captcha.control != null;
     if (captcha.imageOnly != null || captcha.fieldOnly != null) {
       notes.add('验证码控件形式不完整（只有图或只有输入框），可能需要改用教务网页登录');
@@ -423,11 +456,8 @@ class ZhengfangClient {
   /// 其余失败抛 `AcademicError`（INVALID_CREDENTIALS / WEB_LOGIN_REQUIRED / PAGE_CHANGED ...）。
   Future<AuthState> login(Credentials credentials) async {
     assertActive();
-    _pending = null;
-    _route = null;
-    // 新登录作废旧会话：与原项目 `session.invalidate()` 的行为一致。
-    _cookies.invalidate();
-    _identity = const Identity(studentName: '', studentId: '');
+    // 新登录作废旧会话并清理上次调试载荷：与原项目 `session.invalidate()` 的行为一致。
+    invalidate();
     _username = credentials.username;
 
     if (_config.casLoginUrl != null && _config.casLoginUrl!.trim().isNotEmpty) {
@@ -521,7 +551,8 @@ class ZhengfangClient {
     }
     assertActive();
     // 登录页 = 确证失效；非 2xx = 无法确认（学校没开这个页面/结构变了），不能驱动重登。
-    if (isLoginPage(response.body)) {
+    final bodyTags = allTags(response.body);
+    if (isLoginPage(response.body, tags: bodyTags)) {
       return const SessionState(
         status: SessionStatus.expired,
         studentId: '',
@@ -535,7 +566,7 @@ class ZhengfangClient {
         studentName: '',
       );
     }
-    var parsed = identity(response.body);
+    var parsed = identity(response.body, tags: bodyTags);
     if (parsed.studentId.isEmpty) parsed = await _menuIdentityFallback(parsed);
     assertActive();
     final authenticated = parsed.studentId.isNotEmpty ||
@@ -649,21 +680,21 @@ class ZhengfangClient {
     final page = await _zfScheduleRequest(id);
     assertActive();
     lastScheduleRawBody = page.body;
-    // 会话过期但跳转落在同主机登录页时，拿到的是登录页 HTML 而不是 JSON。
-    // 不识别的话会把"没读到"解析成"这学期没课"，进而用空课表覆盖缓存。
-    if (isLoginPage(page.body)) {
-      throw AcademicError(ErrorCode.sessionExpired, '登录已失效，请重新登录');
-    }
+    // JSON 优先一次解码，跳过对整份 JSON 跑 HTML `allTags()` 扫描，并复用解码结果提取 kbList/sjkList。
+    final decoded = tryDecodeJsonBody(page.body);
     final rows = listRows(
       page.body,
       const ['kbList', 'data'],
       statusCode: page.status,
+      predecoded: decoded,
     );
     lastScheduleRows = rows;
     final entries = jsonSchedule(rows);
     // 备注：实践课程 / 其他课程（sjkList，可能没有——取不到就是空，不影响主流程）。
-    final remarkRows =
-        listRowsOrEmpty(page.body, const ['sjkList', 'sjk_list']);
+    final remarkRows = listRowsOrEmptyFromDecoded(
+      decoded.value,
+      const ['sjkList', 'sjk_list'],
+    );
     lastScheduleRemarkRows = remarkRows;
     final remarks = jsonScheduleRemarks(remarkRows);
     _debug('schedule:parsed', <String, Object?>{
@@ -746,14 +777,19 @@ class ZhengfangClient {
     );
     assertActive();
     lastExamsRawBody = response.body;
-    _guardResponse(
-      response,
-      serverErrorMessage: '教务返回了错误/维护页面，不是考试数据',
-    );
+    final decoded = tryDecodeJsonBody(response.body);
+    if (!decoded.ok || response.status >= 400) {
+      _guardResponse(
+        response,
+        serverErrorMessage: '教务返回了错误/维护页面，不是考试数据',
+        checkLogin: !decoded.ok,
+      );
+    }
     final rows = listRows(
       response.body,
       const ['items', 'data', 'rows'],
       statusCode: response.status,
+      predecoded: decoded,
     );
     lastExamsRows = rows;
     final items = jsonExams(rows);
@@ -803,13 +839,20 @@ class ZhengfangClient {
     );
     assertActive();
     lastGradesRawBody = response.body;
-    _guardResponse(
-      response,
-      serverErrorMessage: '教务返回了错误/维护页面，不是成绩数据',
-    );
+    // JSON 优先一次解码，避免正常成绩 JSON 触发整页 HTML 扫描与多次 jsonDecode。
+    final decoded = tryDecodeJsonBody(response.body);
+    if (!decoded.ok || response.status >= 400) {
+      _guardResponse(
+        response,
+        serverErrorMessage: '教务返回了错误/维护页面，不是成绩数据',
+        checkLogin: !decoded.ok,
+      );
+    }
     // 先尝试安全提取成绩列表
-    final rows =
-        listRowsOrEmpty(response.body, const ['items', 'data', 'rows']);
+    final rows = decoded.ok
+        ? listRowsOrEmptyFromDecoded(
+            decoded.value, const ['items', 'data', 'rows'])
+        : const <Map<String, dynamic>>[];
     if (rows.isNotEmpty) {
       lastGradesRows = rows;
       final items = jsonGrades(rows);
@@ -823,20 +866,10 @@ class ZhengfangClient {
     }
 
     // 【未评教判定逻辑说明】
-    // 真实正方教务系统在学生未评教时，接口行为可能表现为：
-    //  1. 返回空数据列表（rows 为空）且顶层带 message / msg 字段提示未评教；
-    //  2. 或直接返回不含 items/rows 的错误对象（如 {"message": "请先完成本学期教学质量评价后再查询成绩", "flag": "-1"}）；
-    //  3. 或返回包含“教学质量评价”/“请先评教”的错误页面或弹窗提示。
-    // 注意：若 rows.isNotEmpty（即已解析出有效成绩），切勿因为某些课程名称（如
-    // “教学质量评价与监控专题”）或页面元数据中包含相关字符串而误触发拦截。
-    //
-    // 目前缺乏生产环境不同正方版本未评教状态的完整全量样本（例如准确的 code、flag 字段），
-    // 现采用「数据优先 + 空数据拦截」的稳健策略：
-    //  - 若已有成绩数据解析出来（rows.isNotEmpty），优先出分；
-    //  - 若 rows 为空，且 message 弹窗提示或原始响应中存在未评教关键词，则抛出 ErrorCode.notEvaluated；
-    //  - 若既无成绩数据也非未评教提示，则通过 listRows 走通用的列表结构校验与 PAGE_CHANGED 报错。
-    // 后续如有教务系统真实未评教返回样本（如特定 JSON code、status 字段），可在此处精准替换调整。
-    final detail = messageOf(response.body);
+    // 数据优先 + 空数据拦截：仅当 rows 为空时结合 message 提示与原始响应关键词判定未评教。
+    final detail = decoded.ok
+        ? jsonMessageFromDecoded(decoded.value)
+        : messageOf(response.body);
     final hasEvaluationAlert = detail.contains('评价') || detail.contains('评教');
     final hasRawAlert =
         response.body.contains('教学质量评价') || response.body.contains('请先评教');
@@ -853,6 +886,7 @@ class ZhengfangClient {
       response.body,
       const ['items', 'data', 'rows'],
       statusCode: response.status,
+      predecoded: decoded,
     );
     lastGradesRows = verifiedRows;
     final items = jsonGrades(verifiedRows);
@@ -894,7 +928,8 @@ class ZhengfangClient {
       rethrow;
     }
     assertActive();
-    final hidden = hiddenFields(page.body);
+    final pageTags = allTags(page.body);
+    final hidden = hiddenFields(page.body, tags: pageTags);
     if (hidden['csrftoken'] == null) {
       _guardResponse(
         page,
@@ -908,11 +943,11 @@ class ZhengfangClient {
         httpStatus: page.status >= 400 ? page.status : null,
       );
     }
-    final encryption = _readEncryptionFlag(page.body);
+    final encryption = _readEncryptionFlag(page.body, tags: pageTags);
     if (encryption != null) hidden['mmsfjm'] = encryption;
 
     // login_logoutAccount.html 需要的令牌：按 id 或 name 找，找不到就留空（与浏览器一致）。
-    final logoutField = firstOf(allTags(page.body).where((element) =>
+    final logoutField = firstOf(pageTags.where((element) =>
         element.tag == 'input' &&
         (element.attrs['id'] == 'csrfTokenLogout' ||
             element.attrs['name'] == 'csrfTokenLogout')));
@@ -924,15 +959,11 @@ class ZhengfangClient {
       'csrftoken': hidden['csrftoken'] != null,
       'mmsfjm': encryption ?? '(无此标记，按明文)',
       'hiddenKeys': (hidden.keys.toList()..sort()).join(','),
-      'title': RegExp(r'<title[^>]*>([\s\S]*?)</title>', caseSensitive: false)
-              .firstMatch(page.body)
-              ?.group(1)
-              ?.trim() ??
-          '',
-      'hasForm': allTags(page.body).any((element) => element.tag == 'form'),
+      'title': _titleRe.firstMatch(page.body)?.group(1)?.trim() ?? '',
+      'hasForm': pageTags.any((element) => element.tag == 'form'),
     });
 
-    final captcha = detectCaptcha(page.body);
+    final captcha = detectCaptcha(page.body, tags: pageTags);
     if (captcha.control != null) {
       final imageUrl = _resolveUrlOrThrow(page.url, captcha.control!.imageSrc);
       final continuationId = _newContinuationId();
@@ -1030,9 +1061,8 @@ class ZhengfangClient {
         'modulusLength': modulus.length,
         'modulusPreview': modulus.substring(0, min(24, modulus.length)),
         'exponent': exponent,
-        'looksHex':
-            RegExp(r'^[0-9a-f]+$', caseSensitive: false).hasMatch(modulus),
-        'looksBase64': RegExp(r'^[A-Za-z0-9+/]+=*$').hasMatch(modulus),
+        'looksHex': _hexOnlyRe.hasMatch(modulus),
+        'looksBase64': _base64ShapeRe.hasMatch(modulus),
       });
       mm = zfFormEncryptPassword(modulus, exponent, password);
     }
@@ -1064,8 +1094,7 @@ class ZhengfangClient {
       // 密码本身的形状信息（不含密码内容），用于核对输入是否被敲错。
       'passwordLength': password.length,
       'passwordCodepoints': password.runes.length,
-      'passwordHasControlChars':
-          RegExp(r'[\u0000-\u001f\u007f]').hasMatch(password),
+      'passwordHasControlChars': _controlCharsRe.hasMatch(password),
     });
 
     final result = await _http.postPairs(
@@ -1075,14 +1104,17 @@ class ZhengfangClient {
     );
     assertActive();
 
-    final plainPreview = stripTags(result.body).replaceAll(RegExp(r'\s+'), ' ');
+    final resultTags = allTags(result.body);
+    final resultIsLoginPage = isLoginPage(result.body, tags: resultTags);
+    final plainPreview =
+        stripTags(result.body).replaceAll(_whitespaceCollapseRe, ' ');
     final bodyPreview = plainPreview.length > 500
         ? plainPreview.substring(0, 500)
         : plainPreview;
     _debug('auth:response', <String, Object?>{
       'status': result.status,
       'url': result.url,
-      'isLoginPage': isLoginPage(result.body),
+      'isLoginPage': resultIsLoginPage,
       'bodyText': password.isNotEmpty
           ? bodyPreview.split(password).join('***')
           : bodyPreview,
@@ -1091,8 +1123,8 @@ class ZhengfangClient {
     // 学校真的拒绝了这次登录时，先报它的原因，再去试着读身份信息——否则错误会被后续
     // 的"登录页重定向"覆盖成一句含糊的提示。
     ResponseDiagnosis? postDiagnosis;
-    if (isLoginPage(result.body)) {
-      final failure = _classifyLoginFailure(result.body);
+    if (resultIsLoginPage) {
+      final failure = _classifyLoginFailure(result.body, tags: resultTags);
       if (failure != null && failure.code == ErrorCode.invalidCredentials) {
         _pending = null;
         throw AcademicError(ErrorCode.invalidCredentials, failure.message);
@@ -1150,7 +1182,7 @@ class ZhengfangClient {
         serverErrorMessage: '教务返回了错误/维护页面，登录请求未正常处理',
       );
     }
-    if (RegExp(r'密码错误|用户名或密码').hasMatch(result.body)) {
+    if (_credHintRe.hasMatch(result.body)) {
       throw AcademicError(ErrorCode.invalidCredentials, '用户名或密码不正确');
     }
     throw AcademicError(ErrorCode.validationFailed, '登录响应无法验证，请重试或使用教务网页登录');
@@ -1176,31 +1208,21 @@ class ZhengfangClient {
     }
   }
 
-  LoginFailure? _classifyLoginFailure(String html) {
+  LoginFailure? _classifyLoginFailure(String html, {List<TagMatch>? tags}) {
     final jsonMessage = _jsonMessageField(html);
-    final alerts = RegExp(r"""alert\s*\(\s*['"]([^'"\r\n]+)['"]\s*\)""")
-        .allMatches(html)
-        .map((match) => match.group(1) ?? '')
-        .toList();
+    final alerts =
+        _alertRe.allMatches(html).map((match) => match.group(1) ?? '').toList();
     final messages = <String>[
       jsonMessage,
-      _messageElementText(html),
+      _messageElementText(html, tags: tags),
       ...alerts,
-      stripTags(html)
+      stripTags(html),
     ];
 
-    final captchaFailure = RegExp(
-      r'(?:验证码|校验码|附加码|captcha|verification\s*code).{0,24}(?:错误|不正确|有误|不对|失效|过期|incorrect|invalid|expired)|(?:invalid|incorrect|expired)\s+(?:captcha|verification\s*code)',
-      caseSensitive: false,
-    );
-    if (messages.any(captchaFailure.hasMatch)) {
+    if (messages.any(_captchaFailureRe.hasMatch)) {
       return (code: ErrorCode.captchaRequired, message: '验证码错误或已过期，请重新输入');
     }
-    final credentialFailure = RegExp(
-      r'密码错误|密码不正确|密码有误|用户名或密码|账号或密码|帐号或密码|账户或密码|用户名不存在|用户不存在|账号不存在|帐号不存在|学号不存在|(?:invalid|incorrect)\s+(?:username|password|credentials)|password\s+(?:is\s+)?(?:incorrect|invalid)',
-      caseSensitive: false,
-    );
-    if (messages.any(credentialFailure.hasMatch)) {
+    if (messages.any(_credentialFailureRe.hasMatch)) {
       return (code: ErrorCode.invalidCredentials, message: '用户名或密码不正确');
     }
     if (jsonMessage.contains('验证码')) {
@@ -1228,7 +1250,7 @@ class ZhengfangClient {
       scheme: base.scheme,
       host: base.host,
       port: base.hasPort ? base.port : null,
-      path: '${base.path.replaceAll(RegExp(r'/+$'), '')}/sso/zfiotlogin',
+      path: '${base.path.replaceAll(_trailingSlashesRe, '')}/sso/zfiotlogin',
     );
     try {
       final response = await _http.get(
@@ -1292,10 +1314,11 @@ class ZhengfangClient {
       const HttpRequestOptions(),
     );
     assertActive();
-    if (isLoginPage(response.body)) {
+    final bodyTags = allTags(response.body);
+    if (isLoginPage(response.body, tags: bodyTags)) {
       return const Identity(studentName: '', studentId: '');
     }
-    var parsed = identity(response.body);
+    var parsed = identity(response.body, tags: bodyTags);
     if (parsed.studentId.isEmpty) parsed = await _menuIdentityFallback(parsed);
     assertActive();
     return parsed;
@@ -1315,8 +1338,9 @@ class ZhengfangClient {
       return current;
     }
     assertActive();
-    if (isLoginPage(body)) return current;
-    final fallback = identity(body);
+    final bodyTags = allTags(body);
+    if (isLoginPage(body, tags: bodyTags)) return current;
+    final fallback = identity(body, tags: bodyTags);
     return Identity(
       studentName: current.studentName.isNotEmpty
           ? current.studentName
@@ -1395,9 +1419,7 @@ class ZhengfangClient {
     for (final node in allTags(page.body)) {
       final onclick = node.attrs['onclick'];
       if (onclick == null) continue;
-      final match = RegExp(
-              r"""^\s*clickMenu\(\s*['"](N\d+)['"]\s*,\s*['"]([^'"]+)['"]\s*,""")
-          .firstMatch(onclick);
+      final match = _clickMenuRe.firstMatch(onclick);
       if (match == null) continue;
       if (match.group(2) == '/kbcx/xskbcx_cxXskbcxIndex.html') {
         routes.add(ZfRoute(
@@ -1504,7 +1526,7 @@ class SessionInfo {
 }
 
 String _resolveUrlOrThrow(String base, String relative) {
-  if (RegExp(r'^https?://', caseSensitive: false).hasMatch(relative)) {
+  if (_httpSchemePrefixRe.hasMatch(relative)) {
     return relative;
   }
   try {

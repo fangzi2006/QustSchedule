@@ -11,7 +11,6 @@ import 'dart:math' as math;
 import 'package:zf_academic/zf_academic.dart';
 
 import 'course_text.dart';
-import 'reschedule.dart';
 import 'schedule_engine/projection_engine.dart';
 import 'schedule_engine/schedule_overlay.dart';
 import 'stable_hash.dart';
@@ -283,15 +282,17 @@ class WidgetSnapshot {
 
   Map<String, Object?> toJson() => <String, Object?>{
     ..._canonicalBody(),
-    'generatedAtMs': generatedAtMs,
     'fingerprint': fingerprint,
   };
 
+  /// 序列化为下发给原生端的稳定载荷 JSON。
+  ///
+  /// 刻意不写入易变的 `generatedAtMs`，确保同内容/同样式快照在任意时刻序列化均逐字节一致，
+  /// 使 Android `WidgetStore.saveSnapshot()` 可通过 O(1) 字符串判等直接命中缓存与跳过磁盘 `.commit()`。
   String toPayloadJson() {
     final cached = _canonicalJson;
     if (cached != null && cached.length >= 2 && cached.endsWith('}')) {
       return '${cached.substring(0, cached.length - 1)},'
-          '"generatedAtMs":$generatedAtMs,'
           '"fingerprint":${jsonEncode(fingerprint)}}';
     }
     return jsonEncode(toJson());
@@ -335,7 +336,6 @@ WidgetSnapshot buildSignedOutWidgetSnapshot(
 WidgetSnapshot buildWidgetSnapshot({
   required String termId,
   required List<ScheduleEntry> entries,
-  required List<RescheduleRule> reschedules,
   required DateTime termStart,
   required List<Timetable> timetables,
   required Map<PeriodGroup, int> sectionCounts,
@@ -358,78 +358,36 @@ WidgetSnapshot buildWidgetSnapshot({
   );
   final termStartIso = formatIsoDate(mondayStartUtc);
   final todayUtc = DateTime.utc(now.year, now.month, now.day);
+  final effectiveOverlay =
+      overlay ?? ScheduleOverlay.empty(accountKey: '', termId: termId);
+  final schedule = Schedule(
+    termId: termId,
+    entries: entries,
+    maxWeeks: safeMaxWeek,
+  );
 
-  final hasReschedules = reschedules.isNotEmpty;
-  final weekViews = <int, RescheduleWeekView>{};
   final resolvedViews = <int, ResolvedWeekView>{};
-  final weekEntriesByDay = <int, Map<int, List<ScheduleEntry>>>{};
-  final rawWeekKeys = <int, Set<String>>{};
+  final weekItemsByDay = <int, Map<int, List<ResolvedCourseItem>>>{};
   final sectionCache = <String, List<SectionTime>>{};
   final dayPlans = <WidgetDayPlan>[];
 
-  ResolvedWeekView? resolvedForWeek(int week) => overlay == null
-      ? null
-      : resolvedViews[week] ??= projectScheduleWeek(
-          schedule: Schedule(
-            termId: termId,
-            entries: entries,
-            maxWeeks: safeMaxWeek,
-          ),
-          overlay: overlay,
-          termStart: termStart,
-          week: week,
-          maxWeek: safeMaxWeek,
-        );
-
-  Set<String> rescheduledIdsForWeek(int week) {
-    final resolved = resolvedForWeek(week);
-    if (resolved == null) return const <String>{};
-    return <String>{
-      for (final it in resolved.pinnedItems)
-        if (it.isRescheduled) it.instanceId,
-    };
-  }
-
-  RescheduleWeekView viewForWeek(int week) {
-    final resolved = resolvedForWeek(week);
-    if (resolved != null) {
-      return RescheduleWeekView(
-        entries: <ScheduleEntry>[
-          for (final it in resolved.pinnedItems)
-            ScheduleEntry(
-              id: it.instanceId,
-              name: it.name,
-              teacher: it.teacher.isEmpty ? null : it.teacher,
-              location: it.location.isEmpty ? null : it.location,
-              day: it.day,
-              startPeriod: it.startPeriod,
-              endPeriod: it.endPeriod,
-              weeks: <int>[week],
-            ),
-        ],
+  ResolvedWeekView resolvedForWeek(int week) =>
+      resolvedViews[week] ??= projectScheduleWeek(
+        schedule: schedule,
+        overlay: effectiveOverlay,
+        termStart: termStart,
+        week: week,
+        maxWeek: safeMaxWeek,
       );
-    }
-    return weekViews[week] ??= rescheduleWeekView(
-      entries,
-      reschedules,
-      termStart,
-      week,
-      maxWeek: safeMaxWeek,
-    );
-  }
 
-  Map<int, List<ScheduleEntry>> entriesByDayForWeek(int week) =>
-      weekEntriesByDay[week] ??= () {
-        final grouped = <int, List<ScheduleEntry>>{};
-        for (final entry in viewForWeek(week).entries) {
-          (grouped[entry.day] ??= <ScheduleEntry>[]).add(entry);
+  Map<int, List<ResolvedCourseItem>> itemsByDayForWeek(int week) =>
+      weekItemsByDay[week] ??= () {
+        final grouped = <int, List<ResolvedCourseItem>>{};
+        for (final item in resolvedForWeek(week).pinnedItems) {
+          (grouped[item.day] ??= <ResolvedCourseItem>[]).add(item);
         }
         return grouped;
       }();
-
-  Set<String> rawKeysForWeek(int week) => rawWeekKeys[week] ??= <String>{
-    for (final entry in entriesOfWeek(entries, week)) _entryMatchKey(entry),
-  };
 
   List<SectionTime> sectionsForDate(DateTime date) {
     final table = activeTimetableAt(timetables, date);
@@ -463,9 +421,8 @@ WidgetSnapshot buildWidgetSnapshot({
     final items = <WidgetTimelineItem>[];
 
     if (inTerm && week >= 1 && week <= safeMaxWeek) {
-      final dayEntries = entriesByDayForWeek(week)[dateUtc.weekday];
-      if (dayEntries != null && dayEntries.isNotEmpty) {
-        final rawKeys = hasReschedules ? rawKeysForWeek(week) : null;
+      final dayItems = itemsByDayForWeek(week)[dateUtc.weekday];
+      if (dayItems != null && dayItems.isNotEmpty) {
         final sections = sectionsForDate(dateUtc);
         final dayStartLocal = DateTime(
           dateUtc.year,
@@ -480,11 +437,10 @@ WidgetSnapshot buildWidgetSnapshot({
         final dayStartMs = dayStartLocal.millisecondsSinceEpoch;
         final isStandardDay =
             nextDayStartLocal.millisecondsSinceEpoch - dayStartMs == 86400000;
-        for (final entry in dayEntries) {
-          if (!occursInWeek(entry, week)) continue;
-          final startMinutes = sectionStartMinutes(sections, entry.startPeriod);
+        for (final item in dayItems) {
+          final startMinutes = sectionStartMinutes(sections, item.startPeriod);
           if (startMinutes == null) continue;
-          final rawEndMinutes = sectionEndMinutes(sections, entry.endPeriod);
+          final rawEndMinutes = sectionEndMinutes(sections, item.endPeriod);
           final endMinutes =
               rawEndMinutes == null || rawEndMinutes < startMinutes
               ? startMinutes
@@ -498,29 +454,30 @@ WidgetSnapshot buildWidgetSnapshot({
           final endMs = isStandardDay
               ? dayStartMs + endMinutes * 60000
               : dateAtMinutes(dayStartLocal, endMinutes).millisecondsSinceEpoch;
-          final isMoved = overlay != null
-              ? rescheduledIdsForWeek(week).contains(entry.id)
-              : (rawKeys != null && !rawKeys.contains(_entryMatchKey(entry)));
-          final normalizedName = entry.name.trim();
+          final normalizedName = item.name.trim();
           items.add(
             WidgetTimelineItem(
               kind: 'course',
-              id: _stableCourseIdFromIso(entry.id, dateIso, entry.startPeriod),
+              id: _stableCourseIdFromIso(
+                item.instanceId,
+                dateIso,
+                item.startPeriod,
+              ),
               title: normalizedName,
-              location: roomOnly(entry.location ?? ''),
-              teacher: (entry.teacher ?? '').trim(),
+              location: roomOnly(item.location),
+              teacher: item.teacher.trim(),
               seatNumber: '',
               examForm: '',
-              startPeriod: entry.startPeriod,
-              endPeriod: entry.endPeriod < entry.startPeriod
-                  ? entry.startPeriod
-                  : entry.endPeriod,
+              startPeriod: item.startPeriod,
+              endPeriod: item.endPeriod < item.startPeriod
+                  ? item.startPeriod
+                  : item.endPeriod,
               startLabel: formatClock(startMinutes),
               endLabel: formatClock(endMinutes),
               startMs: startMs,
               endMs: endMs,
               colorIndex: courseColorIndex(normalizedName),
-              rescheduled: isMoved,
+              rescheduled: item.isRescheduled,
             ),
           );
         }
@@ -640,14 +597,13 @@ WidgetSnapshot buildWidgetSnapshot({
       mondayStartUtc.month,
       mondayStartUtc.day + (w - 1) * 7,
     );
-    final view = viewForWeek(w);
-    final rawKeys = hasReschedules ? rawKeysForWeek(w) : null;
+    final pinnedItems = resolvedForWeek(w).pinnedItems;
     final sections = sectionsForDate(mondayUtc);
 
     var maxEntryPeriod = sections.length;
-    for (final entry in view.entries) {
-      if (entry.endPeriod > maxEntryPeriod) {
-        maxEntryPeriod = entry.endPeriod;
+    for (final item in pinnedItems) {
+      if (item.endPeriod > maxEntryPeriod) {
+        maxEntryPeriod = item.endPeriod;
       }
     }
     final maxSection = math.max(sections.length, maxEntryPeriod);
@@ -661,51 +617,55 @@ WidgetSnapshot buildWidgetSnapshot({
           ).where((e) => e.isPlaced).toList()
         : const <ProjectedExam>[];
 
-    final layoutEntries = <ScheduleEntry>[
-      ...view.entries,
-      for (final placed in placedExams)
-        ScheduleEntry(
-          id: placed.id,
-          name: placed.exam.courseName,
-          day: placed.day,
-          startPeriod: placed.startPeriod,
-          endPeriod: placed.endPeriod,
-          weeks: <int>[w],
-        ),
-    ];
-    final conflicts = conflictLayout(layoutEntries);
+    final conflicts = placedExams.isEmpty
+        ? const <String, ({int index, int total})>{}
+        : conflictLayout(<ScheduleEntry>[
+            for (final item in pinnedItems)
+              ScheduleEntry(
+                id: item.instanceId,
+                name: item.name,
+                day: item.day,
+                startPeriod: item.startPeriod,
+                endPeriod: item.endPeriod,
+                weeks: <int>[w],
+              ),
+            for (final placed in placedExams)
+              ScheduleEntry(
+                id: placed.id,
+                name: placed.exam.courseName,
+                day: placed.day,
+                startPeriod: placed.startPeriod,
+                endPeriod: placed.endPeriod,
+                weeks: <int>[w],
+              ),
+          ]);
 
     final blocks = <WidgetWeekBlock>[];
-    final rescheduledIds = overlay != null
-        ? rescheduledIdsForWeek(w)
-        : const <String>{};
-    for (final entry in view.entries) {
-      final layout = conflicts[entry.id] ?? (index: 0, total: 1);
-      final hasExamOverlap = placedExams.any(
-        (e) =>
-            e.day == entry.day &&
-            e.startPeriod <= entry.endPeriod &&
-            e.endPeriod >= entry.startPeriod,
-      );
+    for (final item in pinnedItems) {
+      final hasExamOverlap =
+          placedExams.isNotEmpty &&
+          placedExams.any(
+            (e) =>
+                e.day == item.day &&
+                e.startPeriod <= item.endPeriod &&
+                e.endPeriod >= item.startPeriod,
+          );
+      final layout = hasExamOverlap
+          ? (conflicts[item.instanceId] ?? (index: 0, total: 1))
+          : (index: 0, total: 1);
       blocks.add(
         WidgetWeekBlock(
-          id: entry.id,
-          name: entry.name,
-          location: roomOnly(entry.location ?? ''),
-          teacher: entry.teacher ?? '',
-          day: entry.day,
-          startPeriod: entry.startPeriod,
-          endPeriod: entry.endPeriod,
-          conflictIndex: (overlay != null && !hasExamOverlap)
-              ? 0
-              : layout.index,
-          conflictTotal: (overlay != null && !hasExamOverlap)
-              ? 1
-              : layout.total,
-          colorIndex: courseColorIndex(entry.name),
-          rescheduled: overlay != null
-              ? rescheduledIds.contains(entry.id)
-              : (rawKeys != null && !rawKeys.contains(_entryMatchKey(entry))),
+          id: item.instanceId,
+          name: item.name,
+          location: roomOnly(item.location),
+          teacher: item.teacher,
+          day: item.day,
+          startPeriod: item.startPeriod,
+          endPeriod: item.endPeriod,
+          conflictIndex: layout.index,
+          conflictTotal: layout.total,
+          colorIndex: courseColorIndex(item.name),
+          rescheduled: item.isRescheduled,
         ),
       );
     }
@@ -815,9 +775,6 @@ String _encodeCanonicalSnapshot({
     'styles': styles.toJson(),
   });
 }
-
-String _entryMatchKey(ScheduleEntry entry) =>
-    '${entry.id}|${entry.day}|${entry.startPeriod}|${entry.endPeriod}';
 
 DateTime _resolveExamEnd(DateTime start, DateTime? endTime) {
   if (endTime == null) return start.add(const Duration(hours: 2));

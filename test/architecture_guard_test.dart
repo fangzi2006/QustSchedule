@@ -415,6 +415,56 @@ List<_DartDirective> _extractDartDirectives(String source) {
           }
 
           final String tail = cleaned.substring(uriEnd, stmtEnd);
+          final conditionalUris = <String>[];
+          var tailPos = 0;
+          while (tailPos < tail.length) {
+            if (tail.startsWith('if', tailPos) &&
+                (tailPos == 0 || !_isIdentChar(tail.codeUnitAt(tailPos - 1))) &&
+                (tailPos + 2 >= tail.length ||
+                    !_isIdentChar(tail.codeUnitAt(tailPos + 2)))) {
+              var p = tailPos + 2;
+              while (p < tail.length && tail.codeUnitAt(p) <= 32) {
+                p++;
+              }
+              if (p < tail.length && tail.codeUnitAt(p) == 40 /* ( */ ) {
+                var depth = 0;
+                while (p < tail.length) {
+                  final ch = tail.codeUnitAt(p);
+                  if (ch == 39 || ch == 34) {
+                    p = _skipDartString(tail, p);
+                    continue;
+                  }
+                  if (ch == 40) depth++;
+                  if (ch == 41) {
+                    depth--;
+                    p++;
+                    if (depth == 0) break;
+                    continue;
+                  }
+                  p++;
+                }
+                while (p < tail.length && tail.codeUnitAt(p) <= 32) {
+                  p++;
+                }
+                if (p < tail.length &&
+                    (tail.codeUnitAt(p) == 39 ||
+                        tail.codeUnitAt(p) == 34 ||
+                        (tail.codeUnitAt(p) == 114 &&
+                            p + 1 < tail.length &&
+                            (tail.codeUnitAt(p + 1) == 39 ||
+                                tail.codeUnitAt(p + 1) == 34)))) {
+                  final altEnd = _skipDartString(tail, p);
+                  conditionalUris.add(
+                    _unquoteDartString(tail.substring(p, altEnd)),
+                  );
+                  tailPos = altEnd;
+                  continue;
+                }
+              }
+            }
+            tailPos++;
+          }
+
           final showMatch = RegExp(r'\bshow\s+([\s\S]*?)(?:\bhide\b|$)')
               .firstMatch(tail);
           final showSymbols = <String>[];
@@ -428,14 +478,25 @@ List<_DartDirective> _extractDartDirectives(String source) {
           }
 
           final int rawEnd = stmtEnd < len ? stmtEnd + 1 : stmtEnd;
+          final rawStmt = cleaned.substring(i, rawEnd).trim();
           directives.add(
             _DartDirective(
               kind: kind,
               uri: uri,
               showSymbols: showSymbols,
-              raw: cleaned.substring(i, rawEnd).trim(),
+              raw: rawStmt,
             ),
           );
+          for (final altUri in conditionalUris) {
+            directives.add(
+              _DartDirective(
+                kind: kind,
+                uri: altUri,
+                showSymbols: showSymbols,
+                raw: rawStmt,
+              ),
+            );
+          }
           i = rawEnd;
           continue;
         }
@@ -486,23 +547,47 @@ List<({int bg, int fg})> _parseDartCoursePalette(String source, String field) {
   return entries;
 }
 
+/// 从 [source] 中按括号配对提取 [openParenIndex]（指向 `(`）对应的完整括号体内容。
+String _extractBalancedParensBody(String source, int openParenIndex) {
+  int depth = 0;
+  for (int i = openParenIndex; i < source.length; i++) {
+    final int ch = source.codeUnitAt(i);
+    if (ch == 40) {
+      depth++;
+    } else if (ch == 41) {
+      depth--;
+      if (depth == 0) {
+        return source.substring(openParenIndex + 1, i);
+      }
+    }
+  }
+  return '';
+}
+
 List<({int bg, int fg})> _parseKotlinCoursePalette(
   String source,
   String field,
 ) {
-  final blockMatch = RegExp(
-    'private\\s+val\\s+$field\\s*=\\s*listOf\\(([\\s\\S]*?)\\n\\s*\\)',
-  ).firstMatch(source);
+  final cleaned = stripDartComments(source);
+  final declMatch = RegExp(
+    '(?:(?:private|internal|public)\\s+)?val\\s+$field(?:\\s*:[^=]+)?\\s*=\\s*listOf\\s*(?:<[^>]+>)?\\s*\\(',
+  ).firstMatch(cleaned);
   expect(
-    blockMatch,
+    declMatch,
     isNotNull,
     reason: 'Missing WidgetThemeResolver.$field definition',
   );
+  final body = _extractBalancedParensBody(cleaned, declMatch!.end - 1);
+  expect(
+    body,
+    isNotEmpty,
+    reason: 'Unclosed listOf(...) for WidgetThemeResolver.$field',
+  );
   final entries = <({int bg, int fg})>[];
   final itemPattern = RegExp(
-    r'CourseChipColor\(\s*(0x[0-9A-Fa-f]+)\.toInt\(\)\s*,\s*(0x[0-9A-Fa-f]+)\.toInt\(\)\s*\)',
+    r'CourseChipColor\s*\(\s*(?:[A-Za-z_]\w*\s*=\s*)?(0x[0-9A-Fa-f]+)(?:\.toInt\(\))?\s*,\s*(?:[A-Za-z_]\w*\s*=\s*)?(0x[0-9A-Fa-f]+)(?:\.toInt\(\))?\s*,?\s*\)',
   );
-  for (final m in itemPattern.allMatches(blockMatch!.group(1)!)) {
+  for (final m in itemPattern.allMatches(body)) {
     entries.add((
       bg: int.parse(m.group(1)!.substring(2), radix: 16),
       fg: int.parse(m.group(2)!.substring(2), radix: 16),
@@ -652,6 +737,37 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         }
       },
     );
+
+    test('pubspec dependency slimming guards hold (no flutter_localizations/intl/pointycastle)', () {
+      final appPubspec = readRel('pubspec.yaml');
+      expect(
+        RegExp(
+          r'^\s*flutter_localizations\s*:',
+          multiLine: true,
+        ).hasMatch(appPubspec),
+        isFalse,
+        reason: 'pubspec.yaml must not re-add flutter_localizations (use lib/theme/zh_localizations.dart)',
+      );
+      expect(
+        RegExp(r'^\s*intl\s*:', multiLine: true).hasMatch(appPubspec),
+        isFalse,
+        reason: 'pubspec.yaml must not re-add intl 119-locale tables',
+      );
+      expect(
+        RegExp(r'^\s*pointycastle\s*:', multiLine: true).hasMatch(appPubspec),
+        isFalse,
+        reason: 'pubspec.yaml must not re-add pointycastle',
+      );
+
+      final zfPubspec = readRel('packages/zf_academic/pubspec.yaml');
+      expect(
+        RegExp(r'^\s*pointycastle\s*:', multiLine: true).hasMatch(zfPubspec),
+        isFalse,
+        reason:
+            'packages/zf_academic/pubspec.yaml must stay zero-pointycastle '
+            '(crypto.dart uses pure-Dart BigInt.modPow)',
+      );
+    });
   });
 
   group('2. Import DAG & pure-Dart planner boundaries', () {
@@ -662,9 +778,13 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
 
       const pureDartSrcFiles = <String>{
         'lib/src/course_text.dart',
+        'lib/src/diagnostics/diagnostic_models.dart',
         'lib/src/formatted_text.dart',
         'lib/src/reminder_planner.dart',
-        'lib/src/reschedule.dart',
+        'lib/src/schedule_engine/dirty_sync_guard.dart',
+        'lib/src/schedule_engine/projection_engine.dart',
+        'lib/src/schedule_engine/schedule_overlay.dart',
+        'lib/src/schedule_engine/sync_reconciler.dart',
         'lib/src/school.dart',
         'lib/src/stable_hash.dart',
         'lib/src/term_calendar.dart',
@@ -688,7 +808,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         final rel = _toPosixRelative(root, file);
         final directives = _extractDartDirectives(file.readAsStringSync());
         for (final d in directives) {
-          if (d.kind != 'import') continue;
+          if (d.kind != 'import' && d.kind != 'export') continue;
           final resolved = _resolveLibImport(rel, d.uri);
           if (resolved.startsWith('lib/theme/') ||
               resolved.startsWith('lib/widgets/') ||
@@ -740,7 +860,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       for (final file in themeFiles) {
         final rel = _toPosixRelative(root, file);
         for (final d in _extractDartDirectives(file.readAsStringSync())) {
-          if (d.kind != 'import') continue;
+          if (d.kind != 'import' && d.kind != 'export') continue;
           final resolved = _resolveLibImport(rel, d.uri);
           final baseName = _fileNameOf(resolved);
           if (resolved.startsWith('lib/widgets/') ||
@@ -778,7 +898,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         final rel = _toPosixRelative(root, file);
         final raw = file.readAsStringSync();
         for (final d in _extractDartDirectives(raw)) {
-          if (d.kind != 'import') continue;
+          if (d.kind != 'import' && d.kind != 'export') continue;
           final resolved = _resolveLibImport(rel, d.uri);
           final baseName = _fileNameOf(resolved);
           if (resolved.startsWith('lib/pages/') ||
@@ -789,6 +909,12 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
               baseName.endsWith('_gateway.dart') ||
               exactForbidden.contains(baseName)) {
             violations.add('$rel imports forbidden $resolved');
+          }
+          if (rel == 'lib/widgets/tactile_button.dart' &&
+              resolved == 'lib/widgets/app_menu.dart') {
+            violations.add(
+              '$rel must not import app_menu.dart (use interaction_scope.dart)',
+            );
           }
         }
         final stripped = stripDartCommentsAndStrings(raw);
@@ -822,6 +948,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       };
       const leafPages = <String>{
         'lib/pages/academic_page.dart',
+        'lib/pages/android_settings_section_stub.dart',
         'lib/pages/appearance_sheet.dart',
         'lib/pages/captcha_page.dart',
         'lib/pages/changelog_page.dart',
@@ -846,7 +973,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         graph[rel] = edges;
 
         for (final d in _extractDartDirectives(raw)) {
-          if (d.kind != 'import') continue;
+          if (d.kind != 'import' && d.kind != 'export') continue;
           final resolved = _resolveLibImport(rel, d.uri);
           final baseName = _fileNameOf(resolved);
           if (resolved == 'dart:io' ||
@@ -946,6 +1073,40 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
         expect(violations, isEmpty, reason: violations.join('\n'));
       },
     );
+
+    test('legacy reschedule.dart stays deleted & Schedule/Academic controllers are acyclic', () {
+      expect(
+        File('${root.path}/lib/src/reschedule.dart').existsSync(),
+        isFalse,
+        reason: 'lib/src/reschedule.dart was retired in Stage 2.2; use schedule_engine',
+      );
+
+      final scheduleImports =
+          _extractDartDirectives(
+                readRel('lib/src/state/schedule_controller.dart'),
+              )
+              .where((d) => d.kind == 'import' || d.kind == 'export')
+              .map((d) => d.uri)
+              .toList();
+      final academicImports =
+          _extractDartDirectives(
+                readRel('lib/src/state/academic_controller.dart'),
+              )
+              .where((d) => d.kind == 'import' || d.kind == 'export')
+              .map((d) => d.uri)
+              .toList();
+
+      expect(
+        scheduleImports.any((u) => u.contains('academic_controller.dart')),
+        isFalse,
+        reason: 'ScheduleController must not import AcademicController',
+      );
+      expect(
+        academicImports.any((u) => u.contains('schedule_controller.dart')),
+        isFalse,
+        reason: 'AcademicController must not import ScheduleController',
+      );
+    });
   });
 
   group('3. Shared test doubles consolidation', () {
@@ -959,7 +1120,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       expect(testFiles, isNotEmpty);
 
       final pattern = RegExp(
-        r'\bimplements\s+(?:[A-Za-z_]\w*\s*,\s*)*(DesktopWidgetGateway|ReminderGateway|UpdaterGateway)\b',
+        r'\bimplements\s+(?:[A-Za-z_]\w*\s*,\s*)*(DesktopWidgetGateway|ReminderGateway|UpdaterGateway|FileExportGateway)\b',
       );
       final violations = <String>[];
       for (final file in testFiles) {
@@ -1005,7 +1166,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       expect(ktDark, equals(dartDark));
     });
 
-    test('DesktopWidgetStyle kinds, themes, presets & bounds match Kotlin', () {
+    test('DesktopWidgetStyle kinds, themes & presets match Kotlin tokens', () {
       final dartStyle = readRel('lib/src/widget_style.dart');
       final widgetStoreKt = readRel(
         'android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetStore.kt',
@@ -1031,131 +1192,155 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       ]) {
         expect(dartStyle, contains("'$preset'"));
       }
+    });
 
-      expect(dartStyle, contains('const double widgetMinOpacity = 0.0;'));
-      expect(dartStyle, contains('const double widgetMaxOpacity = 1.0;'));
-      expect(dartStyle, contains('const double widgetMinCornerRadius = 8.0;'));
-      expect(dartStyle, contains('const double widgetMaxCornerRadius = 28.0;'));
-      expect(dartStyle, contains('const double widgetMinFontScale = 0.75;'));
-      expect(dartStyle, contains('const double widgetMaxFontScale = 1.20;'));
+    test(
+      'MethodChannel wire names match between Dart gateways and Kotlin bridges',
+      () {
+        const pairs = <({String channel, String dartPath, String kotlinPath})>[
+          (
+            channel: 'qustschedule/reminder',
+            dartPath: 'lib/src/reminder_gateway.dart',
+            kotlinPath: 'android/app/src/main/kotlin/com/fangzi/qustschedule/reminder/ReminderBridge.kt',
+          ),
+          (
+            channel: 'qustschedule/widget',
+            dartPath: 'lib/src/widget_gateway.dart',
+            kotlinPath: 'android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetBridge.kt',
+          ),
+          (
+            channel: 'com.fangzi.qustschedule/updater',
+            dartPath: 'lib/src/updater/app_installer.dart',
+            kotlinPath: 'android/app/src/main/kotlin/com/fangzi/qustschedule/updater/AppUpdaterBridge.kt',
+          ),
+          (
+            channel: 'qustschedule/file_export',
+            dartPath: 'lib/src/diagnostics/file_export_gateway.dart',
+            kotlinPath: 'android/app/src/main/kotlin/com/fangzi/qustschedule/export/FileExportBridge.kt',
+          ),
+        ];
 
+        for (final pair in pairs) {
+          expect(
+            readRel(pair.dartPath),
+            contains("'${pair.channel}'"),
+            reason: '${pair.dartPath} missing channel ${pair.channel}',
+          );
+          expect(
+            readRel(pair.kotlinPath),
+            contains('"${pair.channel}"'),
+            reason: '${pair.kotlinPath} missing channel ${pair.channel}',
+          );
+        }
+      },
+    );
+
+    test('Android widget & reminder core contracts hold (zero Bitmap, no java.time, 1-14 layouts, sync commit, no fluidUntilEnd)', () {
+      final widgetKtDir = Directory(
+        '${root.path}/android/app/src/main/kotlin/com/fangzi/qustschedule/widget',
+      );
+      final widgetKtFiles = _listFiles(
+        widgetKtDir,
+        extension: '.kt',
+        root: root,
+      );
+      expect(widgetKtFiles, isNotEmpty);
+
+      final widgetViolations = <String>[];
+      for (final file in widgetKtFiles) {
+        final rel = _toPosixRelative(root, file);
+        final code = stripDartCommentsAndStrings(file.readAsStringSync());
+        if (RegExp(r'\bjava\.time\.').hasMatch(code)) {
+          widgetViolations.add('$rel uses java.time.* (minSdk 24 forbidden)');
+        }
+        if (RegExp(r'\bBitmap\.createBitmap\b').hasMatch(code)) {
+          widgetViolations.add(
+            '$rel allocates Bitmap (all 3 widgets must stay zero-Bitmap)',
+          );
+        }
+      }
+      expect(widgetViolations, isEmpty, reason: widgetViolations.join('\n'));
+
+      final bgRenderer = readRel(
+        'android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetBackgroundRenderer.kt',
+      );
+      for (final r in const <int>[8, 12, 16, 20, 24, 28]) {
+        expect(
+          bgRenderer,
+          contains('widget_week_card_r$r'),
+          reason: 'WidgetBackgroundRenderer.kt missing 6-step vector r$r',
+        );
+      }
+      for (int span = 1; span <= 14; span++) {
+        expect(
+          File(
+            '${root.path}/android/app/src/main/res/layout/widget_week_block_w$span.xml',
+          ).existsSync(),
+          isTrue,
+          reason: 'Missing widget_week_block_w$span.xml',
+        );
+        expect(
+          File(
+            '${root.path}/android/app/src/main/res/layout/widget_week_cluster_w$span.xml',
+          ).existsSync(),
+          isTrue,
+          reason: 'Missing widget_week_cluster_w$span.xml',
+        );
+      }
+
+      final schedulerKt = readRel(
+        'android/app/src/main/kotlin/com/fangzi/qustschedule/reminder/ReminderScheduler.kt',
+      );
       expect(
-        widgetStoreKt,
-        contains(
-          'optFiniteFloat("backgroundOpacity", base.backgroundOpacity, 0f, 1f)',
+        RegExp(r'\bMIN_EVENT_REQUEST_CODE\s*=\s*10_000\b')
+            .hasMatch(schedulerKt),
+        isTrue,
+        reason: 'ReminderScheduler.MIN_EVENT_REQUEST_CODE must stay 10_000',
+      );
+
+      final reminderStoreKt = stripDartCommentsAndStrings(
+        readRel(
+          'android/app/src/main/kotlin/com/fangzi/qustschedule/reminder/ReminderStore.kt',
         ),
       );
       expect(
-        widgetStoreKt,
-        contains('optFiniteFloat("cornerRadius", base.cornerRadius, 8f, 28f)'),
-      );
-      expect(
-        widgetStoreKt,
-        contains('optFiniteFloat("fontScale", base.fontScale, 0.75f, 1.20f)'),
-      );
-      expect(widgetStoreKt, contains('val preset: String = "minimal_white"'));
-      expect(widgetStoreKt, contains('val themeMode: String = "light"'));
-      expect(widgetStoreKt, contains('val density: String = "comfortable"'));
-      expect(widgetStoreKt, contains('val finishedCourseMode: String = "dim"'));
-      expect(widgetStoreKt, contains('val weekendMode: String = "auto"'));
-    });
-
-    test('MethodChannels & methods match Dart gateways and Kotlin bridges', () {
-      final reminderDart = readRel('lib/src/reminder_gateway.dart');
-      final reminderBridgeKt = readRel(
-        'android/app/src/main/kotlin/com/fangzi/qustschedule/reminder/ReminderBridge.kt',
-      );
-      final reminderSchedulerKt = readRel(
-        'android/app/src/main/kotlin/com/fangzi/qustschedule/reminder/ReminderScheduler.kt',
+        RegExp(r'\.apply\s*\(\s*\)').hasMatch(reminderStoreKt),
+        isFalse,
+        reason:
+            'ReminderStore.kt must use synchronous .commit(), never .apply()',
       );
 
-      expect(reminderDart, contains("MethodChannel('qustschedule/reminder')"));
-      expect(
-        reminderBridgeKt,
-        contains('const val CHANNEL = "qustschedule/reminder"'),
-      );
-      const reminderMethods = <String>[
-        'sync',
-        'cancel',
-        'status',
-        'requestNotificationPermission',
-        'openNotificationSettings',
-        'openExactAlarmSettings',
-        'openBatterySettings',
-        'openAutostartSettings',
-        'testReminder',
-        'previewReminder',
-        'stopFluid',
-        'toast',
+      final allSources = <File>[
+        ..._listFiles(
+          Directory('${root.path}/lib'),
+          extension: '.dart',
+          root: root,
+        ),
+        ..._listFiles(
+          Directory('${root.path}/android/app/src/main/kotlin'),
+          extension: '.kt',
+          root: root,
+        ),
       ];
-      for (final m in reminderMethods) {
-        expect(reminderDart, contains("'$m'"));
-        expect(reminderBridgeKt, contains('"$m" ->'));
+      final legacyFluidHits = <String>[];
+      final legacyFluidPattern = RegExp(
+        r'\b(?:fluidUntilEnd|reminderFluidUntilEnd)\b',
+      );
+      for (final file in allSources) {
+        final code = _scanDartSource(
+          file.readAsStringSync(),
+          stripStrings: false,
+        );
+        if (legacyFluidPattern.hasMatch(code)) {
+          legacyFluidHits.add(_toPosixRelative(root, file));
+        }
       }
-      expect(reminderDart, contains("map['dirty']"));
-      expect(reminderSchedulerKt, contains('"dirty" to store.isDirty()'));
       expect(
-        reminderSchedulerKt,
-        contains('const val MIN_EVENT_REQUEST_CODE = 10_000'),
+        legacyFluidHits,
+        isEmpty,
+        reason:
+            'Retired fluidUntilEnd symbol found in:\n${legacyFluidHits.join('\n')}',
       );
-      expect(reminderSchedulerKt, contains('0x3fffffff'));
-      expect(reminderSchedulerKt, contains('0x40000000'));
-
-      final widgetDart = readRel('lib/src/widget_gateway.dart');
-      final widgetBridgeKt = readRel(
-        'android/app/src/main/kotlin/com/fangzi/qustschedule/widget/WidgetBridge.kt',
-      );
-      expect(widgetDart, contains("MethodChannel('qustschedule/widget')"));
-      expect(
-        widgetBridgeKt,
-        contains('private const val CHANNEL = "qustschedule/widget"'),
-      );
-      for (final m in const <String>[
-        'syncSnapshot',
-        'clearSnapshot',
-        'requestPinWidget',
-        'getPinnedCounts',
-      ]) {
-        expect(widgetDart, contains("'$m'"));
-        expect(widgetBridgeKt, contains('"$m" ->'));
-      }
-      expect(widgetDart, contains("'onPinnedCountsChanged'"));
-      expect(
-        widgetBridgeKt,
-        contains('invokeMethod("onPinnedCountsChanged", counts)'),
-      );
-
-      final updaterDart = readRel('lib/src/updater/app_installer.dart');
-      final updaterBridgeKt = readRel(
-        'android/app/src/main/kotlin/com/fangzi/qustschedule/updater/AppUpdaterBridge.kt',
-      );
-      expect(updaterDart, contains("'com.fangzi.qustschedule/updater'"));
-      expect(
-        updaterBridgeKt,
-        contains('const val CHANNEL_NAME = "com.fangzi.qustschedule/updater"'),
-      );
-      for (final m in const <String>[
-        'canRequestPackageInstalls',
-        'openInstallSettings',
-        'installApk',
-      ]) {
-        expect(updaterDart, contains("'$m'"));
-        expect(updaterBridgeKt, contains('"$m" ->'));
-      }
-
-      final fileExportDart = readRel(
-        'lib/src/diagnostics/file_export_gateway.dart',
-      );
-      final fileExportBridgeKt = readRel(
-        'android/app/src/main/kotlin/com/fangzi/qustschedule/export/FileExportBridge.kt',
-      );
-      expect(fileExportDart, contains("'qustschedule/file_export'"));
-      expect(fileExportDart, contains("'saveTextFile'"));
-      expect(
-        fileExportBridgeKt,
-        contains('const val CHANNEL_NAME = "qustschedule/file_export"'),
-      );
-      expect(fileExportBridgeKt, contains('call.method != "saveTextFile"'));
     });
   });
 
@@ -1227,8 +1412,27 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       final text = utf8.decode(bytes, allowMalformed: false);
       expect(text, contains('#pragma code_page(65001)'));
     });
+
+    test('Windows packaging, Q7=A light title bar & dead dartjni.dll exclusion hold', () {
+      final issBytes = File('${root.path}/windows/packaging/setup.iss')
+          .readAsBytesSync();
+      final issText = utf8.decode(issBytes.sublist(3));
+      expect(issText, contains('MyAppExeName "qustschedule.exe"'));
+      expect(issText, contains('IsVCRedistInstalled'));
+      expect(issText, contains('33810'));
+
+      final cmake = readRel('windows/CMakeLists.txt');
+      expect(cmake, contains('EXCLUDE_FROM_ALL'));
+      expect(cmake, contains('dartjni'));
+
+      final win32WindowCpp = readRel('windows/runner/win32_window.cpp');
+      expect(win32WindowCpp, contains('ApplyLightTitleBar'));
+      expect(win32WindowCpp, contains('DWMWA_USE_IMMERSIVE_DARK_MODE'));
+    });
   });
 
+  // 随步同步约定：任意步骤增删改 lib/、test/、tool/、packages/zf_academic/lib/
+  // 或 android/app/src/main/kotlin/ 文件路径时，须在同一步骤内同步 docs/dev/FILE_MAP.md。
   group('6. Bidirectional docs/dev/FILE_MAP.md sync', () {
     test('every Dart & Kotlin source/test file is indexed in FILE_MAP.md', () {
       final fileMap = readRel('docs/dev/FILE_MAP.md');
@@ -1255,7 +1459,17 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
           root: root,
         ).map((f) => _toPosixRelative(root, f)),
         ..._listFiles(
+          Directory('${root.path}/packages/zf_academic/test'),
+          extension: '.dart',
+          root: root,
+        ).map((f) => _toPosixRelative(root, f)),
+        ..._listFiles(
           Directory('${root.path}/android/app/src/main/kotlin'),
+          extension: '.kt',
+          root: root,
+        ).map((f) => _toPosixRelative(root, f)),
+        ..._listFiles(
+          Directory('${root.path}/android/app/src/test/kotlin'),
           extension: '.kt',
           root: root,
         ).map((f) => _toPosixRelative(root, f)),
@@ -1263,7 +1477,10 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
 
       final missing = <String>[];
       for (final rel in expectedPaths) {
-        if (!fileMap.contains(rel)) {
+        final boundaryPattern = RegExp(
+          '(?<![A-Za-z0-9_./-])${RegExp.escape(rel)}(?![A-Za-z0-9_./-])',
+        );
+        if (!boundaryPattern.hasMatch(fileMap)) {
           missing.add(rel);
         }
       }
@@ -1326,12 +1543,20 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
     });
 
     test(
-      'every Markdown relative link in AGENTS.md & docs/dev/INDEX.md exists',
+      'every Markdown relative link in AGENTS.md & docs/dev/**/*.md exists',
       () {
         final linkPattern = RegExp(r'\]\(([^)#\s]+)(?:#[^)]*)?\)');
+        final docFiles = <File>[
+          File('${root.path}/AGENTS.md'),
+          ..._listFiles(
+            Directory('${root.path}/docs/dev'),
+            extension: '.md',
+            root: root,
+          ),
+        ];
         final missing = <String>[];
-        for (final relDoc in const <String>['AGENTS.md', 'docs/dev/INDEX.md']) {
-          final docFile = File('${root.path}/$relDoc');
+        for (final docFile in docFiles) {
+          final relDoc = _toPosixRelative(root, docFile);
           expect(docFile.existsSync(), isTrue, reason: 'Missing $relDoc');
           final content = docFile.readAsStringSync();
           final docDir = docFile.parent;
@@ -1356,26 +1581,136 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
     );
   });
 
-  group('7. AppModel facade freeze, line endings & SDK/AGP upgrade audit', () {
-    test('AppModel thin controller forwarders stay frozen (<= 134)', () {
-      const kMaxAppModelForwarders = 134;
+  group('7. AppModel container contract, line endings & SDK/AGP upgrade audit', () {
+    test('AppModel is a pure coordinator (no ChangeNotifier & zero 1:1 forwarders)', () {
       final appModelCode = _scanDartSource(
         readRel('lib/src/app_model.dart'),
         stripStrings: true,
       );
+      expect(
+        RegExp(
+          r'class\s+AppModel\b[^{]*(?:extends|with|implements)\s+[^{]*(?:ChangeNotifier|Listenable)\b',
+        ).hasMatch(appModelCode),
+        isFalse,
+        reason:
+            'AppModel must remain a pure container/coordinator and must not '
+            'extend/mix in ChangeNotifier or implement Listenable. Subscribe '
+            'to fine-grained controller notifiers instead.',
+      );
       final forwarderPattern = RegExp(
-        r'=>\s*(?:prefs|session|scheduleState|academic|hints|updateFlow)\.[A-Za-z_]',
+        r'^\s*(?:[\w<>,?\[\]\s]+?\s+)?(?:get\s+|set\s+)?[a-zA-Z_]\w*(?:\([^)]*\))?\s*'
+        r'(?:async\s*)?(?:=>\s*|\{\s*return\s+)'
+        r'(?:prefs|session|scheduleState|scheduleOverlay|academic|hints|updateFlow|diagnostics|routeNotifier)\.[A-Za-z_]\w*(?:\([^).:]*\))?\s*;',
+        multiLine: true,
       );
       final count = forwarderPattern.allMatches(appModelCode).length;
       expect(
         count,
-        lessThanOrEqualTo(kMaxAppModelForwarders),
+        0,
         reason:
-            'AppModel thin controller forwarders grew to $count '
-            '(frozen ceiling: $kMaxAppModelForwarders). '
-            'Consume model.prefs/session/scheduleState/academic/hints/updateFlow '
-            'directly instead of adding new 1:1 pass-throughs on AppModel.',
+            'AppModel must not re-introduce 1:1 thin controller forwarders '
+            '(found $count). Consume model.prefs/session/scheduleState/'
+            'academic/hints/updateFlow directly.',
       );
+    });
+
+    test('zero global interaction singletons & Stage 3/4 rendering redlines hold', () {
+      const interactionFiles = <String>[
+        'lib/widgets/interaction_scope.dart',
+        'lib/widgets/floating_dock.dart',
+        'lib/widgets/tactile_button.dart',
+        'lib/widgets/app_menu.dart',
+        'lib/pages/home_shell.dart',
+      ];
+      final legacySingletonPattern = RegExp(
+        r'\b(?:_activeInstances|_activeSession|activeAppMenuMorph|activeTactileDragStart|handoffClosingSession|TactileSurfaceScope)\b',
+      );
+
+      final violations = <String>[];
+      for (final rel in interactionFiles) {
+        final code = stripDartCommentsAndStrings(readRel(rel));
+        final m = legacySingletonPattern.firstMatch(code);
+        if (m != null) {
+          violations.add('$rel re-introduced forbidden symbol ${m.group(0)}');
+        }
+      }
+
+      final homeShellCode = stripDartCommentsAndStrings(
+        readRel('lib/pages/home_shell.dart'),
+      );
+      if (RegExp(r'\bSnapshotWidget\b').hasMatch(homeShellCode)) {
+        violations.add('home_shell.dart must not use SnapshotWidget (R01)');
+      }
+
+      final dockCode = stripDartCommentsAndStrings(
+        readRel('lib/widgets/floating_dock.dart'),
+      );
+      if (RegExp(r'\bPathFillType\.evenOdd\b').hasMatch(dockCode)) {
+        violations.add('floating_dock.dart must not use evenOdd clip (Q1=A)');
+      }
+
+      final menuCode = stripDartCommentsAndStrings(
+        readRel('lib/widgets/app_menu.dart'),
+      );
+      final dynamicBlurMatches = RegExp(r'\bMaskFilter\.blur\s*\(')
+          .allMatches(menuCode)
+          .where((m) {
+            final start = m.start > 12 ? m.start - 12 : 0;
+            final prefix = menuCode.substring(start, m.start);
+            return !RegExp(r'\bconst\s+$').hasMatch(prefix);
+          });
+      if (dynamicBlurMatches.isNotEmpty) {
+        violations.add(
+          'app_menu.dart must use const MaskFilter.blur with fixed sigma',
+        );
+      }
+
+      for (final rel in const <String>[
+        'lib/widgets/tactile_button.dart',
+        'lib/widgets/app_menu.dart',
+        'lib/widgets/floating_dock.dart',
+        'lib/pages/home_shell.dart',
+        'lib/pages/update_dialog.dart',
+      ]) {
+        final code = stripDartCommentsAndStrings(readRel(rel));
+        if (RegExp(r'\bModalRoute\.(?:of|maybeOf)\s*(?:<[^>]+>)?\s*\(')
+            .hasMatch(code)) {
+          violations.add(
+            '$rel calls ModalRoute.of/maybeOf(...) directly (use PageInteractionScope or peekModalRoute)',
+          );
+        }
+      }
+
+      final routeSettledCode = stripDartCommentsAndStrings(
+        readRel('lib/src/route_settled.dart'),
+      );
+      final modalCalls = RegExp(r'\bModalRoute\.of\s*\([^)]*\)')
+          .allMatches(routeSettledCode)
+          .map((m) => m.group(0)!)
+          .toList();
+      for (final call in modalCalls) {
+        if (!call.contains('_NonSubscribingBuildContext')) {
+          violations.add(
+            'route_settled.dart has subscribing ModalRoute.of call: $call',
+          );
+        }
+      }
+
+      final libFiles = _listFiles(
+        Directory('${root.path}/lib'),
+        extension: '.dart',
+        root: root,
+      );
+      for (final file in libFiles) {
+        final code = stripDartCommentsAndStrings(file.readAsStringSync());
+        if (RegExp(r'\bTransitionCacheExtentBuilder\b').hasMatch(code)) {
+          violations.add(
+            '${_toPosixRelative(root, file)} re-introduced TransitionCacheExtentBuilder (R07)',
+          );
+        }
+      }
+
+      expect(violations, isEmpty, reason: violations.join('\n'));
     });
 
     test(

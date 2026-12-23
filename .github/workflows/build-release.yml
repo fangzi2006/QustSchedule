@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - master
+      - 'refactor/**'
     # 只有改了源码 / 测试 / 平台工程 / 依赖 / 工作流才触发；改文档不触发。
     paths:
       - 'lib/**'
@@ -154,6 +155,12 @@ jobs:
         with:
           cache-cleanup: never
 
+      - name: Configure Gradle CI Maven Central mirror
+        run: |
+          GRADLE_HOME_DIR="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "${GRADLE_HOME_DIR}/init.d"
+          cp .github/gradle/ci-mirrors.init.gradle.kts "${GRADLE_HOME_DIR}/init.d/ci-mirrors.gradle.kts"
+
       - name: Accept Android SDK licenses
         run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
 
@@ -205,6 +212,12 @@ jobs:
         with:
           cache-cleanup: never
 
+      - name: Configure Gradle CI Maven Central mirror
+        run: |
+          GRADLE_HOME_DIR="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          mkdir -p "${GRADLE_HOME_DIR}/init.d"
+          cp .github/gradle/ci-mirrors.init.gradle.kts "${GRADLE_HOME_DIR}/init.d/ci-mirrors.gradle.kts"
+
       - name: Accept Android SDK licenses
         run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
 
@@ -252,9 +265,9 @@ jobs:
           fi
 
       # flutter build 会自动执行 pub get，不再单独跑一步。
-      # 开启 --split-debug-info 剥离 DWARF 调试信息瘦身 libapp.so，同时不混淆以保留调试页可读堆栈。
+      # 按 Q4 开启 --obfuscate + --split-debug-info 瘦身 libapp.so，并归档符号表用于崩溃反混淆。
       - name: "Build APK (release, split by ABI: arm64-v8a + armeabi-v7a)"
-        run: flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64 --split-debug-info=build/debug-info/android
+        run: flutter build apk --release --split-per-abi --target-platform android-arm,android-arm64 --obfuscate --split-debug-info=build/debug-info/android
 
       - name: Collect Android artifacts
         id: collect
@@ -272,26 +285,39 @@ jobs:
           fi
           ARM64=$(ls dist/*arm64-v8a*.apk 2>/dev/null | head -1)
           ARMV7=$(ls dist/*armeabi-v7a*.apk 2>/dev/null | head -1)
+          if [ -z "$ARM64" ] || [ -z "$ARMV7" ]; then
+            echo "::error::Missing split APK artifact (arm64='$ARM64', armv7='$ARMV7')"
+            ls -la dist/ build/app/outputs/flutter-apk/ || true
+            exit 1
+          fi
           echo "arm64=$ARM64" >> "$GITHUB_OUTPUT"
           echo "armv7=$ARMV7" >> "$GITHUB_OUTPUT"
 
       # 单文件直接上传，archive: false 使得在 Actions 页面点击可直接下载安装包本身（非 zip 压缩包）
       - name: Upload Android APK (arm64-v8a)
-        if: steps.collect.outputs.arm64 != ''
         uses: actions/upload-artifact@v7
         with:
+          name: release-android-arm64
           path: ${{ steps.collect.outputs.arm64 }}
           archive: false
           retention-days: 14
           if-no-files-found: error
 
       - name: Upload Android APK (armeabi-v7a)
-        if: steps.collect.outputs.armv7 != ''
         uses: actions/upload-artifact@v7
         with:
+          name: release-android-armv7
           path: ${{ steps.collect.outputs.armv7 }}
           archive: false
           retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload Android debug symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug-info-android
+          path: build/debug-info/android
+          retention-days: 90
           if-no-files-found: error
 
   # ================= 3. 编译 Windows 客户端（与测试、Android 同时起跑） =================
@@ -348,7 +374,10 @@ jobs:
             Remove-Item -Recurse -Force "build/windows/x64/runner/Release"
           }
           $env:CMAKE_BUILD_PARALLEL_LEVEL = $env:NUMBER_OF_PROCESSORS
-          flutter build windows --release --split-debug-info=build/debug-info/windows
+          flutter build windows --release --dart-define=qust.no_android_ui=true --obfuscate --split-debug-info=build/debug-info/windows
+          if (Test-Path "build/windows/x64/runner/Release/dartjni.dll") {
+            throw "检测到冗余死库 dartjni.dll 仍被打入 Windows Release 目录"
+          }
 
       # 串行打包：ISCC (lzma2/max) 与 7z 均多线程吃满 CPU，并行会互相争抢反而翻倍耗时。
       - name: Package Windows Installer & Zip
@@ -395,6 +424,7 @@ jobs:
       - name: Upload Windows Setup Installer (.exe)
         uses: actions/upload-artifact@v7
         with:
+          name: release-windows-setup
           path: ${{ steps.package.outputs.setup }}
           archive: false
           retention-days: 14
@@ -403,9 +433,18 @@ jobs:
       - name: Upload Windows Portable Zip (.zip)
         uses: actions/upload-artifact@v7
         with:
+          name: release-windows-zip
           path: ${{ steps.package.outputs.zip }}
           archive: false
           retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload Windows debug symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug-info-windows
+          path: build/debug-info/windows
+          retention-days: 90
           if-no-files-found: error
 
   # ================= 4. 发布 GitHub Release（仅 v* 标签，且测试与双端打包全部成功） =================
@@ -428,9 +467,10 @@ jobs:
           VERSION=$(grep '^version:' pubspec.yaml | sed -E 's/version:[[:space:]]*//; s/\+.*//' | tr -d '\r ')
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Download All Artifacts
+      - name: Download Release Artifacts
         uses: actions/download-artifact@v8
         with:
+          pattern: release-*
           path: dist
           merge-multiple: true
           skip-decompress: true

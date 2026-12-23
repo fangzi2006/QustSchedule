@@ -13,10 +13,11 @@ import '../schedule_engine/schedule_overlay_store.dart';
 import '../schedule_engine/sync_reconciler.dart';
 
 class ScheduleOverlayController extends ChangeNotifier {
-  ScheduleOverlayController({ScheduleOverlayStore? store})
+  ScheduleOverlayController({ScheduleOverlayStore? store, this.onStorageError})
     : _store = store ?? LateScheduleOverlayStore();
 
   ScheduleOverlayStore _store;
+  final void Function(Object error)? onStorageError;
   ScheduleOverlay _overlay = ScheduleOverlay.empty(accountKey: '', termId: '');
   ScheduleOverlay? _lastUndoSnapshot;
   int _revision = 0;
@@ -46,13 +47,29 @@ class ScheduleOverlayController extends ChangeNotifier {
     required String accountKey,
     required String termId,
   }) async {
+    final seq = ++_bucketSeq;
     if (_overlay.accountKey == accountKey && _overlay.termId == termId) {
       return;
     }
-    final seq = ++_bucketSeq;
     final loaded = await _store.load(accountKey: accountKey, termId: termId);
     if (_disposed || seq != _bucketSeq) return;
     _overlay = loaded;
+    _lastUndoSnapshot = null;
+    _revision++;
+    notifyListeners();
+  }
+
+  /// 同步注入测试分桶（不触发磁盘读盘，供 `AppModel.hydrateForTest` 与组件测使用）。
+  void hydrateBucketForTest({
+    required String accountKey,
+    required String termId,
+  }) {
+    if (_disposed) return;
+    _bucketSeq++;
+    if (_overlay.accountKey == accountKey && _overlay.termId == termId) {
+      return;
+    }
+    _overlay = ScheduleOverlay.empty(accountKey: accountKey, termId: termId);
     _lastUndoSnapshot = null;
     _revision++;
     notifyListeners();
@@ -67,25 +84,65 @@ class ScheduleOverlayController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _commit(ScheduleOverlay next, {bool recordUndo = true}) async {
-    if (_disposed) return;
-    if (recordUndo) _lastUndoSnapshot = _overlay;
+  Future<bool> _commit(ScheduleOverlay next, {bool recordUndo = true}) async {
+    if (_disposed) return false;
+    if (next.termId.isEmpty) {
+      onStorageError?.call(
+        StateError('ScheduleOverlayController: termId is empty'),
+      );
+      return false;
+    }
+    final prevOverlay = _overlay;
+    final prevUndo = _lastUndoSnapshot;
+    if (recordUndo) _lastUndoSnapshot = prevOverlay;
     _overlay = next;
     _revision++;
     notifyListeners();
-    await _store.save(next);
+    try {
+      await _store.save(next);
+      return true;
+    } catch (error) {
+      if (_disposed) return false;
+      if (identical(_overlay, next)) {
+        _overlay = prevOverlay;
+        _lastUndoSnapshot = prevUndo;
+        _revision++;
+        notifyListeners();
+      }
+      onStorageError?.call(error);
+      return false;
+    }
   }
 
   /// 撤销最近一次用户变更（供 SnackBar 4 秒内一键撤销）。
   Future<bool> undoLastChange() async {
     final prev = _lastUndoSnapshot;
     if (prev == null || _disposed) return false;
+    if (prev.termId.isEmpty) {
+      onStorageError?.call(
+        StateError('ScheduleOverlayController: termId is empty'),
+      );
+      return false;
+    }
+    final current = _overlay;
     _lastUndoSnapshot = null;
     _overlay = prev;
     _revision++;
     notifyListeners();
-    await _store.save(prev);
-    return true;
+    try {
+      await _store.save(prev);
+      return true;
+    } catch (error) {
+      if (_disposed) return false;
+      if (identical(_overlay, prev)) {
+        _overlay = current;
+        _lastUndoSnapshot = prev;
+        _revision++;
+        notifyListeners();
+      }
+      onStorageError?.call(error);
+      return false;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -134,16 +191,16 @@ class ScheduleOverlayController extends ChangeNotifier {
     );
   }
 
-  /// 批量导入迁移来的旧按天调课规则（不覆盖已有规则）。
-  Future<void> importMigratedDayOverrides(List<DayOverrideRule> rules) async {
-    if (rules.isEmpty) return;
+  /// 批量导入迁移来的旧按天调课规则（不覆盖已有规则）；落盘成功返回 `true`。
+  Future<bool> importMigratedDayOverrides(List<DayOverrideRule> rules) async {
+    if (rules.isEmpty) return true;
     final existingIds = <String>{for (final r in _overlay.dayOverrides) r.id};
     final toAdd = <DayOverrideRule>[
       for (final r in rules)
         if (!existingIds.contains(r.id)) r,
     ];
-    if (toAdd.isEmpty) return;
-    await _commit(
+    if (toAdd.isEmpty) return true;
+    return _commit(
       _overlay.copyWith(
         dayOverrides: <DayOverrideRule>[..._overlay.dayOverrides, ...toAdd],
       ),

@@ -27,7 +27,12 @@ export 'zf_academic.dart';
 /// 用 dart:io 传输层构造新正方客户端。用完调用 `client.close()` 释放连接池。
 ZhengfangClient vmZhengfangClient(ZfClientConfig config,
     {DartIoTransport? transport}) {
-  final ioTransport = transport ?? DartIoTransport();
+  final ioTransport = transport ??
+      DartIoTransport(
+        connectionTimeoutMs: config.requestTimeoutMs,
+        requestTimeoutMs: config.requestTimeoutMs,
+        maxBodyBytes: config.maxBodyBytes ?? 5 * 1024 * 1024,
+      );
   return ZhengfangClient(ZfClientConfig(
     baseUrl: config.baseUrl,
     address: config.address,

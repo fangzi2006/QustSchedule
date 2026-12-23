@@ -2,9 +2,10 @@
 library;
 
 import 'dart:async';
+import 'dart:ui' show Tristate;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/rendering.dart' show RenderParagraph, SemanticsAction;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qustschedule/main.dart' show pageForStatus;
 import 'package:qustschedule/pages/home_shell.dart';
@@ -22,6 +23,9 @@ import 'package:qustschedule/widgets/course_detail_sheet.dart'
 import 'package:qustschedule/widgets/course_editor_sheet.dart';
 import 'package:qustschedule/widgets/course_tile.dart';
 import 'package:qustschedule/widgets/floating_dock.dart';
+import 'package:qustschedule/widgets/overlap_and_conflict_sheets.dart';
+import 'package:qustschedule/widgets/semester_calendar_picker.dart';
+import 'package:qustschedule/widgets/tactile_button.dart';
 import 'package:zf_academic/zf_academic_io.dart';
 
 import 'support/fake_backend.dart';
@@ -76,7 +80,7 @@ void main() {
 
       await pumpWeek(8);
       expect(find.text('第 8 周没有课'), findsOneWidget);
-      expect(find.widgetWithText(OutlinedButton, '校准周次'), findsOneWidget);
+      expect(find.widgetWithText(TactileActionButton, '校准周次'), findsOneWidget);
     });
 
     testWidgets('调课冲突与课表时间冲突：表头冲突标记、详情弹窗与卡片冲突打点', (tester) async {
@@ -315,7 +319,7 @@ void main() {
       expect(find.text('备注'), findsNothing);
       expect(find.text('生产实习'), findsNothing);
 
-      await model.setShowScheduleRemarks(true);
+      await model.prefs.setShowScheduleRemarks(true);
       await tester.pumpAndSettle();
       expect(find.text('备注'), findsOneWidget);
       expect(find.text('实践课程'), findsOneWidget);
@@ -330,7 +334,7 @@ void main() {
         findsOneWidget,
       );
 
-      await model.setShowScheduleRemarks(false);
+      await model.prefs.setShowScheduleRemarks(false);
       await tester.pumpAndSettle();
       expect(find.text('备注'), findsNothing);
       expect(find.text('生产实习'), findsNothing);
@@ -358,8 +362,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('网络不稳定或教务系统暂时无响应，请稍后重试。'), findsOneWidget);
-      expect(find.widgetWithText(FilledButton, '重试'), findsOneWidget);
-      expect(find.widgetWithText(TextButton, '关闭'), findsOneWidget);
+      expect(find.widgetWithText(TactileActionButton, '重试'), findsOneWidget);
+      expect(find.widgetWithText(TactileActionButton, '关闭'), findsOneWidget);
       expect(find.text('期初课'), findsOneWidget, reason: '课表还在，没被错误页顶掉');
     });
 
@@ -393,7 +397,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('切换失败'), findsOneWidget);
-      final retryButton = find.widgetWithText(FilledButton, '重试');
+      final retryButton = find.widgetWithText(TactileActionButton, '重试');
       expect(retryButton, findsOneWidget);
 
       // 恢复网络并点击「重试」，应立刻离开红框进入加载转圈态
@@ -411,7 +415,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
 
       expect(model.status, AppStatus.ready);
-      expect(model.schoolBaseUrl, targetUrl);
+      expect(model.session.schoolBaseUrl, targetUrl);
       expect(find.textContaining('切换失败'), findsNothing);
       expect(find.text('已更新'), findsOneWidget);
 
@@ -445,7 +449,7 @@ void main() {
       expect(find.byType(HomeShell), findsOneWidget, reason: '有离线课表时不强踢回登录页');
       expect(find.text('期初课'), findsOneWidget);
       expect(find.text('自动登录已暂停（多次失败或密码已变更），请重新登录。'), findsOneWidget);
-      final reloginBtn = find.widgetWithText(FilledButton, '重新登录');
+      final reloginBtn = find.widgetWithText(TactileActionButton, '重新登录');
       expect(reloginBtn, findsOneWidget);
 
       await tester.tap(reloginBtn);
@@ -528,13 +532,13 @@ void main() {
       expect(state.position.pixels, 400);
       expect(frames, lessThan(24), reason: '落页弹簧调快过');
       expect(pagerPage(tester), 1, reason: '一次滑动只走一页');
-      expect(model.week, 2);
+      expect(model.scheduleState.week, 2);
       expect(find.text('第 2 周'), findsOneWidget);
 
       await tester.fling(find.byType(PageView), const Offset(450, 0), 1200);
       await tester.pumpAndSettle();
       expect(pagerPage(tester), 0);
-      expect(model.week, 1);
+      expect(model.scheduleState.week, 1);
 
       // 连着滑两下，每下各翻一页
       await tester.fling(find.byType(PageView), const Offset(-260, 0), 1200);
@@ -543,7 +547,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(pagerPage(tester), 2, reason: '两下 = 两页');
-      expect(model.week, 3);
+      expect(model.scheduleState.week, 3);
     });
 
     testWidgets('缓慢拖动起拖无死区、三分之一阈值翻页、途中只更新顶栏与空态周次且停稳再写状态', (tester) async {
@@ -564,9 +568,9 @@ void main() {
       await gesture.up();
       await tester.pumpAndSettle();
       expect(pagerPage(tester), 0);
-      expect(model.week, 1);
+      expect(model.scheduleState.week, 1);
 
-      // 2. 过三分之一翻页，且途中只更新顶栏、停稳再写 model.week
+      // 2. 过三分之一翻页，且途中只更新顶栏、停稳再写 model.scheduleState.week
       gesture = await tester.startGesture(
         tester.getCenter(find.byType(PageView)),
         pointer: 12,
@@ -577,12 +581,12 @@ void main() {
       }
       expect(pagerPage(tester), greaterThan(0.5));
       expect(find.text('第 2 周'), findsOneWidget, reason: '顶栏跟着手势走');
-      expect(model.week, 1, reason: '手势期间不写周次状态');
+      expect(model.scheduleState.week, 1, reason: '手势期间不写周次状态');
 
       await gesture.up();
       await tester.pumpAndSettle();
       expect(pagerPage(tester), 1);
-      expect(model.week, 2);
+      expect(model.scheduleState.week, 2);
 
       // 3. 滑到空周时，空态提示写的是那一页自己的周次
       model.hydrateForTest(schedule: sparseSchedule(), week: 15);
@@ -633,7 +637,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(pagerPage(tester), 2);
-      expect(model.week, 3);
+      expect(model.scheduleState.week, 3);
     });
 
     testWidgets('格子的竖向滚动慢拖跟手且竖向拖拽只滚格子不翻周', (tester) async {
@@ -659,7 +663,7 @@ void main() {
 
       expect(tester.getRect(find.text('第一周课')).top, lessThan(before.top));
       expect(pagerPage(tester), 0);
-      expect(model.week, 1);
+      expect(model.scheduleState.week, 1);
     });
 
     testWidgets('跨多周跳转（含“今”回本周）以一致的 180ms 节奏先滑过前 2 页再无缝跳过中间页并滑入目标页', (
@@ -680,7 +684,7 @@ void main() {
       expect(pagerPage(tester), 0);
 
       // 1. 正向跨多周（第 1 周 -> 第 12 周）：从第 1 页连续滑过前 2 页，不直接瞬切
-      model.goToWeek(12);
+      model.scheduleState.goToWeek(12);
       await tester.pump();
       expect(pagerPage(tester), 0);
       expect(find.text('第 12 周'), findsOneWidget);
@@ -698,7 +702,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 70));
       await tester.pumpAndSettle();
       expect(pagerPage(tester), 11);
-      expect(model.week, 12);
+      expect(model.scheduleState.week, 12);
 
       // 2. 点击右下角“今”按钮跨多周回到本周（第 12 周 -> 第 1 周）：走同一套前 2 页 + 跳过中间页 + 末页滑入
       await tester.tap(find.text('今'));
@@ -716,12 +720,12 @@ void main() {
 
       await tester.pumpAndSettle();
       expect(pagerPage(tester), 0);
-      expect(model.week, 1);
+      expect(model.scheduleState.week, 1);
 
       // 3. 反向跨多周（先跳第 12 周再回第 2 周）与跨 2 周（第 2 周 -> 第 4 周）：同样保持 180ms 节奏
-      model.goToWeek(12);
+      model.scheduleState.goToWeek(12);
       await tester.pumpAndSettle();
-      model.goToWeek(2);
+      model.scheduleState.goToWeek(2);
       await tester.pump();
       expect(pagerPage(tester), 11);
       expect(find.text('第 2 周'), findsOneWidget);
@@ -736,15 +740,15 @@ void main() {
 
       await tester.pumpAndSettle();
       expect(pagerPage(tester), 1);
-      expect(model.week, 2);
+      expect(model.scheduleState.week, 2);
 
-      model.goToWeek(4);
+      model.scheduleState.goToWeek(4);
       await tester.pump();
       expect(pagerPage(tester), 1);
 
       await tester.pump(const Duration(milliseconds: 190));
       expect(pagerPage(tester), 3);
-      expect(model.week, 4);
+      expect(model.scheduleState.week, 4);
     });
   });
 
@@ -752,20 +756,20 @@ void main() {
     testWidgets('换周只发周次通知，重载相同课表不触发偏好通知，内容或身份变了才通知', (tester) async {
       final model = buildModel();
       model.hydrateForTest(schedule: sparseSchedule(), week: 1);
-      var modelNotified = 0;
+      var scheduleNotified = 0;
       var weekNotified = 0;
       var prefsNotified = 0;
-      model.addListener(() => modelNotified++);
-      model.weekNotifier.addListener(() => weekNotified++);
-      model.prefsNotifier.addListener(() => prefsNotified++);
+      model.scheduleState.addListener(() => scheduleNotified++);
+      model.scheduleState.weekNotifier.addListener(() => weekNotified++);
+      model.prefs.prefsNotifier.addListener(() => prefsNotified++);
 
-      model.goToWeek(2);
+      model.scheduleState.goToWeek(2);
       expect(weekNotified, 1);
-      expect(modelNotified, 0);
+      expect(scheduleNotified, 0);
 
       model.hydrateForTest(schedule: sparseSchedule(), week: 2);
       expect(prefsNotified, 0, reason: '内容没变，设置页不该重建');
-      expect(modelNotified, greaterThan(0));
+      expect(scheduleNotified, greaterThan(0));
 
       model.hydrateForTest(
         schedule: sparseSchedule(),
@@ -1130,18 +1134,18 @@ void main() {
       );
       await tester.pumpWidget(wrap(HomeShell(model: rig)));
 
-      rig.setHintForTest('更新中...');
+      rig.hints.showHint('更新中...');
       await tester.pump();
       expect(find.text('更新中...'), findsOneWidget);
       expect(find.text('期初课'), findsOneWidget);
       expect(find.text('第 1 周'), findsOneWidget);
-      rig.clearHint();
+      rig.hints.clearHint();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.text('更新中...'), findsNothing);
 
       Future<double> widthFor(String hint) async {
-        rig.setHintForTest(hint, scope: HintScope.schedule);
+        rig.hints.showHint(hint, scope: HintScope.schedule);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 250));
         return tester
@@ -1155,7 +1159,7 @@ void main() {
       }
 
       final shortW = await widthFor('已更新');
-      rig.clearHint();
+      rig.hints.clearHint();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
       final longW = await widthFor('课表更新失败：连接教务系统超时，请检查网络后重试。' * 3);
@@ -1174,7 +1178,7 @@ void main() {
       );
       await tester.pumpWidget(wrap(HomeShell(model: rig)));
 
-      rig.setHintForTest('课表更新中…', scope: HintScope.schedule);
+      rig.hints.showHint('课表更新中…', scope: HintScope.schedule);
       await tester.pump();
       expect(find.text('课表更新中…'), findsOneWidget);
       expect(
@@ -1182,19 +1186,19 @@ void main() {
         inInclusiveRange(0, 800),
       );
 
-      rig.setHintForTest('学业更新中…', scope: HintScope.academic);
+      rig.hints.showHint('学业更新中…', scope: HintScope.academic);
       await tester.pump();
       expect(find.text('学业更新中…'), findsNothing);
 
-      rig.setHintForTest('正在重新登录...', scope: HintScope.global);
+      rig.hints.showHint('正在重新登录...', scope: HintScope.global);
       await tester.pump();
       expect(find.text('正在重新登录...'), findsOneWidget);
-      rig.clearGlobalHint();
+      rig.hints.clearGlobalHint();
       await tester.pump();
       expect(find.text('正在重新登录...'), findsNothing);
 
       // 触发学业更新全局气泡并点击：自动切换到学业页并清除全局气泡
-      rig.showAcademicUpdateHintForTest('考试安排有更新');
+      rig.hints.showAcademicUpdateHint('考试安排有更新');
       await tester.pump();
       expect(find.text('考试安排有更新'), findsOneWidget);
 
@@ -1204,7 +1208,12 @@ void main() {
 
       expect(find.text('考试安排有更新'), findsNothing);
       expect(find.text('学业概览'), findsOneWidget);
-      expect(tester.getTopLeft(find.text('课表更新中…')).dx, lessThan(0));
+      // 落稳学业页后课表页已进入 Offstage 且保留在左侧离屏轨道位置。
+      expect(find.text('课表更新中…'), findsNothing);
+      expect(
+        tester.getTopLeft(find.text('课表更新中…', skipOffstage: false)).dx,
+        lessThan(0),
+      );
       expect(find.text('学业更新中…'), findsOneWidget);
       expect(
         tester.getTopLeft(find.text('学业更新中…')).dx,
@@ -1226,13 +1235,13 @@ void main() {
         exams: sampleExams('2026-2027-1'),
         grades: sampleGrades('2026-2027-1'),
       );
-      model.setAcademicTerm('2025-2026-2');
+      model.academic.setAcademicTerm('2025-2026-2');
 
       await tester.pumpWidget(wrap(HomeShell(model: model)));
       await tester.pumpAndSettle();
 
       // 喜报在 2.5s 时仍可见（已延长至 3s）
-      model.showAcademicUpdateHintForTest('成绩有更新');
+      model.hints.showAcademicUpdateHint('成绩有更新');
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 2500));
       expect(find.text('成绩有更新'), findsOneWidget);
@@ -1241,7 +1250,7 @@ void main() {
       await tester.tap(find.text('成绩有更新'));
       await tester.pumpAndSettle();
       expect(find.text('成绩有更新'), findsNothing);
-      expect(model.academicTermId, '2026-2027-1');
+      expect(model.academic.academicTermId, '2026-2027-1');
       expect(find.text('学业概览'), findsOneWidget);
     });
   });
@@ -1264,24 +1273,24 @@ void main() {
 
       expect(todayFab(tester).opacity, 0);
 
-      model.goToWeek(2);
+      model.scheduleState.goToWeek(2);
       await tester.pumpAndSettle();
       expect(todayFab(tester).opacity, 1);
 
       await tester.tap(find.text('今'));
       await tester.pumpAndSettle();
-      expect(model.week, 1);
+      expect(model.scheduleState.week, 1);
       expect(todayFab(tester).opacity, 0);
 
       // 翻页动画途中点击"今"打断回到本周
       await tester.fling(find.byType(PageView), const Offset(-260, 0), 1200);
       await tester.pump(const Duration(milliseconds: 40));
       expect(find.text('第 2 周'), findsOneWidget);
-      expect(model.week, 1);
+      expect(model.scheduleState.week, 1);
 
       await tester.tap(find.text('今'));
       await tester.pumpAndSettle();
-      expect(model.week, 1);
+      expect(model.scheduleState.week, 1);
       expect(find.text('第 1 周'), findsOneWidget);
       expect(todayFab(tester).opacity, 0);
     });
@@ -1297,9 +1306,9 @@ void main() {
       await tester.pump();
       await tester.tap(next);
       await tester.pump();
-      expect(model.week, 3);
+      expect(model.scheduleState.week, 3);
       await tester.pumpAndSettle();
-      expect(model.week, 3);
+      expect(model.scheduleState.week, 3);
 
       final dock = find.byType(FloatingDock);
       await tester.tap(find.descendant(of: dock, matching: find.text('设置')));
@@ -1373,7 +1382,7 @@ void main() {
       final model = buildCachedModel(schedule);
       addTearDown(model.dispose);
       await model.boot();
-      model.goToWeek(1);
+      model.scheduleState.goToWeek(1);
 
       CourseBlock.clearBlockPlanCacheForTest();
       final baseline = CourseBlock.debugBlockPlanSolveCountForTest;
@@ -1426,7 +1435,7 @@ void main() {
       final model = buildCachedModel(schedule);
       addTearDown(model.dispose);
       await model.boot();
-      model.goToWeek(1);
+      model.scheduleState.goToWeek(1);
 
       CourseBlock.clearBlockPlanCacheForTest();
       final baseline = CourseBlock.debugBlockPlanSolveCountForTest;
@@ -1437,7 +1446,7 @@ void main() {
       // 预热句柄尚未完成时轻微拖动页面后松手回弹停回第 1 周。
       await tester.drag(find.byType(PageView), const Offset(-20, 0));
       await tester.pumpAndSettle();
-      expect(model.week, 1);
+      expect(model.scheduleState.week, 1);
       expect(
         CourseBlock.debugBlockPlanSolveCountForTest,
         greaterThanOrEqualTo(baseline + 2),
@@ -1449,6 +1458,213 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('离散数学实验'), findsOneWidget);
       expect(CourseBlock.debugBlockPlanSolveCountForTest, solvedBeforeFlip);
+    });
+
+    testWidgets('空闲预热后开启相邻 1 周预缓存，且同步冲突(1.6)、考试(1.2/isExam)与部分遮挡叠卡 100% 命中缓存', (
+      tester,
+    ) async {
+      final termStart = DateTime(2026, 8, 31); // 第 1 周周一
+      final baseSchedule = const Schedule(
+        termId: '2026-2027-1',
+        maxWeeks: 8,
+        entries: <ScheduleEntry>[
+          ScheduleEntry(
+            id: 'w1_c',
+            name: '第1周课程',
+            teacher: '甲老师',
+            location: '高密校区 M1-101',
+            day: 1,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[1],
+          ),
+          // 第 2 周：同步冲突课 + 交错重叠底层课
+          ScheduleEntry(
+            id: 'w2_conflict',
+            name: '信号与系统分析',
+            teacher: '乙老师',
+            location: '崂山校区 D2-201',
+            day: 2,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[2],
+          ),
+          ScheduleEntry(
+            id: 'w2_overlap_top',
+            name: '概率论与数理统计',
+            teacher: '丙老师',
+            location: '崂山校区 D2-202',
+            day: 4,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[2],
+          ),
+          ScheduleEntry(
+            id: 'w2_overlap_bottom',
+            name: '数字逻辑电路实验',
+            teacher: '丁老师',
+            location: '崂山校区 D2-203',
+            day: 4,
+            startPeriod: 2,
+            endPeriod: 4,
+            weeks: <int>[2],
+          ),
+        ],
+      );
+      final model = buildCachedModel(baseSchedule);
+      addTearDown(model.dispose);
+      await model.boot();
+      model.hydrateForTest(
+        schedule: baseSchedule,
+        termStart: termStart,
+        week: 1,
+      );
+      // 故意关闭「显示教师」，验证考试卡预热仍保留考试时刻且地点不走 roomOnly 失配。
+      await model.prefs.setShowTeacher(false);
+
+      // 为第 2 周的「信号与系统分析」制造同步冲突（borderWidth = 1.6）。
+      final w2ConflictItem = model.scheduleState
+          .resolvedWeekFor(2)
+          .items
+          .firstWhere((e) => e.name == '信号与系统分析');
+      await model.scheduleOverlay.upsertLessonPatch(
+        LessonPatch(
+          id: 'lp_w2_cf',
+          origin: w2ConflictItem.originAnchor!,
+          location: '自改教室301',
+          baseSnapshot: LessonSnapshot(
+            week: 2,
+            day: 2,
+            startPeriod: 1,
+            endPeriod: 2,
+            name: '信号与系统分析',
+            teacher: '乙老师',
+            location: '崂山校区 D2-201',
+          ),
+        ),
+      );
+      final remoteUpdated = Schedule(
+        termId: '2026-2027-1',
+        maxWeeks: 8,
+        entries: baseSchedule.entries
+            .map(
+              (e) => e.id == 'w2_conflict'
+                  ? const ScheduleEntry(
+                      id: 'w2_conflict',
+                      name: '信号与系统分析',
+                      teacher: '乙老师',
+                      location: '教务新教室505',
+                      day: 2,
+                      startPeriod: 1,
+                      endPeriod: 2,
+                      weeks: <int>[2],
+                    )
+                  : e,
+            )
+            .toList(),
+      );
+      await model.scheduleOverlay.reconcileSync(
+        previous: baseSchedule,
+        fetched: remoteUpdated,
+        maxWeek: 8,
+      );
+
+      // 在第 2 周周三（2026-09-09）注入一场考试（borderWidth = 1.2, isExam = true）。
+      model.academic.hydrateForTest(
+        termId: '2026-2027-1',
+        exams: <ExamItem>[
+          ExamItem(
+            courseName: '高等数学期末考试',
+            examType: '期末考试',
+            startTime: DateTime(2026, 9, 9, 8, 30),
+            endTime: DateTime(2026, 9, 9, 10, 30),
+            campus: '崂山校区',
+            classroom: '崂山校区 弘毅楼201',
+            seatNumber: '12',
+          ),
+        ],
+      );
+
+      CourseBlock.clearBlockPlanCacheForTest();
+      await tester.pumpWidget(wrap(SchedulePage(model: model)));
+      await tester.pump();
+      // 冷启动首帧未启用邻周预缓存，仅构建第 1 周。
+      expect(
+        tester.widget<PageView>(find.byType(PageView)).allowImplicitScrolling,
+        isFalse,
+      );
+
+      // 等待空闲预热完成后，自动启用相邻 1 周预缓存且第 2 周已挂载在 cacheExtent 中。
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(
+        tester.widget<PageView>(find.byType(PageView)).allowImplicitScrolling,
+        isTrue,
+      );
+      expect(
+        find.text('信号与系统分析', skipOffstage: false),
+        findsOneWidget,
+        reason: '第 2 周已提前挂载在 PageView cacheExtent 中，翻周第 1 像素零同步建周',
+      );
+
+      // 翻到第 2 周：冲突课、考试卡、交错叠卡 100% 命中缓存（0 新增 solve）。
+      final solvesBeforeFlip = CourseBlock.debugBlockPlanSolveCountForTest;
+      await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('信号与系统分析'), findsOneWidget);
+      expect(find.text('高等数学期末考试'), findsOneWidget);
+      expect(find.text('08:30-10:30'), findsOneWidget);
+      expect(find.text('数字逻辑电路实验'), findsOneWidget);
+      expect(CourseBlock.debugBlockPlanSolveCountForTest, solvesBeforeFlip);
+    });
+
+    testWidgets('格子高度连续变化复用字段测量缓存：多档拖动几乎零新增 TextPainter.layout 且结果无退化', (
+      tester,
+    ) async {
+      const entry = ScheduleEntry(
+        id: 'slider_perf',
+        name: '嵌入式系统原理与应用设计',
+        teacher: '王教授',
+        location: '崂山校区 弘毅楼C区302',
+        day: 1,
+        startPeriod: 1,
+        endPeriod: 2,
+        weeks: <int>[1],
+      );
+
+      CourseBlock.clearBlockPlanCacheForTest();
+      await tester.pumpWidget(
+        wrap(
+          Center(
+            child: SizedBox(
+              width: 54,
+              height: 120,
+              child: CourseBlock(entry: entry, onTap: () {}),
+            ),
+          ),
+        ),
+      );
+      final layoutsAfterFirst = CourseBlock.debugTextLayoutCountForTest;
+      expect(layoutsAfterFirst, greaterThanOrEqualTo(3));
+
+      // 模拟格子高度滑块连续变化 20 档（120 -> 158，步进 2px）：宽度与字号未变，
+      // 复用 _FieldMetrics 缓存，新增 TextPainter.layout 应严格为 0。
+      for (var h = 122.0; h <= 160.0; h += 2.0) {
+        await tester.pumpWidget(
+          wrap(
+            Center(
+              child: SizedBox(
+                width: 54,
+                height: h,
+                child: CourseBlock(entry: entry, onTap: () {}),
+              ),
+            ),
+          ),
+        );
+      }
+      expect(CourseBlock.debugTextLayoutCountForTest, layoutsAfterFirst);
+      expect(tester.takeException(), isNull);
     });
   });
 
@@ -1495,10 +1711,10 @@ void main() {
         startDateIso: '2026-12-28',
         targetDateIso: '2027-01-12',
       );
-      expect(model.maxWeek, 20);
+      expect(model.scheduleState.maxWeek, 20);
       expect(model.scheduleState.resolvedWeekFor(20).items.single.day, 2);
       await model.scheduleOverlay.removeDayOverride(rule.id);
-      expect(model.maxWeek, 18);
+      expect(model.scheduleState.maxWeek, 18);
 
       // 2) 多教室同 courseUid 仅改课名：精准命中 B202，摘要显示「已改课名」
       final wedItem = model.scheduleState
@@ -1562,7 +1778,7 @@ void main() {
       await tester.ensureVisible(find.text('取消'));
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
-      expect(model.maxWeek, 18);
+      expect(model.scheduleState.maxWeek, 18);
 
       await tester.tap(find.text('add'));
       await tester.pumpAndSettle();
@@ -1575,7 +1791,7 @@ void main() {
       await tester.ensureVisible(find.text('保存'));
       await tester.tap(find.text('保存'));
       await tester.pumpAndSettle();
-      expect(model.maxWeek, 19);
+      expect(model.scheduleState.maxWeek, 19);
     });
 
     testWidgets('添加自定义课程抽屉全量检测多周冲突、截断长课名、支持展开明细并防空态跳动', (tester) async {
@@ -1734,5 +1950,341 @@ void main() {
       await tester.pump();
       expect(find.byIcon(Icons.add_rounded), findsNothing);
     });
+
+    testWidgets('放假抽屉超 14 天精确统计且复用缓存，月历使用 hasCourseOnDate 不触发 28-31 次全周投影', (
+      tester,
+    ) async {
+      final model = buildModel();
+      addTearDown(model.dispose);
+      model.hydrateForTest(
+        schedule: const Schedule(
+          termId: '2026-2027-1',
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[
+            ScheduleEntry(
+              id: 'c1',
+              name: '高等数学',
+              day: 1,
+              startPeriod: 1,
+              endPeriod: 2,
+              weeks: <int>[1, 2, 3, 4],
+            ),
+            ScheduleEntry(
+              id: 'c2',
+              name: '大学物理',
+              day: 4,
+              startPeriod: 3,
+              endPeriod: 4,
+              weeks: <int>[1, 2, 3, 4],
+            ),
+          ],
+        ),
+        week: 1,
+        termStart: DateTime(2026, 9, 7),
+      );
+
+      // 1) 放假 21 天（第 1..3 周，每周 2 节课 -> 共停上 6 节课，不再被 14 天上限截断）
+      final rule = DayOverrideRule(
+        id: 'h_21d',
+        mode: DayOverrideMode.holiday,
+        startDateIso: '2026-09-07',
+        endDateIso: '2026-09-27',
+      );
+      model.scheduleState.debugResolvedWeekComputes = 0;
+
+      await tester.pumpWidget(
+        wrap(
+          Builder(
+            builder: (context) => Scaffold(
+              body: Column(
+                children: <Widget>[
+                  ElevatedButton(
+                    onPressed: () => showDayOverrideEditorSheet(
+                      context,
+                      model: model,
+                      initial: rule,
+                    ),
+                    child: const Text('open-holiday'),
+                  ),
+                  ElevatedButton(
+                    onPressed: () => showSemesterDatePicker(
+                      context,
+                      initialDate: DateTime(2026, 9, 7),
+                      termStart: DateTime(2026, 9, 7),
+                      maxWeek: model.scheduleState.maxWeek,
+                      hasCourseOnDate: model.scheduleState.hasCourseOnDate,
+                    ),
+                    child: const Text('open-calendar'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('open-holiday'));
+      await tester.pumpAndSettle();
+      expect(find.text('共 21 天 · 停上 6 节课'), findsOneWidget);
+      // 仅投影区间覆盖的 3 个周（而非旧实现 17 次全周投影）。
+      expect(model.scheduleState.debugResolvedWeekComputes, 3);
+      Navigator.of(tester.element(find.text('共 21 天 · 停上 6 节课'))).pop();
+      await tester.pumpAndSettle();
+
+      // 2) 打开学期月历（2026-09，30 天跨越第 1..4 周）：仅新增第 4 周 1 次投影。
+      final computesBeforeCal = model.scheduleState.debugResolvedWeekComputes;
+      await tester.tap(find.text('open-calendar'));
+      await tester.pumpAndSettle();
+      expect(find.text('2026 年 9 月'), findsOneWidget);
+      expect(
+        model.scheduleState.debugResolvedWeekComputes - computesBeforeCal,
+        lessThanOrEqualTo(2),
+      );
+    });
+
+    testWidgets('同步冲突中心采用 ListView.builder 懒构建，解决冲突仅更新计数与条目', (tester) async {
+      final model = buildModel();
+      addTearDown(model.dispose);
+      final baseEntries = <ScheduleEntry>[
+        for (var i = 0; i < 12; i++)
+          ScheduleEntry(
+            id: 'cf_$i',
+            name: '冲突课程_$i',
+            teacher: '张老师',
+            location: 'A10$i',
+            day: (i % 5) + 1,
+            startPeriod: (i % 4) * 2 + 1,
+            endPeriod: (i % 4) * 2 + 2,
+            weeks: const <int>[1],
+          ),
+      ];
+      final initialSchedule = Schedule(
+        termId: '2026-2027-1',
+        maxWeeks: 18,
+        entries: baseEntries,
+      );
+      model.hydrateForTest(
+        schedule: initialSchedule,
+        week: 1,
+        termStart: DateTime(2026, 9, 7),
+      );
+
+      for (final item in model.scheduleState.resolvedWeekFor(1).items) {
+        await model.scheduleOverlay.upsertLessonPatch(
+          LessonPatch(
+            id: 'lp_${item.name}',
+            origin: item.originAnchor!,
+            location: '用户自改_${item.name}',
+            baseSnapshot: LessonSnapshot(
+              week: item.week,
+              day: item.day,
+              startPeriod: item.startPeriod,
+              endPeriod: item.endPeriod,
+              name: item.name,
+              teacher: item.teacher,
+              location: item.location,
+            ),
+          ),
+        );
+      }
+
+      final remoteSchedule = Schedule(
+        termId: '2026-2027-1',
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[
+          for (var i = 0; i < 12; i++)
+            ScheduleEntry(
+              id: 'cf_$i',
+              name: '冲突课程_$i',
+              teacher: '张老师',
+              location: '教务新教室_$i',
+              day: (i % 5) + 1,
+              startPeriod: (i % 4) * 2 + 1,
+              endPeriod: (i % 4) * 2 + 2,
+              weeks: const <int>[1],
+            ),
+        ],
+      );
+      await model.scheduleOverlay.reconcileSync(
+        previous: initialSchedule,
+        fetched: remoteSchedule,
+        maxWeek: 18,
+      );
+
+      await tester.pumpWidget(
+        wrap(
+          Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () =>
+                    showSyncConflictCenterSheet(context, model: model),
+                child: const Text('open-conflicts'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('open-conflicts'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('教务同步变动冲突 (12)'), findsOneWidget);
+      final listView = tester.widget<ListView>(find.byType(ListView));
+      expect(listView.shrinkWrap, isFalse);
+      // 懒构建：屏外尾部第 11 条尚未挂载。
+      expect(find.text('冲突课程_11'), findsNothing);
+
+      // 点击第一条解决冲突：计数刷新为 11。
+      await tester.tap(find.text('保留我的调整').first);
+      await tester.pumpAndSettle();
+      expect(find.text('教务同步变动冲突 (11)'), findsOneWidget);
+    });
+
+    testWidgets(
+      '自定义课程抽屉分帧预热不单帧投影 30 冷周，补齐无障碍 Semantics 与 2.0x 大字号动态行高，还原原样先弹提示再关闭',
+      (tester) async {
+        final model = buildModel();
+        addTearDown(model.dispose);
+        model.hydrateForTest(
+          schedule: const Schedule(
+            termId: '2026-2027-1',
+            maxWeeks: 30,
+            entries: <ScheduleEntry>[
+              ScheduleEntry(
+                id: 'e_w1',
+                name: '高等数学',
+                teacher: '李老师',
+                location: 'A101',
+                day: 2,
+                startPeriod: 1,
+                endPeriod: 2,
+                weeks: <int>[1, 25, 30],
+              ),
+            ],
+          ),
+          week: 1,
+          termStart: DateTime(2026, 9, 7),
+        );
+
+        // 先给第 1 周课程加一个补丁，用于验证 _OfficialCourseEditorSheet._restore。
+        final w1Item = model.scheduleState.resolvedWeekFor(1).items.first;
+        await model.scheduleOverlay.upsertLessonPatch(
+          LessonPatch(
+            id: 'lp_restore_test',
+            origin: w1Item.originAnchor!,
+            location: 'C303',
+            baseSnapshot: LessonSnapshot(
+              week: 1,
+              day: 2,
+              startPeriod: 1,
+              endPeriod: 2,
+              name: '高等数学',
+              teacher: '李老师',
+              location: 'A101',
+            ),
+          ),
+        );
+        final patchedItem = model.scheduleState.resolvedWeekFor(1).items.first;
+        model.scheduleState.debugResolvedWeekComputes = 0;
+
+        await tester.pumpWidget(
+          wrap(
+            MediaQuery(
+              data: const MediaQueryData(
+                size: Size(400, 800),
+                textScaler: TextScaler.linear(2.0),
+              ),
+              child: Builder(
+                builder: (context) => Scaffold(
+                  body: Column(
+                    children: <Widget>[
+                      ElevatedButton(
+                        onPressed: () => showCustomCourseEditorSheet(
+                          context,
+                          model: model,
+                          prefillDay: 2,
+                          prefillStartPeriod: 1,
+                          prefillWeek: 2,
+                        ),
+                        child: const Text('open-custom'),
+                      ),
+                      ElevatedButton(
+                        onPressed: () => showOfficialCourseEditorSheet(
+                          context,
+                          model: model,
+                          item: patchedItem,
+                        ),
+                        child: const Text('open-official'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // 1) 打开自定义课程抽屉（30 周冷缓存）：落稳瞬间单帧不投影全部 30 周。
+        final semanticsHandle = tester.ensureSemantics();
+        try {
+          await tester.tap(find.text('open-custom'));
+          await tester.pump();
+          // 仅同步计算了当前已选周（第 2 周）。
+          expect(model.scheduleState.debugResolvedWeekComputes, 1);
+          // 走完抽屉入场动画刚落稳第 1 帧：最多增量预热 1 个分片（4 周），绝非一次 30 周。
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(
+            model.scheduleState.debugResolvedWeekComputes,
+            lessThanOrEqualTo(6),
+          );
+
+          // 等待全部分帧预热收口，2.0x 大字号下零溢出。
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(model.scheduleState.debugResolvedWeekComputes, 29);
+
+          // 验证 _DaySelectorRow 与 _WeekGrid 无障碍 Semantics（按钮、选中态、冲突提示、可点击）。
+          final tueNode = tester.getSemantics(find.bySemanticsLabel('周二'));
+          expect(tueNode.flagsCollection.isButton, isTrue);
+          expect(tueNode.flagsCollection.isSelected, Tristate.isTrue);
+          expect(
+            tueNode.getSemanticsData().hasAction(SemanticsAction.tap),
+            isTrue,
+          );
+
+          final w25Node = tester.getSemantics(
+            find.bySemanticsLabel('第25周，该时段有课'),
+          );
+          expect(w25Node.flagsCollection.isButton, isTrue);
+          expect(
+            w25Node.getSemanticsData().hasAction(SemanticsAction.tap),
+            isTrue,
+          );
+
+          // 大字号动态行高下点击第 25 周准确命中并立即报告冲突。
+          await tester.ensureVisible(find.text('25'));
+          await tester.tap(find.text('25'));
+          await tester.pumpAndSettle();
+          expect(find.text('第25周与「高等数学」叠卡'), findsOneWidget);
+
+          await tester.ensureVisible(find.text('取消'));
+          await tester.tap(find.text('取消'));
+          await tester.pumpAndSettle();
+        } finally {
+          semanticsHandle.dispose();
+        }
+
+        // 2) _OfficialCourseEditorSheet._restore：先弹 SnackBar 再关闭抽屉，无异常。
+        await tester.tap(find.text('open-official'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('还原原样'));
+        await tester.tap(find.text('还原原样'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('已还原为教务原样'), findsOneWidget);
+        expect(find.text('编辑课程'), findsNothing);
+        expect(model.scheduleOverlay.overlay.lessonPatches, isEmpty);
+      },
+    );
   });
 }

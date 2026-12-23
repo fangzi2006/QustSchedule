@@ -54,21 +54,26 @@ class WidgetSettingsPage extends StatefulWidget {
 }
 
 class _WidgetSettingsPageState extends State<WidgetSettingsPage>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, RouteSettledStateMixin {
   late DesktopWidgetKind _selectedKind = widget.initialKind;
   PreviewWallpaper _wallpaper = PreviewWallpaper.softLight;
   bool _todayNarrow = false;
   bool _nextWide = false;
   bool _useSampleData = true;
+  bool _userToggledSample = false;
 
-  // 缓存真实快照与黄金示例快照（已优化至 <1ms），在 initState 一次性算完，
-  // 第 0 帧直接构建完整预览舞台并缓存在路由 RepaintBoundary 中，
-  // 260ms 滑入全程 0 骨架、0 写死等待、0 整页 setState。
-  bool _snapshotsInitialized = false;
+  // 真实快照与黄金示例快照经后台 Isolate（computeWidgetSettingsSnapshots）异步计算，
+  // 第 0 帧直接复用已有 lastSnapshot 渲染预览舞台（零骨架、零 UI 线程同步投影），
+  // 入场滑行中途产生的计算结果与源数据变更统一延后至路由落稳后提交。
+  bool _snapshotsReady = false;
   WidgetSnapshot? _cachedRealSnapshot;
   WidgetSnapshot? _cachedSampleSnapshot;
   DateTime? _sampleClock;
   Object? _lastDataKey;
+  int _snapshotEpoch = 0;
+  bool _dirtyWhileUnsettled = false;
+  ({WidgetSnapshot sample, WidgetSnapshot? real, DateTime sampleClock})?
+  _pendingSnapshots;
 
   // 滑块局部草稿，拖动期间不触发写盘和跨通道同步。
   double? _opacityDraft;
@@ -77,46 +82,86 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
 
   bool _pinning = false;
   int _pinnedEpoch = 0;
-  RouteSettledHandle? _settledHandle;
   bool _pinnedInitScheduled = false;
   final ValueNotifier<Map<DesktopWidgetKind, int>> _pinnedCounts =
       ValueNotifier<Map<DesktopWidgetKind, int>>(
         const <DesktopWidgetKind, int>{},
       );
+  late Listenable _sourceDataListenable;
+
+  Listenable _buildSourceDataListenable(AppModel model) =>
+      Listenable.merge(<Listenable>[
+        model.scheduleState,
+        model.scheduleOverlay,
+        model.prefs.prefsNotifier,
+        model.prefs.showExamsInScheduleNotifier,
+        model.academic,
+        model.academic.currentTermExamsNotifier,
+        model.routeNotifier,
+      ]);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
 
-    widget.model.addListener(_onSourceDataChanged);
-    widget.model.academicNotifier.addListener(_onSourceDataChanged);
+    _sourceDataListenable = _buildSourceDataListenable(widget.model);
+    _sourceDataListenable.addListener(_onSourceDataChanged);
     widget.widgetService.livePinnedCounts.addListener(_onLivePinnedCounts);
 
-    _ensureSnapshotsInitializedSync();
+    // O(1) 复用服务层已有缓存作为首帧种子，完整快照在后台 Isolate 计算。
+    _cachedRealSnapshot = widget.widgetService.lastSnapshot;
+    _useSampleData = !_hasRealSnapshotContent(_cachedRealSnapshot);
+    unawaited(_loadSnapshotsInBackground(force: true));
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (!_pinnedInitScheduled && isRouteSettled) {
+      _pinnedInitScheduled = true;
+      scheduleMicrotask(() {
+        if (!mounted) return;
+        unawaited(widget.widgetService.ensureLivePinnedUpdates());
+        unawaited(_refreshPinnedCounts());
+      });
+    }
+  }
+
+  @override
+  void onRouteSettled() {
     if (!_pinnedInitScheduled) {
       _pinnedInitScheduled = true;
-      // 仅将异步原生 MethodChannel 查询延后到路由落稳后执行，避免滑入中途触发重建；
-      // 页面主体与预览舞台在 Frame 0 直接渲染，无骨架等待。
-      _settledHandle = scheduleAfterRouteSettled(
-        context: context,
-        isMounted: () => mounted,
-        task: () {
-          unawaited(widget.widgetService.ensureLivePinnedUpdates());
-          unawaited(_refreshPinnedCounts());
-        },
-      );
+      unawaited(widget.widgetService.ensureLivePinnedUpdates());
+      unawaited(_refreshPinnedCounts());
+    }
+    final pending = _pendingSnapshots;
+    if (pending != null) {
+      _pendingSnapshots = null;
+      if (mounted) {
+        setState(() {
+          _applyComputedSnapshots(
+            sample: pending.sample,
+            real: pending.real,
+            sampleClock: pending.sampleClock,
+          );
+        });
+      }
+    }
+    if (_dirtyWhileUnsettled) {
+      _dirtyWhileUnsettled = false;
+      unawaited(_loadSnapshotsInBackground(force: true));
     }
   }
 
   @override
   void didUpdateWidget(covariant WidgetSettingsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.model != widget.model) {
+      _sourceDataListenable.removeListener(_onSourceDataChanged);
+      _sourceDataListenable = _buildSourceDataListenable(widget.model);
+      _sourceDataListenable.addListener(_onSourceDataChanged);
+    }
     if (oldWidget.widgetService != widget.widgetService) {
       oldWidget.widgetService.livePinnedCounts.removeListener(
         _onLivePinnedCounts,
@@ -133,7 +178,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      if (_snapshotsInitialized) {
+      if (_snapshotsReady) {
         final now = DateTime.now();
         final last = _lastRealSnapshotAt;
         final dataChanged = _computeSourceDataKey() != _lastDataKey;
@@ -144,8 +189,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
             last.day != now.day ||
             now.difference(last) >= _resumeSnapshotCooldown;
         if (dataChanged || cooldownExpired) {
-          _refreshRealSnapshotCache(force: true);
-          if (mounted) setState(() {});
+          unawaited(_loadSnapshotsInBackground(force: true));
         }
       }
       unawaited(_refreshPinnedCounts());
@@ -154,10 +198,9 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
 
   @override
   void dispose() {
-    _settledHandle?.cancel();
-    _settledHandle = null;
-    widget.model.removeListener(_onSourceDataChanged);
-    widget.model.academicNotifier.removeListener(_onSourceDataChanged);
+    _snapshotEpoch++;
+    _pendingSnapshots = null;
+    _sourceDataListenable.removeListener(_onSourceDataChanged);
     widget.widgetService.livePinnedCounts.removeListener(_onLivePinnedCounts);
     WidgetsBinding.instance.removeObserver(this);
     _pinnedCounts.dispose();
@@ -171,65 +214,79 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
       snap.weeks.isNotEmpty &&
       (snap.days.first.items.isNotEmpty || snap.weeks.first.blocks.isNotEmpty);
 
-  void _applyInitialSampleToggle() {
-    _useSampleData = !_hasRealSnapshotContent(_cachedRealSnapshot);
-  }
-
-  void _ensureSampleSnapshot() {
-    if (_cachedSampleSnapshot != null) return;
-    final clock = samplePreviewClock();
-    _sampleClock = clock;
-    _cachedSampleSnapshot = buildSampleWidgetSnapshot(reference: clock);
-  }
-
-  void _ensureSnapshotsInitializedSync() {
-    if (_snapshotsInitialized) return;
-    _snapshotsInitialized = true;
-    _refreshRealSnapshotCache(force: true);
-    _applyInitialSampleToggle();
-    // 首帧仅构建实际展示的那份快照；已登录有课表时示例快照延后至用户切换时按需生成。
-    if (_useSampleData) {
-      _ensureSampleSnapshot();
+  void _applyComputedSnapshots({
+    required WidgetSnapshot sample,
+    required WidgetSnapshot? real,
+    required DateTime sampleClock,
+  }) {
+    final hadReal = _hasRealSnapshotContent(_cachedRealSnapshot);
+    _sampleClock = sampleClock;
+    _cachedSampleSnapshot = sample;
+    _cachedRealSnapshot = real;
+    _lastRealSnapshotAt = DateTime.now();
+    final hasReal = _hasRealSnapshotContent(real);
+    if (!_snapshotsReady) {
+      _snapshotsReady = true;
+      if (!_userToggledSample) {
+        _useSampleData = !hasReal;
+      }
+    } else if (!hadReal && hasReal) {
+      _useSampleData = false;
     }
   }
 
+  Future<void> _loadSnapshotsInBackground({bool force = false}) async {
+    final key = _computeSourceDataKey();
+    if (!force && key == _lastDataKey && _cachedSampleSnapshot != null) return;
+    _lastDataKey = key;
+    final epoch = ++_snapshotEpoch;
+    final clock = _sampleClock ?? samplePreviewClock();
+    final realInput = widget.widgetService.captureSnapshotInput();
+    final result = await runInBackground(
+      () => computeWidgetSettingsSnapshots(clock, realInput),
+    );
+    if (!mounted || epoch != _snapshotEpoch) return;
+    if (!isRouteSettled) {
+      _pendingSnapshots = (
+        sample: result.sample,
+        real: result.real,
+        sampleClock: clock,
+      );
+      return;
+    }
+    setState(() {
+      _applyComputedSnapshots(
+        sample: result.sample,
+        real: result.real,
+        sampleClock: clock,
+      );
+    });
+  }
+
   Object _computeSourceDataKey() {
-    final counts = widget.model.sectionCounts;
+    final counts = widget.model.prefs.sectionCounts;
     return Object.hash(
-      widget.model.preferencesLoaded,
-      widget.model.schedule,
-      widget.model.termStart,
-      widget.model.maxWeek,
-      widget.model.loadedAcademicTerm,
+      widget.model.prefs.preferencesLoaded,
+      widget.model.prefs.showExamsInSchedule,
+      widget.model.scheduleState.schedule,
+      widget.model.scheduleState.termStart,
+      widget.model.scheduleState.maxWeek,
+      widget.model.academic.loadedAcademicTerm,
       widget.model.scheduleOverlay.revision,
-      Object.hashAll(widget.model.reschedules),
-      Object.hashAll(widget.model.timetables),
-      Object.hashAll(widget.model.exams),
+      Object.hashAll(widget.model.prefs.timetables),
+      Object.hashAll(widget.model.academic.exams),
       counts[PeriodGroup.morning],
       counts[PeriodGroup.afternoon],
       counts[PeriodGroup.evening],
     );
   }
 
-  void _refreshRealSnapshotCache({bool force = false}) {
-    final key = _computeSourceDataKey();
-    if (!force && key == _lastDataKey) return;
-    _lastDataKey = key;
-    _cachedRealSnapshot = widget.widgetService.buildSnapshot();
-    _lastRealSnapshotAt = DateTime.now();
-  }
-
   void _onSourceDataChanged() {
-    if (!_snapshotsInitialized) return;
-    final prevKey = _lastDataKey;
-    final hadReal = _hasRealSnapshotContent(_cachedRealSnapshot);
-    _refreshRealSnapshotCache();
-    if (!hadReal && _hasRealSnapshotContent(_cachedRealSnapshot)) {
-      _useSampleData = false;
+    if (!isRouteSettled) {
+      _dirtyWhileUnsettled = true;
+      return;
     }
-    if (mounted && prevKey != _lastDataKey) {
-      setState(() {});
-    }
+    unawaited(_loadSnapshotsInBackground());
   }
 
   void _commitOrQueuePinnedCounts(Map<DesktopWidgetKind, int> counts) {
@@ -267,7 +324,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
   }
 
   DesktopWidgetStyle _effectiveStyle() {
-    final saved = widget.model.widgetStyleOf(_selectedKind);
+    final saved = widget.model.prefs.widgetStyleOf(_selectedKind);
     return saved.copyWith(
       preset: (_opacityDraft != null || _radiusDraft != null)
           ? WidgetStylePreset.custom
@@ -286,7 +343,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
       );
 
   Future<void> _commitStyle(DesktopWidgetStyle next) async {
-    await widget.model.setWidgetStyle(_selectedKind, next);
+    await widget.model.prefs.setWidgetStyle(_selectedKind, next);
     if (mounted) {
       setState(() {
         _opacityDraft = null;
@@ -300,7 +357,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
 
   Future<void> _resetCurrentKind() async {
     final kind = _selectedKind;
-    final previous = widget.model.widgetStyleOf(kind);
+    final previous = widget.model.prefs.widgetStyleOf(kind);
     final defaults = DesktopWidgetStyle.defaultsFor(kind);
     if (previous == defaults) {
       if (!mounted) return;
@@ -312,7 +369,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
       return;
     }
 
-    await widget.model.resetWidgetStyle(kind);
+    await widget.model.prefs.resetWidgetStyle(kind);
     if (!mounted) return;
     setState(() {
       _opacityDraft = null;
@@ -346,7 +403,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
         _fontScaleDraft = null;
       });
     }
-    await widget.model.setWidgetStyle(kind, style);
+    await widget.model.prefs.setWidgetStyle(kind, style);
     unawaited(widget.widgetService.syncNow());
   }
 
@@ -386,12 +443,9 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
   Widget _buildSettledBody(BuildContext context) {
     final viewportHeight = MediaQuery.sizeOf(context).height;
     return ListenableBuilder(
-      listenable: widget.model.prefsNotifier,
+      listenable: widget.model.prefs.prefsNotifier,
       builder: (context, _) {
         final style = _effectiveStyle();
-        if (_useSampleData) {
-          _ensureSampleSnapshot();
-        }
         final previewSnapshot = _useSampleData
             ? _cachedSampleSnapshot
             : _cachedRealSnapshot;
@@ -437,72 +491,71 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
           maxExtent,
         );
 
-        return TransitionCacheExtentBuilder(
-          builder: (context, scrollCacheExtent) => CustomScrollView(
-            scrollCacheExtent: scrollCacheExtent,
-            slivers: <Widget>[
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-                sliver: SliverToBoxAdapter(
-                  child: _KindSegmentedHeader(
-                    selected: _selectedKind,
-                    onSelect: _selectKind,
-                  ),
+        return CustomScrollView(
+          slivers: <Widget>[
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+              sliver: SliverToBoxAdapter(
+                child: _KindSegmentedHeader(
+                  selected: _selectedKind,
+                  onSelect: _selectKind,
                 ),
               ),
-              SliverPersistentHeader(
-                pinned: true,
-                delegate: _PreviewStageHeaderDelegate(
-                  maxExtent: maxExtent,
-                  minExtent: minExtent,
-                  kind: _selectedKind,
-                  style: style,
-                  snapshot: previewSnapshot,
-                  previewNow: previewNow,
-                  useSampleData: _useSampleData,
-                  wallpaper: _wallpaper,
-                  todayNarrow: _todayNarrow,
-                  nextWide: _nextWide,
-                  pinnedCounts: _pinnedCounts,
-                  onToggleSampleData: (sample) =>
-                      setState(() => _useSampleData = sample),
-                  onSelectWallpaper: (wp) => setState(() => _wallpaper = wp),
-                  onToggleTodayNarrow: (narrow) =>
-                      setState(() => _todayNarrow = narrow),
-                  onToggleNextWide: (wide) => setState(() => _nextWide = wide),
-                  onRequestPin: _pinSelectedWidget,
+            ),
+            SliverPersistentHeader(
+              pinned: true,
+              delegate: _PreviewStageHeaderDelegate(
+                maxExtent: maxExtent,
+                minExtent: minExtent,
+                kind: _selectedKind,
+                style: style,
+                snapshot: previewSnapshot,
+                previewNow: previewNow,
+                useSampleData: _useSampleData,
+                wallpaper: _wallpaper,
+                todayNarrow: _todayNarrow,
+                nextWide: _nextWide,
+                pinnedCounts: _pinnedCounts,
+                onToggleSampleData: (sample) => setState(() {
+                  _userToggledSample = true;
+                  _useSampleData = sample;
+                }),
+                onSelectWallpaper: (wp) => setState(() => _wallpaper = wp),
+                onToggleTodayNarrow: (narrow) =>
+                    setState(() => _todayNarrow = narrow),
+                onToggleNextWide: (wide) => setState(() => _nextWide = wide),
+                onRequestPin: _pinSelectedWidget,
+              ),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 36),
+              sliver: SliverList(
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) => switch (index) {
+                    0 => _buildHintBanner(context, scheme),
+                    1 => _buildPresetSection(style),
+                    2 => _buildAppearanceSection(
+                      style,
+                      isTransparent: isTransparent,
+                    ),
+                    3 => _buildTypographySection(
+                      style,
+                      isToday: isToday,
+                      isNext: isNext,
+                    ),
+                    4 => _buildContentSection(
+                      style,
+                      isToday: isToday,
+                      isWeek: isWeek,
+                    ),
+                    5 => _buildResetSection(),
+                    _ => null,
+                  },
+                  childCount: 6,
                 ),
               ),
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 36),
-                sliver: SliverList(
-                  delegate: SliverChildBuilderDelegate(
-                    (context, index) => switch (index) {
-                      0 => _buildHintBanner(context, scheme),
-                      1 => _buildPresetSection(style),
-                      2 => _buildAppearanceSection(
-                        style,
-                        isTransparent: isTransparent,
-                      ),
-                      3 => _buildTypographySection(
-                        style,
-                        isToday: isToday,
-                        isNext: isNext,
-                      ),
-                      4 => _buildContentSection(
-                        style,
-                        isToday: isToday,
-                        isWeek: isWeek,
-                      ),
-                      5 => _buildResetSection(),
-                      _ => null,
-                    },
-                    childCount: 6,
-                  ),
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         );
       },
     );
@@ -596,7 +649,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
                   },
                   onChangeEnd: (v) => unawaited(
                     _commitStyle(
-                      widget.model
+                      widget.model.prefs
                           .widgetStyleOf(_selectedKind)
                           .copyWith(backgroundOpacity: v),
                     ),
@@ -621,7 +674,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
                     },
                     onChangeEnd: (v) => unawaited(
                       _commitStyle(
-                        widget.model
+                        widget.model.prefs
                             .widgetStyleOf(_selectedKind)
                             .copyWith(cornerRadius: v),
                       ),
@@ -667,7 +720,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
                   },
                   onChangeEnd: (v) => unawaited(
                     _commitStyle(
-                      widget.model
+                      widget.model.prefs
                           .widgetStyleOf(_selectedKind)
                           .copyWith(fontScale: v),
                     ),
@@ -1007,6 +1060,7 @@ class _PreviewStageHeaderDelegate extends SliverPersistentHeaderDelegate {
                                   style: style,
                                   snapshot: snapshot,
                                   useSampleData: useSampleData,
+                                  allowSyncSampleFallback: false,
                                   todayNarrow: todayNarrow,
                                   nextWide: nextWide,
                                   now: previewNow,

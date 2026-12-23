@@ -1,7 +1,7 @@
 /// 桌面小组件的编排服务：监听课表、学业考试与偏好变动，防抖计算快照并同步给原生。
 ///
 /// 遵循与 [ReminderService] 同等级的稳定性纪律：
-///  1. `model.preferencesLoaded == false` 前绝不下发，防止冷启动默认值覆盖用户自定义样式；
+///  1. `model.prefs.preferencesLoaded == false` 前绝不下发，防止冷启动默认值覆盖用户自定义样式；
 ///  2. 300ms 防抖 + 单飞串行队列 + FNV-1a 指纹去重（滑动/切页零冗余通信）；
 ///  3. 退出登录时下发未登录空态快照（保留样式，清空课表与考试数据防隐私残留）。
 library;
@@ -13,7 +13,6 @@ import 'package:zf_academic/zf_academic.dart';
 
 import 'app_model.dart';
 import 'diagnostics/diagnostic_models.dart';
-import 'reschedule.dart';
 import 'route_settled.dart';
 import 'schedule_engine/schedule_overlay.dart';
 import 'timetable.dart';
@@ -27,7 +26,6 @@ class WidgetSnapshotInput {
     : signedIn = false,
       termId = '',
       entries = const <ScheduleEntry>[],
-      reschedules = const <RescheduleRule>[],
       termStart = null,
       timetables = const <Timetable>[],
       sectionCounts = const <PeriodGroup, int>{},
@@ -39,7 +37,6 @@ class WidgetSnapshotInput {
   const WidgetSnapshotInput.signedIn({
     required this.termId,
     required this.entries,
-    required this.reschedules,
     required this.termStart,
     required this.timetables,
     required this.sectionCounts,
@@ -54,7 +51,6 @@ class WidgetSnapshotInput {
   final bool signedIn;
   final String termId;
   final List<ScheduleEntry> entries;
-  final List<RescheduleRule> reschedules;
   final DateTime? termStart;
   final List<Timetable> timetables;
   final Map<PeriodGroup, int> sectionCounts;
@@ -73,7 +69,6 @@ class WidgetSnapshotInput {
     return buildWidgetSnapshot(
       termId: termId,
       entries: entries,
-      reschedules: reschedules,
       termStart: termStart!,
       timetables: timetables,
       sectionCounts: sectionCounts,
@@ -100,9 +95,10 @@ class DesktopWidgetService {
        _nowOverride = now {
     model.scheduleState.addListener(_onChanged);
     model.routeNotifier.addListener(_onChanged);
-    model.academicNotifier.addListener(_onChanged);
+    model.academic.addListener(_onChanged);
     model.academic.currentTermExamsNotifier.addListener(_onChanged);
-    model.prefsNotifier.addListener(_onChanged);
+    model.prefs.prefsNotifier.addListener(_onChanged);
+    model.prefs.showExamsInScheduleNotifier.addListener(_onChanged);
     model.scheduleOverlay.addListener(_onChanged);
   }
 
@@ -175,7 +171,7 @@ class DesktopWidgetService {
   }
 
   Future<bool> _syncOnce({required bool force}) async {
-    if (_disposed || !model.preferencesLoaded) return false;
+    if (_disposed || !model.prefs.preferencesLoaded) return false;
     final epoch = _syncEpoch;
     final prevFingerprint = _lastFingerprint;
     final prevPayloadJson = _lastPayloadJson;
@@ -235,13 +231,13 @@ class DesktopWidgetService {
   /// 采集当前不可变快照计算入参（UI 线程 O(1)），供页面在后台 Isolate 并行计算快照；
   /// `preferencesLoaded == false` 时返回 null。
   WidgetSnapshotInput? captureSnapshotInput() {
-    if (!model.preferencesLoaded) return null;
+    if (!model.prefs.preferencesLoaded) return null;
     final now = _now();
-    final schedule = model.schedule;
-    final termStart = model.termStart;
+    final schedule = model.scheduleState.schedule;
+    final termStart = model.scheduleState.termStart;
     if (schedule == null || termStart == null) {
       return WidgetSnapshotInput.signedOut(
-        styles: model.widgetConfig,
+        styles: model.prefs.widgetConfig,
         now: now,
       );
     }
@@ -254,12 +250,13 @@ class DesktopWidgetService {
     return WidgetSnapshotInput.signedIn(
       termId: schedule.termId,
       entries: List<ScheduleEntry>.unmodifiable(schedule.entries),
-      reschedules: List<RescheduleRule>.unmodifiable(model.reschedules),
       termStart: termStart,
-      timetables: List<Timetable>.unmodifiable(model.timetables),
-      sectionCounts: Map<PeriodGroup, int>.unmodifiable(model.sectionCounts),
-      maxWeek: model.maxWeek,
-      styles: model.widgetConfig,
+      timetables: List<Timetable>.unmodifiable(model.prefs.timetables),
+      sectionCounts: Map<PeriodGroup, int>.unmodifiable(
+        model.prefs.sectionCounts,
+      ),
+      maxWeek: model.scheduleState.maxWeek,
+      styles: model.prefs.widgetConfig,
       now: now,
       overlay: model.scheduleOverlay.overlay,
       exams: exams,
@@ -311,9 +308,10 @@ class DesktopWidgetService {
     _timer = null;
     model.scheduleState.removeListener(_onChanged);
     model.routeNotifier.removeListener(_onChanged);
-    model.academicNotifier.removeListener(_onChanged);
+    model.academic.removeListener(_onChanged);
     model.academic.currentTermExamsNotifier.removeListener(_onChanged);
-    model.prefsNotifier.removeListener(_onChanged);
+    model.prefs.prefsNotifier.removeListener(_onChanged);
+    model.prefs.showExamsInScheduleNotifier.removeListener(_onChanged);
     model.scheduleOverlay.removeListener(_onChanged);
     if (_ownsGateway) {
       final gateway = _gateway;

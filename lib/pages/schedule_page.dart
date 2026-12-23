@@ -61,7 +61,7 @@ class _SchedulePageState extends State<SchedulePage> {
 
   /// 顶栏"第 N 周"此刻该显示哪一周 —— **只负责显示**。
   ///
-  /// 为什么不直接读 `model.week`：`week` 是"落定"的结果，而滑动时画面翻过
+  /// 为什么不直接读 `model.scheduleState.week`：`week` 是"落定"的结果，而滑动时画面翻过
   /// 半页就已经换了一周。翻到一半就 `goToWeek()`，整个课表页（已建页面的网格
   /// 布局、AppBar、右下角按钮）都要在同一帧里重建一遍 —— 实测这正是快速连滑
   /// 时最大的一次掉帧（同一帧正常 3~5ms，带上整页重建是 100ms 量级）。
@@ -69,13 +69,16 @@ class _SchedulePageState extends State<SchedulePage> {
   /// 所以拆成两件事：
   ///  - 显示：跟着手势走的轻量值，只在**跨过一页**那一刻变一次，
   ///    只重建顶栏与右下角按钮这两个小部件；
-  ///  - 状态：`model.week` 留到停稳后再写（见 `_WeekPagerState._settleToPage`）。
+  ///  - 状态：`model.scheduleState.week` 留到停稳后再写（见 `_WeekPagerState._settleToPage`）。
   final ValueNotifier<int> _shownWeek = ValueNotifier<int>(1);
 
   /// 当前可见课表网格实际使用的单节行高（自动铺满模式下为动态计算值）。
   late final ValueNotifier<double> _effectiveCellHeight = ValueNotifier<double>(
-    widget.model.cellHeight,
+    widget.model.prefs.cellHeight,
   );
+
+  /// 外观面板滑块是否处于连续拖动中（拖动期仅重排可见周并暂缓离屏邻周与预热）。
+  final ValueNotifier<bool> _appearanceDragging = ValueNotifier<bool>(false);
 
   bool _effectiveHeightUpdateScheduled = false;
   double? _pendingEffectiveCellHeight;
@@ -92,19 +95,18 @@ class _SchedulePageState extends State<SchedulePage> {
     ]);
     _refreshListenable = Listenable.merge(<Listenable>[
       model.routeNotifier,
-      model.refreshingNotifier,
+      model.scheduleState.refreshingNotifier,
     ]);
     _bodyListenable = Listenable.merge(<Listenable>[
       model.routeNotifier,
       model.scheduleState,
-      model.prefsNotifier,
-      model.prefs.appearanceNotifier,
+      model.prefs.prefsNotifier,
       model.academic.currentTermExamsNotifier,
     ]);
     _popupListenable = Listenable.merge(<Listenable>[
       model.hints,
       model.routeNotifier,
-      model.refreshingNotifier,
+      model.scheduleState.refreshingNotifier,
     ]);
   }
 
@@ -128,9 +130,9 @@ class _SchedulePageState extends State<SchedulePage> {
   void initState() {
     super.initState();
     _initListenables();
-    _shownWeek.value = model.week;
+    _shownWeek.value = model.scheduleState.week;
     // 只听周次通知：换周不该让整张课表重建（内容没变）。
-    model.weekNotifier.addListener(_syncShownWeek);
+    model.scheduleState.weekNotifier.addListener(_syncShownWeek);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       widget.model.checkAutoUpdate(
         onHasUpdate: (_) {
@@ -145,26 +147,29 @@ class _SchedulePageState extends State<SchedulePage> {
   void didUpdateWidget(covariant SchedulePage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.model != widget.model) {
-      oldWidget.model.weekNotifier.removeListener(_syncShownWeek);
+      oldWidget.model.scheduleState.weekNotifier.removeListener(_syncShownWeek);
       _initListenables();
-      _shownWeek.value = model.week;
-      model.weekNotifier.addListener(_syncShownWeek);
+      _shownWeek.value = model.scheduleState.week;
+      model.scheduleState.weekNotifier.addListener(_syncShownWeek);
     }
   }
 
   @override
   void dispose() {
-    widget.model.cancelAutoUpdate();
-    model.weekNotifier.removeListener(_syncShownWeek);
+    widget.model.updateFlow.cancelAutoUpdate();
+    model.scheduleState.weekNotifier.removeListener(_syncShownWeek);
     _shownWeek.dispose();
     _effectiveCellHeight.dispose();
+    _appearanceDragging.dispose();
     super.dispose();
   }
 
   /// 外部改了周次（刷新 / 校准 / 回到前台 / 点箭头 / 选周）→ 顶栏跟上。
   /// 手势期间的跨页由 pager 直接写 `_shownWeek`，不走这里。
   void _syncShownWeek() {
-    if (_shownWeek.value != model.week) _shownWeek.value = model.week;
+    if (_shownWeek.value != model.scheduleState.week) {
+      _shownWeek.value = model.scheduleState.week;
+    }
   }
 
   @override
@@ -176,7 +181,8 @@ class _SchedulePageState extends State<SchedulePage> {
         titleSpacing: 4,
         title: ListenableBuilder(
           listenable: _titleListenable,
-          builder: (BuildContext context, _) => model.schedule == null
+          builder: (BuildContext context, _) =>
+              model.scheduleState.schedule == null
               ? const SizedBox.shrink()
               : _WeekBar(model: model, week: _shownWeek),
         ),
@@ -186,7 +192,8 @@ class _SchedulePageState extends State<SchedulePage> {
             listenable: _refreshListenable,
             builder: (BuildContext context, _) {
               final canRefresh =
-                  model.status == AppStatus.ready && !model.refreshing;
+                  model.status == AppStatus.ready &&
+                  !model.scheduleState.refreshing;
               return Padding(
                 padding: const EdgeInsets.only(right: 6),
                 child: TactileIconButton(
@@ -202,6 +209,7 @@ class _SchedulePageState extends State<SchedulePage> {
             child: _MoreMenu(
               model: model,
               effectiveCellHeight: _effectiveCellHeight,
+              appearanceDragging: _appearanceDragging,
             ),
           ),
         ],
@@ -246,9 +254,12 @@ class _SchedulePageState extends State<SchedulePage> {
         return _WeekPager(
           // 换学期 / 节数变化时整体重建：PageController 的 initialPage
           // 只在创建时有效，重建比手动纠正页码可靠。
-          key: ValueKey<String>('${model.termId}:${model.maxWeek}'),
+          key: ValueKey<String>(
+            '${model.scheduleState.termId}:${model.scheduleState.maxWeek}',
+          ),
           model: model,
           shownWeek: _shownWeek,
+          appearanceDragging: _appearanceDragging,
           onEffectiveCellHeightChanged: _reportEffectiveCellHeight,
         );
     }
@@ -257,7 +268,7 @@ class _SchedulePageState extends State<SchedulePage> {
 
 /// 右下角"今"按钮：看非本周时出现，点一下回到今天所在周。
 ///
-/// 跟着 [week]（当前显示的那一周）走而不是 `model.week`：滑动跨过一页它就该
+/// 跟着 [week]（当前显示的那一周）走而不是 `model.scheduleState.week`：滑动跨过一页它就该
 /// 跟着浮出/收起，不必等停稳后整页重建。
 class _TodayFab extends StatelessWidget {
   const _TodayFab({required this.model, required this.week});
@@ -279,7 +290,8 @@ class _TodayFab extends StatelessWidget {
 
   Widget _build(BuildContext context, int shown) {
     final show =
-        model.status == AppStatus.ready && shown != model.currentWeekOfToday;
+        model.status == AppStatus.ready &&
+        shown != model.scheduleState.currentWeekOfToday;
     final scheme = Theme.of(context).colorScheme;
     return Positioned(
       right: 16,
@@ -300,7 +312,7 @@ class _TodayFab extends StatelessWidget {
               filled: false,
               tooltip: '回到本周',
               enabled: show,
-              onTap: model.goToThisWeek,
+              onTap: model.scheduleState.goToThisWeek,
               child: Container(
                 width: 46,
                 height: 46,
@@ -450,10 +462,15 @@ class _BadgedActionIcon extends StatelessWidget {
 /// 「调试信息」和「退出登录」不在这里——那两个是低频且危险的操作，
 /// 统一收在设置页；这里放的是"看课表时顺手想改一下"的东西。
 class _MoreMenu extends StatelessWidget {
-  const _MoreMenu({required this.model, required this.effectiveCellHeight});
+  const _MoreMenu({
+    required this.model,
+    required this.effectiveCellHeight,
+    required this.appearanceDragging,
+  });
 
   final AppModel model;
   final ValueListenable<double> effectiveCellHeight;
+  final ValueNotifier<bool> appearanceDragging;
 
   void _open(
     BuildContext pageContext,
@@ -566,6 +583,12 @@ class _MoreMenu extends StatelessWidget {
               pageContext,
               model,
               effectiveCellHeight: effectiveCellHeight,
+              onDraggingChanged: (dragging) {
+                if (!pageContext.mounted) return;
+                if (appearanceDragging.value != dragging) {
+                  appearanceDragging.value = dragging;
+                }
+              },
             );
           case 'add_custom':
             unawaited(showCustomCourseEditorSheet(pageContext, model: model));
@@ -660,8 +683,8 @@ class _WeekBar extends StatelessWidget {
 
   Widget _buildBar(BuildContext context, int shownWeek) {
     final theme = Theme.of(context);
-    // 日期范围按"显示的那一周"算，而不是 model.week：滑动跨页时它要跟着变。
-    final start = model.termStart;
+    // 日期范围按"显示的那一周"算，而不是 model.scheduleState.week：滑动跨页时它要跟着变。
+    final start = model.scheduleState.termStart;
     final range = start == null ? '' : weekRangeLabel(start, shownWeek);
     // 三个东西整体当成一块：[←][第 N 周][→]，靠左排。
     // 外面套 FittedBox：小屏 + 大字号（或等宽字体）下这块可能比标题栏还宽，
@@ -678,7 +701,7 @@ class _WeekBar extends StatelessWidget {
               icon: const Icon(Icons.chevron_left_rounded),
               tooltip: '上一周',
               onPressed: shownWeek > 1
-                  ? () => model.goToWeek(shownWeek - 1)
+                  ? () => model.scheduleState.goToWeek(shownWeek - 1)
                   : null,
             ),
             const SizedBox(width: 4),
@@ -705,7 +728,7 @@ class _WeekBar extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        ' / 共 ${model.maxWeek} 周',
+                        ' / 共 ${model.scheduleState.maxWeek} 周',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.hintColor,
                         ),
@@ -732,8 +755,8 @@ class _WeekBar extends StatelessWidget {
             TactileIconButton(
               icon: const Icon(Icons.chevron_right_rounded),
               tooltip: '下一周',
-              onPressed: shownWeek < model.maxWeek
-                  ? () => model.goToWeek(shownWeek + 1)
+              onPressed: shownWeek < model.scheduleState.maxWeek
+                  ? () => model.scheduleState.goToWeek(shownWeek + 1)
                   : null,
             ),
           ],
@@ -753,12 +776,13 @@ class _WeekBar extends StatelessWidget {
 ///  - **慢慢松开就近吸附**：拖过半页才翻，没到半页回原页。
 ///  - **按住不打断**：按下 / 抬起不改位置，只有真的拖起来才接管。
 ///  - **手势期间不写 model**：跨过一页只更新 [shownWeek]（只重建顶栏），
-///    周次停稳后才写回 `model.week` —— 否则每翻一页都要整页重建一次。
+///    周次停稳后才写回 `model.scheduleState.week` —— 否则每翻一页都要整页重建一次。
 class _WeekPager extends StatefulWidget {
   const _WeekPager({
     super.key,
     required this.model,
     required this.shownWeek,
+    required this.appearanceDragging,
     required this.onEffectiveCellHeightChanged,
   });
 
@@ -766,6 +790,9 @@ class _WeekPager extends StatefulWidget {
 
   /// 顶栏正在显示的那一周：跟着翻页走，不等到停稳。
   final ValueNotifier<int> shownWeek;
+
+  /// 外观滑块拖动状态：拖动期间暂停邻周预热并推迟离屏缓存周外观同步。
+  final ValueListenable<bool> appearanceDragging;
 
   /// 当前显示周实际生效的单节行高变化回调。
   final ValueChanged<double> onEffectiveCellHeightChanged;
@@ -779,7 +806,10 @@ const Duration _flipDuration = Duration(milliseconds: 180);
 
 class _WeekPagerState extends State<_WeekPager> {
   late final WeekPagerController _controller = WeekPagerController(
-    initialPage: (widget.model.week - 1).clamp(0, widget.model.maxWeek - 1),
+    initialPage: (widget.model.scheduleState.week - 1).clamp(
+      0,
+      widget.model.scheduleState.maxWeek - 1,
+    ),
   );
 
   /// 正在程序化滚向的页；null = 没有程序动画在跑。
@@ -806,6 +836,10 @@ class _WeekPagerState extends State<_WeekPager> {
   CourseBlockLayoutSnapshot? _lastPrewarmedSnapshot;
   bool _prewarmCompleted = false;
   bool _postFramePrewarmScheduled = false;
+
+  /// 是否已开启相邻 1 周预缓存（首帧保持 false 避免冷启动同步建三周，
+  /// 空闲预热完 ±1 周排版缓存后立即开启并常驻，消除后续翻周第 1 像素同步建周掉帧）。
+  bool _neighborCacheEnabled = false;
   ValueListenable<TickerModeData>? _tickerModeNotifier;
   bool _tickersEnabled = true;
 
@@ -817,8 +851,9 @@ class _WeekPagerState extends State<_WeekPager> {
     // 外部改了周次（点箭头 / 选周 / 回到本周）→ 动画翻过去。
     // 订阅的是**周次通知源**而不是整个 model：内容变化与翻页无关，
     // 而周次变化也不该拖着整张课表重建。
-    model.weekNotifier.addListener(_onWeekChanged);
+    model.scheduleState.weekNotifier.addListener(_onWeekChanged);
     widget.shownWeek.addListener(_onShownWeekChanged);
+    widget.appearanceDragging.addListener(_onAppearanceDraggingChanged);
   }
 
   @override
@@ -839,9 +874,17 @@ class _WeekPagerState extends State<_WeekPager> {
   @override
   void didUpdateWidget(covariant _WeekPager oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.model != widget.model) {
+      oldWidget.model.scheduleState.weekNotifier.removeListener(_onWeekChanged);
+      widget.model.scheduleState.weekNotifier.addListener(_onWeekChanged);
+    }
     if (oldWidget.shownWeek != widget.shownWeek) {
       oldWidget.shownWeek.removeListener(_onShownWeekChanged);
       widget.shownWeek.addListener(_onShownWeekChanged);
+    }
+    if (oldWidget.appearanceDragging != widget.appearanceDragging) {
+      oldWidget.appearanceDragging.removeListener(_onAppearanceDraggingChanged);
+      widget.appearanceDragging.addListener(_onAppearanceDraggingChanged);
     }
     _scheduleNeighborPrewarm();
   }
@@ -850,10 +893,20 @@ class _WeekPagerState extends State<_WeekPager> {
   void dispose() {
     _tickerModeNotifier?.removeListener(_onTickerModeChanged);
     _cancelNeighborPrewarm();
+    widget.appearanceDragging.removeListener(_onAppearanceDraggingChanged);
     widget.shownWeek.removeListener(_onShownWeekChanged);
-    model.weekNotifier.removeListener(_onWeekChanged);
+    model.scheduleState.weekNotifier.removeListener(_onWeekChanged);
     _controller.dispose();
     super.dispose();
+  }
+
+  void _onAppearanceDraggingChanged() {
+    if (!mounted) return;
+    if (widget.appearanceDragging.value) {
+      _cancelNeighborPrewarm();
+    } else {
+      _scheduleNeighborPrewarm();
+    }
   }
 
   void _onTickerModeChanged() {
@@ -883,8 +936,9 @@ class _WeekPagerState extends State<_WeekPager> {
   void _onLayoutSnapshot(CourseBlockLayoutSnapshot snapshot) {
     final snapshotChanged = _layoutSnapshot != snapshot;
     _layoutSnapshot = snapshot;
+    if (widget.appearanceDragging.value) return;
     if (!snapshotChanged &&
-        _lastPrewarmedRevision == model.scheduleDataRevision) {
+        _lastPrewarmedRevision == model.scheduleState.dataRevision) {
       return;
     }
     if (_postFramePrewarmScheduled) return;
@@ -898,23 +952,41 @@ class _WeekPagerState extends State<_WeekPager> {
     });
   }
 
+  void _enableNeighborCacheIfReady() {
+    if (_neighborCacheEnabled ||
+        !mounted ||
+        !_tickersEnabled ||
+        _dragging ||
+        _animatingTo != null ||
+        widget.appearanceDragging.value ||
+        model.scheduleState.maxWeek <= 1) {
+      return;
+    }
+    setState(() => _neighborCacheEnabled = true);
+  }
+
   void _scheduleNeighborPrewarm() {
-    if (!mounted || !_tickersEnabled || _dragging || _animatingTo != null) {
+    if (!mounted ||
+        !_tickersEnabled ||
+        _dragging ||
+        _animatingTo != null ||
+        widget.appearanceDragging.value) {
       _cancelNeighborPrewarm();
       return;
     }
     final snapshot = _layoutSnapshot;
-    if (snapshot == null || model.schedule == null) return;
+    if (snapshot == null || model.scheduleState.schedule == null) return;
 
     final currentWeek = widget.shownWeek.value;
-    final maxWeek = model.maxWeek;
-    final revision = model.scheduleDataRevision;
+    final maxWeek = model.scheduleState.maxWeek;
+    final revision = model.scheduleState.dataRevision;
     final samePrewarmTarget =
         _lastPrewarmedWeek == currentWeek &&
         _lastPrewarmedMaxWeek == maxWeek &&
         _lastPrewarmedRevision == revision &&
         _lastPrewarmedSnapshot == snapshot;
     if (samePrewarmTarget && (_prewarmCompleted || _prewarmInFlight)) {
+      if (_prewarmCompleted) _enableNeighborCacheIfReady();
       return;
     }
 
@@ -927,12 +999,15 @@ class _WeekPagerState extends State<_WeekPager> {
     _cancelNeighborPrewarm();
 
     final neighborWeeks = <int>[];
+    var immediateNeighborCount = 0;
     for (var delta = 1; delta <= 2; delta++) {
       if (currentWeek + delta <= maxWeek) {
         neighborWeeks.add(currentWeek + delta);
+        if (delta == 1) immediateNeighborCount++;
       }
       if (currentWeek - delta >= 1) {
         neighborWeeks.add(currentWeek - delta);
+        if (delta == 1) immediateNeighborCount++;
       }
     }
     if (neighborWeeks.isEmpty) {
@@ -954,7 +1029,8 @@ class _WeekPagerState extends State<_WeekPager> {
             gen != _prewarmGen ||
             _dragging ||
             _animatingTo != null ||
-            model.schedule == null) {
+            widget.appearanceDragging.value ||
+            model.scheduleState.schedule == null) {
           if (gen == _prewarmGen) {
             _prewarmInFlight = false;
           }
@@ -964,7 +1040,7 @@ class _WeekPagerState extends State<_WeekPager> {
         while (weekCursor < neighborWeeks.length) {
           final targetWeek = neighborWeeks[weekCursor];
           currentWeekSpecs ??= _collectPrewarmSpecsForWeek(
-            model.scheduleState.resolvedWeekFor(targetWeek).pinnedItems,
+            model.scheduleState.resolvedWeekFor(targetWeek),
             snapshot,
           );
           final specs = currentWeekSpecs!;
@@ -986,12 +1062,17 @@ class _WeekPagerState extends State<_WeekPager> {
               coveredTopInset: spec.coveredTopInset,
               coveredBottomInset: spec.coveredBottomInset,
               overrideHeight: spec.outerHeight,
+              hasSyncConflict: spec.hasSyncConflict,
+              isExam: spec.isExam,
               borderWidth: spec.borderWidth,
             );
           }
           if (stopwatch.elapsed >= const Duration(milliseconds: 2)) {
             break;
           }
+        }
+        if (weekCursor >= immediateNeighborCount) {
+          _enableNeighborCacheIfReady();
         }
         if (weekCursor >= neighborWeeks.length) {
           _prewarmInFlight = false;
@@ -1019,7 +1100,8 @@ class _WeekPagerState extends State<_WeekPager> {
           gen != _prewarmGen ||
           _dragging ||
           _animatingTo != null ||
-          model.schedule == null) {
+          widget.appearanceDragging.value ||
+          model.scheduleState.schedule == null) {
         if (gen == _prewarmGen) {
           _prewarmInFlight = false;
         }
@@ -1029,75 +1111,32 @@ class _WeekPagerState extends State<_WeekPager> {
     });
   }
 
-  /// 按 `_WeekView` 同构规则计算目标周每张可见课程卡的真实高度与遮挡内缩，
-  /// 跳过完全被上方盖住的底层课，避免重叠周预热缓存失配。
+  /// 与 `_WeekView._buildClusterBlocks` 共用同一套排布计算，确保预热与真实渲染
+  /// 的可见卡片集合、高度、遮挡内缩、描边宽度（含冲突 `1.6` / 考试 `1.2`）及 `isExam` 100% 一致。
   static List<_PrewarmBlockSpec> _collectPrewarmSpecsForWeek(
-    List<ResolvedCourseItem> pinnedItems,
+    ResolvedWeekView resolved,
     CourseBlockLayoutSnapshot snapshot,
   ) {
-    final byDay = <int, List<ResolvedCourseItem>>{};
-    for (final item in pinnedItems) {
-      if (item.day < 1 || item.day > 7) continue;
-      (byDay[item.day] ??= <ResolvedCourseItem>[]).add(item);
-    }
-    final specs = <_PrewarmBlockSpec>[];
-    for (final dayItems in byDay.values) {
-      for (var i = dayItems.length - 1; i >= 0; i--) {
-        final item = dayItems[i];
-        final start = item.startPeriod < 1 ? 1 : item.startPeriod;
-        if (start > snapshot.rows) continue;
-        final end = item.endPeriod > snapshot.rows
-            ? snapshot.rows
-            : item.endPeriod;
-        if (end < start) continue;
-
-        final above = dayItems.sublist(0, i);
-        final below = dayItems.sublist(i + 1);
-        final int visStart;
-        final int visEnd;
-        var isPartiallyCovered = false;
-        if (above.isEmpty) {
-          visStart = start;
-          visEnd = end;
-        } else {
-          final exposed = <int>[
-            for (var p = start; p <= end; p++)
-              if (!above.any((a) => p >= a.startPeriod && p <= a.endPeriod)) p,
-          ];
-          if (exposed.isEmpty) continue;
-          isPartiallyCovered = exposed.length < (end - start + 1);
-          (visStart, visEnd) = isPartiallyCovered
-              ? _WeekView._largestContiguousSpan(exposed)
-              : (start, end);
-        }
-        final tuckTop = isPartiallyCovered && visStart > start ? 14.0 : 0.0;
-        final tuckBottom = isPartiallyCovered && visEnd < end ? 14.0 : 0.0;
-        final rawHeight =
-            (visEnd - visStart + 1) * snapshot.rowHeight -
-            4 +
-            tuckTop +
-            tuckBottom;
-        final outerHeight = rawHeight < 26 ? 26.0 : rawHeight;
-        final hasSyncConflict =
-            item.hasSyncConflict ||
-            below.any(
-              (b) =>
-                  b.startPeriod <= end &&
-                  b.endPeriod >= start &&
-                  b.hasSyncConflict,
-            );
-        specs.add(
-          _PrewarmBlockSpec(
-            entry: _asBlockEntry(item),
-            outerHeight: outerHeight,
-            coveredTopInset: tuckTop,
-            coveredBottomInset: tuckBottom,
-            borderWidth: hasSyncConflict ? 1.4 : 1.0,
+    final placements = _computeWeekBlockPlacements(
+      resolved,
+      rows: snapshot.rows,
+      rowHeight: snapshot.rowHeight,
+    );
+    return <_PrewarmBlockSpec>[
+      for (final p in placements)
+        _PrewarmBlockSpec(
+          entry: _asBlockEntry(p.item),
+          outerHeight: p.outerHeight,
+          coveredTopInset: p.tuckTop,
+          coveredBottomInset: p.tuckBottom,
+          hasSyncConflict: p.hasSyncConflict,
+          isExam: p.item.isExam,
+          borderWidth: CourseBlock.borderWidthFor(
+            hasSyncConflict: p.hasSyncConflict,
+            isExam: p.item.isExam,
           ),
-        );
-      }
-    }
-    return specs;
+        ),
+    ];
   }
 
   /// 外部改了周次（点箭头 / 选周 / 回到本周 / 校准）→ 动画滚到对应页。
@@ -1109,7 +1148,10 @@ class _WeekPagerState extends State<_WeekPager> {
     if (_syncingFromPage) return;
     if (!mounted || !_controller.hasClients) return;
 
-    final target = (model.week - 1).clamp(0, model.maxWeek - 1);
+    final target = (model.scheduleState.week - 1).clamp(
+      0,
+      model.scheduleState.maxWeek - 1,
+    );
     if (_animatingTo == target) return;
 
     final page = _controller.page;
@@ -1124,7 +1166,7 @@ class _WeekPagerState extends State<_WeekPager> {
     _cancelNeighborPrewarm();
 
     final absDelta = page == null ? 0.0 : (target - page).abs();
-    final animation = (absDelta > 3.0 && model.maxWeek > 1)
+    final animation = (absDelta > 3.0 && model.scheduleState.maxWeek > 1)
         // 跨 4 周及以上：与 1~3 周保持完全一致的 _flipDuration 与 Curves.easeOut 节奏，
         // 视觉上等长滑过 3 页（前 2 页滑出 → 无缝跳过中间页 → 滑入目标页）。
         ? _controller.animateToPageWithSkip(
@@ -1170,7 +1212,7 @@ class _WeekPagerState extends State<_WeekPager> {
   /// 页面翻过一半时触发（`PageView.onPageChanged` 的口径是 round(page)）。
   ///
   /// 这里**只更新顶栏**，不碰 model：跨页是滑动过程中最密集的时刻，
-  /// 此时整页重建最容易掉帧。真正写回 `model.week` 的时机在 [_settleToPage]。
+  /// 此时整页重建最容易掉帧。真正写回 `model.scheduleState.week` 的时机在 [_settleToPage]。
   void _onPageChanged(int index) {
     // 程序动画途中的中间页不代表用户意图：目标周早已写进顶栏了。
     if (_animatingTo != null) return;
@@ -1188,7 +1230,7 @@ class _WeekPagerState extends State<_WeekPager> {
     if (page == null) return;
     final week = page.round() + 1;
     if (widget.shownWeek.value != week) widget.shownWeek.value = week;
-    if (week != model.week) _writeWeek(week);
+    if (week != model.scheduleState.week) _writeWeek(week);
   }
 
   /// 把页码写成周次；期间 model 的通知要认成"自己发的"，
@@ -1196,7 +1238,7 @@ class _WeekPagerState extends State<_WeekPager> {
   void _writeWeek(int week) {
     _syncingFromPage = true;
     try {
-      model.goToWeek(week);
+      model.scheduleState.goToWeek(week);
     } finally {
       _syncingFromPage = false;
     }
@@ -1211,14 +1253,19 @@ class _WeekPagerState extends State<_WeekPager> {
         // 起拖位移从"手指按下那一点"算起。框架默认（start）会丢掉起拖阈值
         // 那 ~18dp：慢慢拖时手已经走了一截页面才动，而且这段永远补不回来。
         dragStartBehavior: DragStartBehavior.down,
-        itemCount: model.maxWeek,
+        // 相邻 1 周预缓存：首帧后启用，消除翻周第 1 像素同步建周掉帧。
+        allowImplicitScrolling: _neighborCacheEnabled,
+        itemCount: model.scheduleState.maxWeek,
         onPageChanged: _onPageChanged,
         itemBuilder: (context, index) {
           final week = index + 1;
           return RepaintBoundary(
-            child: _WeekView(
+            child: _WeekPageSlot(
+              key: ValueKey<int>(week),
               model: model,
               week: week,
+              shownWeek: widget.shownWeek,
+              appearanceDragging: widget.appearanceDragging,
               onLayoutSnapshot: (snapshot) {
                 if (week == widget.shownWeek.value || _layoutSnapshot == null) {
                   _onLayoutSnapshot(snapshot);
@@ -1233,6 +1280,112 @@ class _WeekPagerState extends State<_WeekPager> {
           );
         },
       ),
+    );
+  }
+}
+
+/// 单周页面槽位：局部订阅外观通道，在外观滑块连续拖动期间仅重排可见周，
+/// 推迟 `cacheExtent` 内离屏邻周的外观更新至松手或切入时一次性对齐。
+class _WeekPageSlot extends StatefulWidget {
+  const _WeekPageSlot({
+    super.key,
+    required this.model,
+    required this.week,
+    required this.shownWeek,
+    required this.appearanceDragging,
+    required this.onLayoutSnapshot,
+    required this.onEffectiveCellHeightChanged,
+  });
+
+  final AppModel model;
+  final int week;
+  final ValueListenable<int> shownWeek;
+  final ValueListenable<bool> appearanceDragging;
+  final ValueChanged<CourseBlockLayoutSnapshot> onLayoutSnapshot;
+  final ValueChanged<double> onEffectiveCellHeightChanged;
+
+  @override
+  State<_WeekPageSlot> createState() => _WeekPageSlotState();
+}
+
+class _WeekPageSlotState extends State<_WeekPageSlot> {
+  bool _deferredAppearanceSync = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.model.prefs.appearanceNotifier.addListener(_onAppearanceChanged);
+    widget.appearanceDragging.addListener(_onDraggingChanged);
+    widget.shownWeek.addListener(_onShownWeekChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _WeekPageSlot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.model.prefs.appearanceNotifier !=
+        widget.model.prefs.appearanceNotifier) {
+      oldWidget.model.prefs.appearanceNotifier.removeListener(
+        _onAppearanceChanged,
+      );
+      widget.model.prefs.appearanceNotifier.addListener(_onAppearanceChanged);
+    }
+    if (oldWidget.appearanceDragging != widget.appearanceDragging) {
+      oldWidget.appearanceDragging.removeListener(_onDraggingChanged);
+      widget.appearanceDragging.addListener(_onDraggingChanged);
+    }
+    if (oldWidget.shownWeek != widget.shownWeek) {
+      oldWidget.shownWeek.removeListener(_onShownWeekChanged);
+      widget.shownWeek.addListener(_onShownWeekChanged);
+    }
+    _deferredAppearanceSync = false;
+  }
+
+  @override
+  void dispose() {
+    widget.model.prefs.appearanceNotifier.removeListener(_onAppearanceChanged);
+    widget.appearanceDragging.removeListener(_onDraggingChanged);
+    widget.shownWeek.removeListener(_onShownWeekChanged);
+    super.dispose();
+  }
+
+  void _onAppearanceChanged() {
+    if (!mounted) return;
+    if (widget.week == widget.shownWeek.value ||
+        !widget.appearanceDragging.value) {
+      _deferredAppearanceSync = false;
+      setState(() {});
+    } else {
+      _deferredAppearanceSync = true;
+    }
+  }
+
+  void _onDraggingChanged() {
+    if (!mounted ||
+        widget.appearanceDragging.value ||
+        !_deferredAppearanceSync) {
+      return;
+    }
+    _deferredAppearanceSync = false;
+    setState(() {});
+  }
+
+  void _onShownWeekChanged() {
+    if (!mounted ||
+        widget.week != widget.shownWeek.value ||
+        !_deferredAppearanceSync) {
+      return;
+    }
+    _deferredAppearanceSync = false;
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _WeekView(
+      model: widget.model,
+      week: widget.week,
+      onLayoutSnapshot: widget.onLayoutSnapshot,
+      onEffectiveCellHeightChanged: widget.onEffectiveCellHeightChanged,
     );
   }
 }
@@ -1273,11 +1426,14 @@ class _WeekView extends StatelessWidget {
     final dockMetrics = FloatingDockMetrics.maybeOf(context);
 
     Widget buildGridArea(BuildContext context) {
-      final dockOccupied = FloatingDock.occupiedHeightOf(context);
+      final dockOccupied = FloatingDock.occupiedHeightOf(
+        context,
+        listen: false,
+      );
       final scrollBottomInset = dockOccupied + FloatingDock.scrollBottomGap;
       return LayoutBuilder(
         builder: (context, constraints) {
-          final rows = model.gridSectionCount;
+          final rows = model.scheduleState.gridSectionCount;
           final clearHeight = math.max(
             0.0,
             constraints.maxHeight - dockOccupied,
@@ -1285,7 +1441,7 @@ class _WeekView extends StatelessWidget {
           final autoFit = model.prefs.autoFitCellHeight;
           final rowHeight = autoFit
               ? _computeAutoFitRowHeight(clearHeight, rows)
-              : model.cellHeight;
+              : model.prefs.cellHeight;
           onEffectiveCellHeightChanged?.call(rowHeight);
 
           if (!hasAnyItem &&
@@ -1315,9 +1471,9 @@ class _WeekView extends StatelessWidget {
                 dayWidth: dayWidth,
                 rowHeight: rowHeight,
                 rows: rows,
-                showTeacher: model.showTeacher,
-                showLocation: model.showLocation,
-                textScale: model.courseTextScale,
+                showTeacher: model.prefs.showTeacher,
+                showLocation: model.prefs.showLocation,
+                textScale: model.prefs.courseTextScale,
               ),
             );
           }
@@ -1378,8 +1534,8 @@ class _WeekView extends StatelessWidget {
         if (resolved.unplacedExams.isNotEmpty)
           _UnplacedExamsBanner(
             exams: resolved.unplacedExams,
-            showLocation: model.showLocation,
-            termStart: model.termStart,
+            showLocation: model.prefs.showLocation,
+            termStart: model.scheduleState.termStart,
           ),
         Expanded(
           // 课表已就绪、这一周确实没课 → 给解释；还在加载 / 出错 → 只铺空网格
@@ -1418,8 +1574,8 @@ class _WeekView extends StatelessWidget {
     );
     final widgets = <Widget>[];
     for (var period = 1; period <= rows; period++) {
-      final start = model.startLabelOf(period);
-      final end = model.endLabelOf(period);
+      final start = model.scheduleState.startLabelOf(period);
+      final end = model.scheduleState.endLabelOf(period);
       widgets.add(
         Positioned(
           left: 0,
@@ -1491,201 +1647,116 @@ class _WeekView extends StatelessWidget {
   ) {
     final blocks = <Widget>[];
     final cellWidth = math.max(24.0, dayWidth - 4);
-    for (var day = 1; day <= 7; day++) {
-      final clusters = resolved.clustersByDay[day];
-      if (clusters == null) continue;
-      final left = timeColumnWidth + 2 + (day - 1) * dayWidth;
+    final placements = _computeWeekBlockPlacements(
+      resolved,
+      rows: rows,
+      rowHeight: rowHeight,
+    );
+    for (final p in placements) {
+      final item = p.item;
+      final cluster = p.cluster;
+      final coveredBelow = p.coveredBelow;
+      final left = timeColumnWidth + 2 + (p.day - 1) * dayWidth;
+      blocks.add(
+        Positioned(
+          left: left,
+          top: p.top,
+          width: cellWidth,
+          height: p.outerHeight,
+          child: CourseBlock(
+            entry: _asBlockEntry(item),
+            width: cellWidth,
+            height: p.outerHeight,
+            showTeacher: model.prefs.showTeacher,
+            showLocation: model.prefs.showLocation,
+            textScale: model.prefs.courseTextScale,
+            extraOverlapCount: coveredBelow.length,
+            showBottomStackLip: p.overlapAtBottom,
+            hasSyncConflict: p.hasSyncConflict,
+            isModified: item.isModified,
+            isExam: item.isExam,
+            coveredTopInset: p.tuckTop,
+            coveredBottomInset: p.tuckBottom,
+            onTap: () {
+              void openPicked(
+                ResolvedCourseItem picked, {
+                VoidCallback? onPinToTop,
+              }) {
+                if (picked.isExam && picked.exam != null) {
+                  showExamDetails(
+                    context,
+                    exam: picked.exam!,
+                    termStart: model.scheduleState.termStart,
+                  );
+                } else {
+                  showResolvedCourseDetails(
+                    context,
+                    model: model,
+                    item: picked,
+                    onPinToTop: onPinToTop,
+                  );
+                }
+              }
 
-      for (final cluster in clusters) {
-        final List<ResolvedCourseItem> ordered;
-        if (cluster.items.length == 1) {
-          ordered = cluster.items;
-        } else {
-          // 将与置顶课互不重叠的课程自动提升到顶层，避免链式交错（如 C:1-2、B:2-5、A:3-5
-          // 置顶 A 时）把完全没被 A 遮挡的 C 误藏到阴影底卡里。
-          final topLayer = <ResolvedCourseItem>[cluster.pinnedItem];
-          final lowerLayer = <ResolvedCourseItem>[];
-          for (final item in cluster.items) {
-            if (item.instanceId == cluster.pinnedItem.instanceId) continue;
-            final hitsTop = topLayer.any(
-              (t) =>
-                  item.startPeriod <= t.endPeriod &&
-                  item.endPeriod >= t.startPeriod,
-            );
-            if (!hitsTop) {
-              topLayer.add(item);
-            } else {
-              lowerLayer.add(item);
-            }
-          }
-          // Z 序自底向上绘制：底层先画，顶层最后画并自然盖在底层上方。
-          ordered = <ResolvedCourseItem>[...lowerLayer.reversed, ...topLayer];
-        }
-
-        for (var z = 0; z < ordered.length; z++) {
-          final item = ordered[z];
-          final start = item.startPeriod < 1 ? 1 : item.startPeriod;
-          if (start > rows) continue;
-          final end = item.endPeriod > rows ? rows : item.endPeriod;
-          if (end < start) continue;
-
-          final single = ordered.length == 1;
-          final above = single
-              ? const <ResolvedCourseItem>[]
-              : ordered.sublist(z + 1);
-          final below = single
-              ? const <ResolvedCourseItem>[]
-              : ordered.sublist(0, z);
-          final int visStart;
-          final int visEnd;
-          final bool isPartiallyCovered;
-          if (above.isEmpty) {
-            isPartiallyCovered = false;
-            visStart = start;
-            visEnd = end;
-          } else {
-            final exposedPeriods = <int>[
-              for (var p = start; p <= end; p++)
-                if (!above.any((a) => p >= a.startPeriod && p <= a.endPeriod))
-                  p,
-            ];
-            if (exposedPeriods.isEmpty) continue;
-            isPartiallyCovered = exposedPeriods.length < (end - start + 1);
-            (visStart, visEnd) = isPartiallyCovered
-                ? _largestContiguousSpan(exposedPeriods)
-                : (start, end);
-          }
-
-          // 部分被盖住的底层课：以课程本身真实色彩渲染在露出节次里，
-          // 被遮挡一侧向盖住它的卡片下方探入 14dp（越过上方卡片 8dp 圆角）并展平圆角，
-          // 同时内缩文字区域，消除衔接处双圆角夹缝且保证文字完整可读。
-          final tuckTop = isPartiallyCovered && visStart > start ? 14.0 : 0.0;
-          final tuckBottom = isPartiallyCovered && visEnd < end ? 14.0 : 0.0;
-          final top = (visStart - 1) * rowHeight + 2 - tuckTop;
-          final rawHeight =
-              (visEnd - visStart + 1) * rowHeight - 4 + tuckTop + tuckBottom;
-          final outerHeight = rawHeight < 26 ? 26.0 : rawHeight;
-
-          final coveredBelow = <ResolvedCourseItem>[
-            for (final b in below)
-              if (b.startPeriod <= end && b.endPeriod >= start) b,
-          ];
-          final overlapAtBottom = coveredBelow.any((b) => b.endPeriod >= end);
-          final hasSyncConflict =
-              item.hasSyncConflict ||
-              coveredBelow.any((b) => b.hasSyncConflict);
-          final isCoveredByAbove = above.any(
-            (a) => a.startPeriod <= end && a.endPeriod >= start,
-          );
-
-          blocks.add(
-            Positioned(
-              left: left,
-              top: top,
-              width: cellWidth,
-              height: outerHeight,
-              child: CourseBlock(
-                entry: _asBlockEntry(item),
-                width: cellWidth,
-                height: outerHeight,
-                showTeacher: model.showTeacher,
-                showLocation: model.showLocation,
-                textScale: model.courseTextScale,
-                extraOverlapCount: coveredBelow.length,
-                showBottomStackLip: overlapAtBottom,
-                hasSyncConflict: hasSyncConflict,
-                isModified: item.isModified,
-                isExam: item.isExam,
-                coveredTopInset: tuckTop,
-                coveredBottomInset: tuckBottom,
-                onTap: () {
-                  void openPicked(
-                    ResolvedCourseItem picked, {
-                    VoidCallback? onPinToTop,
-                  }) {
-                    if (picked.isExam && picked.exam != null) {
-                      showExamDetails(
-                        context,
-                        exam: picked.exam!,
-                        termStart: model.termStart,
-                      );
+              if (coveredBelow.isNotEmpty) {
+                final scopedItems = <ResolvedCourseItem>[item, ...coveredBelow];
+                final scopedCluster = OverlapCluster(
+                  clusterKey: cluster.clusterKey,
+                  day: cluster.day,
+                  startPeriod: scopedItems
+                      .map((e) => e.startPeriod)
+                      .reduce(math.min),
+                  endPeriod: scopedItems
+                      .map((e) => e.endPeriod)
+                      .reduce(math.max),
+                  items: scopedItems,
+                  pinnedItem: item,
+                );
+                showOverlapClusterSheet(
+                  context,
+                  model: model,
+                  cluster: scopedCluster,
+                  onOpenCourse: openPicked,
+                );
+              } else {
+                openPicked(
+                  item,
+                  onPinToTop: p.isCoveredByAbove && !item.isExam
+                      ? () => unawaited(
+                          model.scheduleOverlay.pinClusterInstance(
+                            cluster.clusterKey,
+                            item.instanceId,
+                          ),
+                        )
+                      : null,
+                );
+              }
+            },
+            onLongPress: item.isExam
+                ? null
+                : () {
+                    if (item.source == CourseSource.custom) {
+                      final custom = model.scheduleOverlay.overlay.customCourses
+                          .where((c) => c.id == item.customCourseId)
+                          .firstOrNull;
+                      if (custom != null) {
+                        showCustomCourseEditorSheet(
+                          context,
+                          model: model,
+                          initial: custom,
+                        );
+                      }
                     } else {
-                      showResolvedCourseDetails(
+                      showOfficialCourseEditorSheet(
                         context,
                         model: model,
-                        item: picked,
-                        onPinToTop: onPinToTop,
+                        item: item,
                       );
                     }
-                  }
-
-                  if (coveredBelow.isNotEmpty) {
-                    final scopedItems = <ResolvedCourseItem>[
-                      item,
-                      ...coveredBelow,
-                    ];
-                    final scopedCluster = OverlapCluster(
-                      clusterKey: cluster.clusterKey,
-                      day: cluster.day,
-                      startPeriod: scopedItems
-                          .map((e) => e.startPeriod)
-                          .reduce(math.min),
-                      endPeriod: scopedItems
-                          .map((e) => e.endPeriod)
-                          .reduce(math.max),
-                      items: scopedItems,
-                      pinnedItem: item,
-                    );
-                    showOverlapClusterSheet(
-                      context,
-                      model: model,
-                      cluster: scopedCluster,
-                      onOpenCourse: openPicked,
-                    );
-                  } else {
-                    openPicked(
-                      item,
-                      onPinToTop: isCoveredByAbove && !item.isExam
-                          ? () => unawaited(
-                              model.scheduleOverlay.pinClusterInstance(
-                                cluster.clusterKey,
-                                item.instanceId,
-                              ),
-                            )
-                          : null,
-                    );
-                  }
-                },
-                onLongPress: item.isExam
-                    ? null
-                    : () {
-                        if (item.source == CourseSource.custom) {
-                          final custom = model
-                              .scheduleOverlay
-                              .overlay
-                              .customCourses
-                              .where((c) => c.id == item.customCourseId)
-                              .firstOrNull;
-                          if (custom != null) {
-                            showCustomCourseEditorSheet(
-                              context,
-                              model: model,
-                              initial: custom,
-                            );
-                          }
-                        } else {
-                          showOfficialCourseEditorSheet(
-                            context,
-                            model: model,
-                            item: item,
-                          );
-                        }
-                      },
-              ),
-            ),
-          );
-        }
-      }
+                  },
+          ),
+        ),
+      );
     }
     return blocks;
   }
@@ -1930,9 +2001,9 @@ class _DayHeader extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final colors = AppColors.of(context);
-    final termStart = model.termStart;
+    final termStart = model.scheduleState.termStart;
     final today = DateTime.now();
-    final showToday = week == model.currentWeekOfToday;
+    final showToday = week == model.scheduleState.currentWeekOfToday;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
@@ -2046,7 +2117,7 @@ class _DayHeader extends StatelessWidget {
                                 showExamDetails(
                                   context,
                                   exam: picked.exam!,
-                                  termStart: model.termStart,
+                                  termStart: model.scheduleState.termStart,
                                 );
                               } else {
                                 showResolvedCourseDetails(
@@ -2176,7 +2247,7 @@ class _EmptyWeek extends StatelessWidget {
 
   final AppModel model;
 
-  /// 这一页自己的周次。**不能读 `model.week`**：滑动中 model 的周次会落后
+  /// 这一页自己的周次。**不能读 `model.scheduleState.week`**：滑动中 model 的周次会落后
   /// 半页（状态等停稳才落定），照着它写会显示出"第 1 周没有课"却停在第 2 周。
   final int week;
 
@@ -2233,7 +2304,7 @@ Future<void> showWeekPicker(
   int? current,
   int? dragPointer,
 }) async {
-  final selected = current ?? model.week;
+  final selected = current ?? model.scheduleState.week;
   await showAppMenu<int>(
     context: context,
     maxHeight: 340,
@@ -2242,7 +2313,7 @@ Future<void> showWeekPicker(
     dragPointer: dragPointer,
     centerHorizontally: true,
     items: <AppMenuItem<int>>[
-      for (var week = 1; week <= model.maxWeek; week++)
+      for (var week = 1; week <= model.scheduleState.maxWeek; week++)
         AppMenuItem<int>(
           value: week,
           label: '第 $week 周',
@@ -2256,7 +2327,7 @@ Future<void> showWeekPicker(
               : null,
         ),
     ],
-    onSelected: model.goToWeek,
+    onSelected: model.scheduleState.goToWeek,
   );
 }
 
@@ -2271,7 +2342,7 @@ class _ScheduleRemarks extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!model.showScheduleRemarksSection) return const SizedBox.shrink();
-    final remarks = model.scheduleRemarks;
+    final remarks = model.scheduleState.scheduleRemarks;
     final practical = remarks.where((r) => r.practical).toList();
     final others = remarks.where((r) => !r.practical).toList();
     final theme = Theme.of(context);
@@ -2416,12 +2487,153 @@ class _RemarkCard extends StatelessWidget {
   }
 }
 
+class _WeekBlockPlacement {
+  const _WeekBlockPlacement({
+    required this.cluster,
+    required this.item,
+    required this.day,
+    required this.top,
+    required this.outerHeight,
+    required this.tuckTop,
+    required this.tuckBottom,
+    required this.coveredBelow,
+    required this.overlapAtBottom,
+    required this.hasSyncConflict,
+    required this.isCoveredByAbove,
+  });
+
+  final OverlapCluster cluster;
+  final ResolvedCourseItem item;
+  final int day;
+  final double top;
+  final double outerHeight;
+  final double tuckTop;
+  final double tuckBottom;
+  final List<ResolvedCourseItem> coveredBelow;
+  final bool overlapAtBottom;
+  final bool hasSyncConflict;
+  final bool isCoveredByAbove;
+}
+
+/// 课表渲染与邻周预热共用的单周可见卡片几何求解器，保证两者 100% 同构。
+List<_WeekBlockPlacement> _computeWeekBlockPlacements(
+  ResolvedWeekView resolved, {
+  required int rows,
+  required double rowHeight,
+}) {
+  final placements = <_WeekBlockPlacement>[];
+  for (var day = 1; day <= 7; day++) {
+    final clusters = resolved.clustersByDay[day];
+    if (clusters == null) continue;
+    for (final cluster in clusters) {
+      final List<ResolvedCourseItem> ordered;
+      if (cluster.items.length == 1) {
+        ordered = cluster.items;
+      } else {
+        // 将与置顶课互不重叠的课程自动提升到顶层，避免链式交错（如 C:1-2、B:2-5、A:3-5
+        // 置顶 A 时）把完全没被 A 遮挡的 C 误藏到阴影底卡里。
+        final topLayer = <ResolvedCourseItem>[cluster.pinnedItem];
+        final lowerLayer = <ResolvedCourseItem>[];
+        for (final item in cluster.items) {
+          if (item.instanceId == cluster.pinnedItem.instanceId) continue;
+          final hitsTop = topLayer.any(
+            (t) =>
+                item.startPeriod <= t.endPeriod &&
+                item.endPeriod >= t.startPeriod,
+          );
+          if (!hitsTop) {
+            topLayer.add(item);
+          } else {
+            lowerLayer.add(item);
+          }
+        }
+        // Z 序自底向上绘制：底层先画，顶层最后画并自然盖在底层上方。
+        ordered = <ResolvedCourseItem>[...lowerLayer.reversed, ...topLayer];
+      }
+
+      for (var z = 0; z < ordered.length; z++) {
+        final item = ordered[z];
+        final start = item.startPeriod < 1 ? 1 : item.startPeriod;
+        if (start > rows) continue;
+        final end = item.endPeriod > rows ? rows : item.endPeriod;
+        if (end < start) continue;
+
+        final single = ordered.length == 1;
+        final above = single
+            ? const <ResolvedCourseItem>[]
+            : ordered.sublist(z + 1);
+        final below = single
+            ? const <ResolvedCourseItem>[]
+            : ordered.sublist(0, z);
+        final int visStart;
+        final int visEnd;
+        final bool isPartiallyCovered;
+        if (above.isEmpty) {
+          isPartiallyCovered = false;
+          visStart = start;
+          visEnd = end;
+        } else {
+          final exposedPeriods = <int>[
+            for (var p = start; p <= end; p++)
+              if (!above.any((a) => p >= a.startPeriod && p <= a.endPeriod)) p,
+          ];
+          if (exposedPeriods.isEmpty) continue;
+          isPartiallyCovered = exposedPeriods.length < (end - start + 1);
+          (visStart, visEnd) = isPartiallyCovered
+              ? _WeekView._largestContiguousSpan(exposedPeriods)
+              : (start, end);
+        }
+
+        // 部分被盖住的底层课：以课程本身真实色彩渲染在露出节次里，
+        // 被遮挡一侧向盖住它的卡片下方探入 14dp（越过上方卡片 8dp 圆角）并展平圆角，
+        // 同时内缩文字区域，消除衔接处双圆角夹缝且保证文字完整可读。
+        final tuckTop = isPartiallyCovered && visStart > start ? 14.0 : 0.0;
+        final tuckBottom = isPartiallyCovered && visEnd < end ? 14.0 : 0.0;
+        final top = (visStart - 1) * rowHeight + 2 - tuckTop;
+        final rawHeight =
+            (visEnd - visStart + 1) * rowHeight - 4 + tuckTop + tuckBottom;
+        final outerHeight = rawHeight < 26 ? 26.0 : rawHeight;
+
+        final coveredBelow = <ResolvedCourseItem>[
+          for (final b in below)
+            if (b.startPeriod <= end && b.endPeriod >= start) b,
+        ];
+        final overlapAtBottom = coveredBelow.any((b) => b.endPeriod >= end);
+        final hasSyncConflict =
+            item.hasSyncConflict || coveredBelow.any((b) => b.hasSyncConflict);
+        final isCoveredByAbove = above.any(
+          (a) => a.startPeriod <= end && a.endPeriod >= start,
+        );
+
+        placements.add(
+          _WeekBlockPlacement(
+            cluster: cluster,
+            item: item,
+            day: day,
+            top: top,
+            outerHeight: outerHeight,
+            tuckTop: tuckTop,
+            tuckBottom: tuckBottom,
+            coveredBelow: coveredBelow,
+            overlapAtBottom: overlapAtBottom,
+            hasSyncConflict: hasSyncConflict,
+            isCoveredByAbove: isCoveredByAbove,
+          ),
+        );
+      }
+    }
+  }
+  return placements;
+}
+
 class _PrewarmBlockSpec {
   const _PrewarmBlockSpec({
     required this.entry,
     required this.outerHeight,
     required this.coveredTopInset,
     required this.coveredBottomInset,
+    required this.hasSyncConflict,
+    required this.isExam,
     required this.borderWidth,
   });
 
@@ -2429,5 +2641,7 @@ class _PrewarmBlockSpec {
   final double outerHeight;
   final double coveredTopInset;
   final double coveredBottomInset;
+  final bool hasSyncConflict;
+  final bool isExam;
   final double borderWidth;
 }

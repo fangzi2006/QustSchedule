@@ -71,7 +71,7 @@ class _AcademicPageState extends State<AcademicPage> {
   void initState() {
     super.initState();
     _pageListenable = Listenable.merge(<Listenable>[
-      model.academicNotifier,
+      model.academic,
       model.scheduleState,
     ]);
     _lifecycle = AppLifecycleListener(
@@ -103,7 +103,7 @@ class _AcademicPageState extends State<AcademicPage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.model != widget.model) {
       _pageListenable = Listenable.merge(<Listenable>[
-        model.academicNotifier,
+        model.academic,
         model.scheduleState,
       ]);
     }
@@ -149,7 +149,7 @@ class _AcademicPageState extends State<AcademicPage> {
     final p = _presentation;
     if (p == null) return;
     final now = _now();
-    if (!p.isFresh(model.exams, now)) {
+    if (!p.isFresh(model.academic.exams, now)) {
       _transitionTimer?.cancel();
       _transitionTimer = null;
       setState(() => _presentation = null);
@@ -181,11 +181,11 @@ class _AcademicPageState extends State<AcademicPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadCheckScheduled = false;
       if (!mounted || !_isTabActive) return;
-      if (model.exams.isEmpty &&
-          model.grades.isEmpty &&
-          !model.academicLoading &&
-          !model.isNotEvaluated) {
-        model.loadAcademicData();
+      if (model.academic.exams.isEmpty &&
+          model.academic.grades.isEmpty &&
+          !model.academic.academicLoading &&
+          !model.academic.isNotEvaluated) {
+        model.academic.loadAcademicData();
       }
     });
   }
@@ -213,19 +213,19 @@ class _AcademicPageState extends State<AcademicPage> {
     return ListenableBuilder(
       listenable: _pageListenable,
       builder: (context, _) {
-        final currentTermId = model.academicTermId;
-        final terms = model.terms?.items ?? const <Term>[];
+        final currentTermId = model.academic.academicTermId;
+        final terms = model.scheduleState.terms?.items ?? const <Term>[];
         final currentTermStart =
             (currentTermId.isNotEmpty &&
-                currentTermId == model.termId &&
-                model.loadedAcademicTerm == model.termId)
-            ? model.termStart
+                currentTermId == model.scheduleState.termId &&
+                model.academic.loadedAcademicTerm == model.scheduleState.termId)
+            ? model.scheduleState.termStart
             : null;
 
         final bool showExamsLoading =
-            model.academicLoading && model.exams.isEmpty;
+            model.academic.academicLoading && model.academic.exams.isEmpty;
         final examPresentation = _resolvePresentation(
-          model.exams,
+          model.academic.exams,
           showExamsLoading,
         );
 
@@ -236,18 +236,18 @@ class _AcademicPageState extends State<AcademicPage> {
               _TermSelectorButton(
                 currentTermId: currentTermId,
                 terms: terms,
-                studentId: model.studentId,
-                serverCurrentTermId: model.terms?.currentId,
-                onSelected: (termId) => model.setAcademicTerm(termId),
+                studentId: model.session.studentId,
+                serverCurrentTermId: model.scheduleState.terms?.currentId,
+                onSelected: (termId) => model.academic.setAcademicTerm(termId),
               ),
               Padding(
                 padding: const EdgeInsets.only(left: 6, right: 10),
                 child: TactileIconButton(
                   icon: const Icon(Icons.refresh_rounded),
                   tooltip: '刷新学业数据',
-                  onPressed: model.academicLoading
+                  onPressed: model.academic.academicLoading
                       ? null
-                      : () => model.refreshAcademicData(),
+                      : () => model.academic.refreshAcademicData(),
                 ),
               ),
             ],
@@ -269,15 +269,15 @@ class _AcademicPageState extends State<AcademicPage> {
                           SliverToBoxAdapter(
                             child: _SectionHeader(
                               title: '考试安排',
-                              subtitle: model.exams.isNotEmpty
-                                  ? '共 ${model.exams.length} 门考试'
+                              subtitle: model.academic.exams.isNotEmpty
+                                  ? '共 ${model.academic.exams.length} 门考试'
                                   : null,
                             ),
                           ),
                           const SliverToBoxAdapter(child: SizedBox(height: 8)),
                           ..._buildExamSectionSlivers(
                             context,
-                            exams: model.exams,
+                            exams: model.academic.exams,
                             loading: showExamsLoading,
                             presentation: examPresentation,
                             currentTermStart: currentTermStart,
@@ -286,13 +286,13 @@ class _AcademicPageState extends State<AcademicPage> {
                           SliverToBoxAdapter(
                             child: _SectionHeader(
                               title: '成绩与绩点',
-                              subtitle: model.grades.isNotEmpty
-                                  ? '共 ${model.grades.length} 门成绩'
+                              subtitle: model.academic.grades.isNotEmpty
+                                  ? '共 ${model.academic.grades.length} 门成绩'
                                   : null,
                             ),
                           ),
                           const SliverToBoxAdapter(child: SizedBox(height: 8)),
-                          if (model.isNotEvaluated) ...<Widget>[
+                          if (model.academic.isNotEvaluated) ...<Widget>[
                             const SliverToBoxAdapter(
                               child: _EvaluationWarningBanner(),
                             ),
@@ -302,11 +302,12 @@ class _AcademicPageState extends State<AcademicPage> {
                           ],
                           ..._buildGradeSectionSlivers(
                             context,
-                            grades: model.grades,
-                            stats: model.gradeStats,
-                            isNotEvaluated: model.isNotEvaluated,
+                            grades: model.academic.grades,
+                            stats: model.academic.gradeStats,
+                            isNotEvaluated: model.academic.isNotEvaluated,
                             loading:
-                                model.academicLoading && model.grades.isEmpty,
+                                model.academic.academicLoading &&
+                                model.academic.grades.isEmpty,
                           ),
                         ],
                       ),
@@ -322,7 +323,7 @@ class _AcademicPageState extends State<AcademicPage> {
                   listenable: Listenable.merge(<Listenable>[
                     model.hints,
                     model.routeNotifier,
-                    model.academicNotifier,
+                    model.academic,
                   ]),
                   builder: (context, _) =>
                       StatusPopup(model: model, scope: HintScope.academic),

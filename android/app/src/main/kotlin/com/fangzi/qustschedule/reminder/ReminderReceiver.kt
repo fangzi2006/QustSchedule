@@ -69,13 +69,13 @@ class ReminderReceiver : BroadcastReceiver() {
                 TAG,
                 "stale alarm fingerprint=$fingerprint current=${payload.fingerprint}, resyncing",
             )
-            scheduler.rescheduleFromStore()
+            scheduler.rescheduleFromStore(forceRearm = true)
             return
         }
         val event = payload.events.firstOrNull { it.id == eventId }
         if (event == null) {
             Log.w(TAG, "event $eventId no longer in payload, resyncing")
-            scheduler.rescheduleFromStore()
+            scheduler.rescheduleFromStore(forceRearm = true)
             return
         }
         if (kotlin.math.abs(event.remindAtMs - expected) > 1000L) {
@@ -83,7 +83,7 @@ class ReminderReceiver : BroadcastReceiver() {
                 TAG,
                 "alarm time $expected does not match current event time ${event.remindAtMs}, resyncing",
             )
-            scheduler.rescheduleFromStore()
+            scheduler.rescheduleFromStore(forceRearm = true)
             return
         }
 

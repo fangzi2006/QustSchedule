@@ -13,7 +13,6 @@ import 'dart:convert';
 import 'package:zf_academic/zf_academic.dart';
 
 import 'course_text.dart';
-import 'reschedule.dart';
 import 'schedule_engine/projection_engine.dart';
 import 'schedule_engine/schedule_overlay.dart';
 import 'stable_hash.dart';
@@ -78,9 +77,6 @@ enum ReminderStyle {
 /// 默认形态：横幅。开启流体云要额外消费一个前台服务，必须由用户显式选择。
 const ReminderStyle defaultReminderStyle = ReminderStyle.banner;
 
-/// 流体云卡片是否显示到下课（保留字段兼容，默认 false 即上课时刻准时收起）。
-const bool defaultReminderFluidUntilEnd = false;
-
 /// 一条待提醒的课程实例（某一天、某个节次）。
 ///
 /// 字段全部是原生能直接消费的原始类型：毫秒时间戳 + 展示用文本。
@@ -144,7 +140,6 @@ class ReminderPlan {
     required this.events,
     required this.leadMinutes,
     required this.style,
-    required this.fluidUntilEnd,
     required this.generatedAtMs,
     required this.fingerprint,
     required this.coverageEndMs,
@@ -156,7 +151,6 @@ class ReminderPlan {
     : events = const <CourseReminderEvent>[],
       leadMinutes = defaultReminderLeadMinutes,
       style = defaultReminderStyle,
-      fluidUntilEnd = defaultReminderFluidUntilEnd,
       generatedAtMs = 0,
       fingerprint = '',
       coverageEndMs = null,
@@ -170,9 +164,6 @@ class ReminderPlan {
 
   /// 提醒形态（横幅 / 流体云）。
   final ReminderStyle style;
-
-  /// 流体云是否显示到下课（false = 上课即收起）。
-  final bool fluidUntilEnd;
 
   /// 规划时刻。**不参与指纹**，否则每次重算都会"看起来变了"。
   final int generatedAtMs;
@@ -200,7 +191,6 @@ class ReminderPlan {
     'generatedAtMs': generatedAtMs,
     'leadMinutes': leadMinutes,
     'style': style.wireName,
-    'fluidUntilEnd': fluidUntilEnd,
     'fingerprint': fingerprint,
     'events': <Object?>[for (final event in events) event.toJson()],
   });
@@ -212,15 +202,14 @@ class ReminderPlan {
 ///
 /// 规则：
 ///  1. 逐日推进，用 [weekOf] 得到周次，超出 `1..maxWeek` 的日子直接跳过；
-///  2. 每周只算一次调课视图（[rescheduleWeekView]），天然含"调进来的课"
-///     与"被顶掉不显示的课"；
+///  2. 每周只跑一次统一课表投影（[projectScheduleWeek]），每个重叠簇仅提醒置顶主课，
+///     天然涵盖放假停课、整天调课、单次/整门课编辑与自建课程；
 ///  3. 用 [activeTimetableAt] 按**事件当天**选作息表，再按全局节数对齐；
 ///  4. `remindAtMs <= now` 的事件不补发——打开 App 时突然弹一堆旧提醒
 ///     比漏一条更糟；
 ///  5. 按 `remindAtMs` 排序、按 id 去重、最多 [reminderMaxEvents] 条。
 ReminderPlan planCourseReminders({
   required List<ScheduleEntry> entries,
-  required List<RescheduleRule> reschedules,
   required DateTime termStart,
   required List<Timetable> timetables,
   required Map<PeriodGroup, int> sectionCounts,
@@ -230,7 +219,6 @@ ReminderPlan planCourseReminders({
   ScheduleOverlay? overlay,
   String termId = '',
   ReminderStyle style = defaultReminderStyle,
-  bool fluidUntilEnd = defaultReminderFluidUntilEnd,
   int horizonDays = reminderHorizonDays,
   int maxEvents = reminderMaxEvents,
 }) {
@@ -238,8 +226,15 @@ ReminderPlan planCourseReminders({
   final leadMs = lead * 60 * 1000;
   final safeMaxWeek = maxWeek < 1 ? 1 : maxWeek;
   final days = horizonDays < 1 ? 1 : horizonDays;
+  final effectiveOverlay =
+      overlay ?? ScheduleOverlay.empty(accountKey: '', termId: termId);
+  final schedule = Schedule(
+    termId: termId,
+    entries: entries,
+    maxWeeks: safeMaxWeek,
+  );
 
-  final weekEntriesByDay = <int, Map<int, List<ScheduleEntry>>>{};
+  final weekItemsByDay = <int, Map<int, List<ResolvedCourseItem>>>{};
   final sectionCache = <String, List<SectionTime>>{};
   final events = <CourseReminderEvent>[];
   var skipped = 0;
@@ -260,51 +255,23 @@ ReminderPlan planCourseReminders({
     final week = weekOf(termStartUtc, dateUtc);
     if (week < 1 || week > safeMaxWeek) continue;
 
-    final byDay = weekEntriesByDay[week] ??= () {
-      final grouped = <int, List<ScheduleEntry>>{};
-      if (overlay != null) {
-        final projected = projectScheduleWeek(
-          schedule: Schedule(
-            termId: termId,
-            entries: entries,
-            maxWeeks: safeMaxWeek,
-          ),
-          overlay: overlay,
-          termStart: termStartUtc,
-          week: week,
-          maxWeek: safeMaxWeek,
-        );
-        // 每个重叠簇仅提醒置顶主课
-        for (final item in projected.pinnedItems) {
-          (grouped[item.day] ??= <ScheduleEntry>[]).add(
-            ScheduleEntry(
-              id: item.instanceId,
-              name: item.name,
-              teacher: item.teacher.isEmpty ? null : item.teacher,
-              location: item.location.isEmpty ? null : item.location,
-              day: item.day,
-              startPeriod: item.startPeriod,
-              endPeriod: item.endPeriod,
-              weeks: <int>[week],
-            ),
-          );
-        }
-      } else {
-        final active = rescheduleWeekView(
-          entries,
-          reschedules,
-          termStartUtc,
-          week,
-          maxWeek: safeMaxWeek,
-        ).entries;
-        for (final entry in active) {
-          (grouped[entry.day] ??= <ScheduleEntry>[]).add(entry);
-        }
+    final byDay = weekItemsByDay[week] ??= () {
+      final grouped = <int, List<ResolvedCourseItem>>{};
+      final projected = projectScheduleWeek(
+        schedule: schedule,
+        overlay: effectiveOverlay,
+        termStart: termStartUtc,
+        week: week,
+        maxWeek: safeMaxWeek,
+      );
+      // 每个重叠簇仅提醒置顶主课
+      for (final item in projected.pinnedItems) {
+        (grouped[item.day] ??= <ResolvedCourseItem>[]).add(item);
       }
       return grouped;
     }();
-    final dayEntries = byDay[dateUtc.weekday];
-    if (dayEntries == null || dayEntries.isEmpty) continue;
+    final dayItems = byDay[dateUtc.weekday];
+    if (dayItems == null || dayItems.isEmpty) continue;
 
     final table = activeTimetableAt(timetables, dateUtc);
     if (table == null) continue;
@@ -323,12 +290,8 @@ ReminderPlan planCourseReminders({
     final isStandardDay =
         nextDayStartLocal.millisecondsSinceEpoch - dayStartMs == 86400000;
 
-    for (final entry in dayEntries) {
-      // 调课视图已经按周过滤过，这里再判一次是为了 entries 为空 weeks 的
-      // 容错路径（空 weeks = 每周都上）也保持同一套语义。
-      if (!occursInWeek(entry, week)) continue;
-
-      final startMinutes = sectionStartMinutes(sections, entry.startPeriod);
+    for (final item in dayItems) {
+      final startMinutes = sectionStartMinutes(sections, item.startPeriod);
       if (startMinutes == null) {
         skipped++;
         continue;
@@ -336,7 +299,7 @@ ReminderPlan planCourseReminders({
       // 结束时刻要取「末节的**下课**时间」，不是末节的开始时间。
       // 取不到就退化成零时长，绝不让 endMs < startMs。
       final endMinutes =
-          sectionEndMinutes(sections, entry.endPeriod) ?? startMinutes;
+          sectionEndMinutes(sections, item.endPeriod) ?? startMinutes;
 
       final startMs = isStandardDay
           ? dayStartMs + startMinutes * 60000
@@ -351,20 +314,20 @@ ReminderPlan planCourseReminders({
       events.add(
         CourseReminderEvent(
           id: reminderEventId(
-            entryId: entry.id,
+            entryId: item.instanceId,
             date: dateUtc,
-            startPeriod: entry.startPeriod,
+            startPeriod: item.startPeriod,
           ),
-          entryId: entry.id,
-          name: entry.name,
-          teacher: entry.teacher ?? '',
+          entryId: item.instanceId,
+          name: item.name,
+          teacher: item.teacher,
           // 与课表格子共用同一套文本派生：通知里也只放房间号。
-          location: roomOnly(entry.location ?? ''),
+          location: roomOnly(item.location),
           startMs: startMs,
           endMs: endMs,
           remindAtMs: remindAtMs,
-          startPeriod: entry.startPeriod,
-          endPeriod: entry.endPeriod,
+          startPeriod: item.startPeriod,
+          endPeriod: item.endPeriod,
           week: week,
         ),
       );
@@ -392,12 +355,10 @@ ReminderPlan planCourseReminders({
     events: List<CourseReminderEvent>.unmodifiable(kept),
     leadMinutes: lead,
     style: style,
-    fluidUntilEnd: fluidUntilEnd,
     generatedAtMs: now.millisecondsSinceEpoch,
     fingerprint: reminderFingerprint(
       leadMinutes: lead,
       style: style,
-      fluidUntilEnd: fluidUntilEnd,
       events: kept,
     ),
     coverageEndMs: coverage,
@@ -429,12 +390,10 @@ String reminderFingerprint({
   required int leadMinutes,
   required List<CourseReminderEvent> events,
   ReminderStyle style = defaultReminderStyle,
-  bool fluidUntilEnd = defaultReminderFluidUntilEnd,
 }) {
   final sorted = events.toList()..sort((a, b) => a.id.compareTo(b.id));
   final buffer = StringBuffer(
-    'v$reminderPayloadVersion|lead$leadMinutes|style${style.wireName}'
-    '|untilEnd$fluidUntilEnd',
+    'v$reminderPayloadVersion|lead$leadMinutes|style${style.wireName}',
   );
   for (final event in sorted) {
     buffer
@@ -443,7 +402,15 @@ String reminderFingerprint({
       ..write(':')
       ..write(event.startMs)
       ..write(':')
-      ..write(event.remindAtMs);
+      ..write(event.endMs)
+      ..write(':')
+      ..write(event.remindAtMs)
+      ..write(':')
+      ..write(event.name)
+      ..write(':')
+      ..write(event.location)
+      ..write(':')
+      ..write(event.teacher);
   }
   return fnv1a32Hex(buffer.toString());
 }

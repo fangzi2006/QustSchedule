@@ -14,8 +14,7 @@
 ///  - `openBatterySettings()`：跳到应用详情（耗电管理）；
 ///  - `openAutostartSettings()`：跳到厂商自启动页，跳不动退系统设置主页；
 ///  - `testReminder({style, delaySeconds})`：延迟若干秒发一条示例提醒；
-///  - `previewReminder({style, leadMinutes, untilEnd})`：不挂闹钟，立刻显示一条示例
-///    （`untilEnd` 为保留兼容参数，原生流体云卡片统一在上课时刻收起）；
+///  - `previewReminder({style, leadMinutes})`：不挂闹钟，立刻显示一条示例；
 ///  - `stopFluid()`：立刻收起流体云卡片；
 ///  - `toast({message, long})`：显示系统级 Toast 提示。
 library;
@@ -225,11 +224,9 @@ abstract class ReminderGateway {
   ///
   /// 与 [sendTestReminder] 的区别：这里只验证「文案与形态长什么样」，
   /// 用来预览横幅/流体云，链路是否通畅要看 [sendTestReminder]。
-  /// [untilEnd] 为保留兼容参数：按设计约定，原生流体云卡片统一在上课时刻（`startMs`）收起。
   Future<bool> previewReminder({
     required String style,
     required int leadMinutes,
-    bool untilEnd = false,
   });
 
   /// 立刻收起流体云卡片（用户手动停止或在页面里关掉形态时用）。
@@ -367,13 +364,11 @@ class MethodChannelReminderGateway implements ReminderGateway {
   Future<bool> previewReminder({
     required String style,
     required int leadMinutes,
-    bool untilEnd = false,
   }) async {
     try {
       return await channel.invokeMethod<bool>('previewReminder', {
             'style': style,
             'leadMinutes': leadMinutes,
-            'untilEnd': untilEnd,
           }) ??
           false;
     } on MissingPluginException {

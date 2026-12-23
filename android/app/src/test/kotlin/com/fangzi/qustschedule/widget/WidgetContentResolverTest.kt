@@ -249,4 +249,16 @@ class WidgetContentResolverTest {
             1e-4f,
         )
     }
+
+    @Test
+    fun cardShapeDrawableRes_mapsCornerRadiusIntoSixVectorTiers() {
+        assertEquals(com.fangzi.qustschedule.R.drawable.widget_week_card_r8, WidgetBackgroundRenderer.cardShapeDrawableRes(0f))
+        assertEquals(com.fangzi.qustschedule.R.drawable.widget_week_card_r8, WidgetBackgroundRenderer.cardShapeDrawableRes(8f))
+        assertEquals(com.fangzi.qustschedule.R.drawable.widget_week_card_r12, WidgetBackgroundRenderer.cardShapeDrawableRes(12f))
+        assertEquals(com.fangzi.qustschedule.R.drawable.widget_week_card_r16, WidgetBackgroundRenderer.cardShapeDrawableRes(16f))
+        assertEquals(com.fangzi.qustschedule.R.drawable.widget_week_card_r20, WidgetBackgroundRenderer.cardShapeDrawableRes(20f))
+        assertEquals(com.fangzi.qustschedule.R.drawable.widget_week_card_r24, WidgetBackgroundRenderer.cardShapeDrawableRes(24f))
+        assertEquals(com.fangzi.qustschedule.R.drawable.widget_week_card_r28, WidgetBackgroundRenderer.cardShapeDrawableRes(28f))
+        assertEquals(com.fangzi.qustschedule.R.drawable.widget_week_card_r28, WidgetBackgroundRenderer.cardShapeDrawableRes(40f))
+    }
 }

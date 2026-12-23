@@ -371,11 +371,11 @@ void main() {
       expect(prefs.latestAccount, isEmpty);
     });
 
-    test('schema 4/5/6：静默更新、调课规则与课表备注开关读回及旧版默认值', () {
+    test('schema 4/5/6：静默更新、旧调课规则一次性迁移读回清理与课表备注开关', () async {
       final s4 = Preferences.decode(jsonEncode(<String, Object?>{'schema': 4}));
       expect(s4.autoRefresh, isTrue);
       expect(s4.autoRefreshIntervalMinutes, defaultAutoRefreshIntervalMinutes);
-      expect(s4.reschedules, isEmpty);
+      expect(s4.legacyReschedules, isEmpty);
       expect(s4.showScheduleRemarks, isFalse);
 
       final s5 = Preferences.decode(
@@ -396,9 +396,12 @@ void main() {
       );
       expect(s5.autoRefresh, isFalse);
       expect(s5.autoRefreshIntervalMinutes, 60);
-      expect(s5.reschedules.single.fromMonth, 10);
-      expect(s5.reschedules.single.toDay, 25);
+      expect(s5.legacyReschedules.single.fromMonth, 10);
+      expect(s5.legacyReschedules.single.toDay, 25);
       expect(s5.showScheduleRemarks, isFalse);
+      await s5.clearLegacyReschedules();
+      expect(s5.legacyReschedules, isEmpty);
+      expect(s5.toDebugJson().containsKey('reschedules'), isFalse);
 
       final s6 = Preferences.decode(
         jsonEncode(<String, Object?>{'schema': 6, 'showScheduleRemarks': true}),

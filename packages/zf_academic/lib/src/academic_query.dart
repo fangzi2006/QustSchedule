@@ -8,6 +8,13 @@ import 'types.dart';
 import 'urls.dart' show zfCodeToSemester;
 import 'util.dart';
 
+final RegExp _examDateRe = RegExp(r'(\d{4})[年/\-.](\d{1,2})[月/\-.](\d{1,2})日?');
+final RegExp _examTimeRangeRe = RegExp(
+  r'(\d{1,2}):(\d{2})(?::\d{2})?\s*(?:[-~～—至到]+|~)\s*(\d{1,2}):(\d{2})(?::\d{2})?',
+);
+final RegExp _examSingleTimeRe = RegExp(r'(\d{1,2}):(\d{2})(?::\d{2})?');
+final RegExp _fourDigitYearRe = RegExp(r'^\d{4}$');
+
 /// 弹性考试时间解析器。
 ///
 /// 正方返回的 `kssj` 字符串形式多样：
@@ -24,8 +31,7 @@ import 'util.dart';
   if (text.isEmpty) return (startTime: null, endTime: null);
 
   // 匹配年月日：2025-01-08 / 2025/01/08 / 2025.01.08 / 2025年01月08日
-  final dateMatch =
-      RegExp(r'(\d{4})[年/\-.](\d{1,2})[月/\-.](\d{1,2})日?').firstMatch(text);
+  final dateMatch = _examDateRe.firstMatch(text);
   if (dateMatch == null) return (startTime: null, endTime: null);
 
   try {
@@ -34,9 +40,7 @@ import 'util.dart';
     final day = int.parse(dateMatch.group(3)!);
 
     // 匹配时间范围：08:30-10:30 / 08:30~10:30 / 08:30至10:30 / 08:30到10:30
-    final timeRangeMatch = RegExp(
-      r'(\d{1,2}):(\d{2})(?::\d{2})?\s*(?:[-~～—至到]+|~)\s*(\d{1,2}):(\d{2})(?::\d{2})?',
-    ).firstMatch(text);
+    final timeRangeMatch = _examTimeRangeRe.firstMatch(text);
 
     if (timeRangeMatch != null) {
       final startH = int.parse(timeRangeMatch.group(1)!);
@@ -51,8 +55,7 @@ import 'util.dart';
     }
 
     // 单点时间：08:30
-    final singleTimeMatch =
-        RegExp(r'(\d{1,2}):(\d{2})(?::\d{2})?').firstMatch(text);
+    final singleTimeMatch = _examSingleTimeRe.firstMatch(text);
     if (singleTimeMatch != null) {
       final h = int.parse(singleTimeMatch.group(1)!);
       final m = int.parse(singleTimeMatch.group(2)!);
@@ -133,7 +136,7 @@ List<GradeItem> jsonGrades(List<Map<String, dynamic>> rows) {
     final xnm = field(row, const ['xnm', 'XNM']);
     final xqm = field(row, const ['xqm', 'XQM']);
     String? termId;
-    if (xnm.isNotEmpty && RegExp(r'^\d{4}$').hasMatch(xnm)) {
+    if (xnm.isNotEmpty && _fourDigitYearRe.hasMatch(xnm)) {
       final year = int.parse(xnm);
       final sem = zfCodeToSemester[xqm] ?? int.tryParse(xqm);
       if (sem != null) {

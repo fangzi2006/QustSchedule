@@ -128,13 +128,12 @@ class TodayWidgetProvider : AppWidgetProvider() {
             val isNarrow = TodayItemViewBinder.isNarrowWidth(wDp)
 
             val views = RemoteViews(context.packageName, R.layout.widget_today)
-            if (style.backgroundOpacity <= 0.01f) {
-                views.setViewVisibility(R.id.widget_today_bg, View.GONE)
-            } else {
-                views.setViewVisibility(R.id.widget_today_bg, View.VISIBLE)
-                val bgBitmap = WidgetBackgroundRenderer.render(context, style, theme, wDp, hDp)
-                views.setImageViewBitmap(R.id.widget_today_bg, bgBitmap)
-            }
+            WidgetBackgroundRenderer.applyCardBackground(
+                views = views,
+                viewId = R.id.widget_today_bg,
+                style = style,
+                theme = theme,
+            )
 
             val compact = style.density == "compact"
             val density = context.resources.displayMetrics.density

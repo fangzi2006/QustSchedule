@@ -213,6 +213,31 @@ void main() {
         '大一物理',
       );
     });
+
+    test('FileGradesCache.markNotEvaluated 原子保留本学期旧成绩与他学期分桶', () async {
+      final gradesFile = File('${tempDir.path}/not_eval_grades.json');
+      final gradesCache = FileGradesCache.fromFile(gradesFile);
+
+      await gradesCache.save('2025-2026-1', const [
+        GradeItem(courseName: '大一高数', rawScore: '91', credit: 4.0),
+      ]);
+      await gradesCache.save('2025-2026-2', const [
+        GradeItem(courseName: '大一物理', rawScore: '88', credit: 3.5),
+      ]);
+
+      await gradesCache.markNotEvaluated('2025-2026-2');
+      await gradesCache.markNotEvaluated('2026-2027-1');
+
+      final term1 = await gradesCache.load('2025-2026-1');
+      final term2 = await gradesCache.load('2025-2026-2');
+      final term3 = await gradesCache.load('2026-2027-1');
+      expect(term1?.isNotEvaluated, isFalse);
+      expect(term1?.items.single.courseName, '大一高数');
+      expect(term2?.isNotEvaluated, isTrue);
+      expect(term2?.items.single.courseName, '大一物理');
+      expect(term3?.isNotEvaluated, isTrue);
+      expect(term3?.items, isEmpty);
+    });
   });
 
   group('LateExamCache and LateGradesCache', () {
@@ -227,6 +252,7 @@ void main() {
       expect(await gradesCache.load('any'), isNull);
       expect(await gradesCache.loadAll(), isEmpty);
       await gradesCache.save('any', const []);
+      await gradesCache.markNotEvaluated('any');
       await gradesCache.clear();
     });
   });
