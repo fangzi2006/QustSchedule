@@ -276,6 +276,13 @@ class FileScheduleCache implements ScheduleCache {
     return trimmed.isEmpty ? null : trimmed;
   }
 
+  /// 将 [Schedule] 序列化为缓存 JSON 字典（供单学期与多学期缓存共用）。
+  static Map<String, Object?> scheduleToJson(Schedule schedule) =>
+      _scheduleToJson(schedule);
+
+  /// 从缓存 JSON 字典反序列化为 [Schedule]（供单学期与多学期缓存共用）。
+  static Schedule? scheduleFromJson(Object? raw) => _scheduleFromJson(raw);
+
   /// 仅测试用：把课表序列化成缓存 JSON 的形状（验证往返时不必落盘）。
   static Map<String, Object?> encodeForTest(Schedule schedule) =>
       _scheduleToJson(schedule);

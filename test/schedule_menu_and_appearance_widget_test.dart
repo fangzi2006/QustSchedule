@@ -39,7 +39,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 370));
 
-      final label = find.text('校准当前周次');
+      final label = find.text('其他学期课表');
       final morphBox = tester.renderObject<RenderMenuMorphBox>(
         find.byElementPredicate((e) => e.renderObject is RenderMenuMorphBox),
       );
@@ -49,6 +49,7 @@ void main() {
       expect(morphBox.morphRadius, closeTo(20.0, 0.01));
 
       await tester.pumpAndSettle();
+      expect(find.text('其他学期课表'), findsOneWidget);
       expect(find.text('校准当前周次'), findsOneWidget);
       expect(find.text('作息时间表'), findsOneWidget);
       expect(find.text('教务地址'), findsOneWidget);

@@ -11,6 +11,7 @@ import '../src/app_model.dart';
 import '../src/schedule_engine/projection_engine.dart';
 import '../src/schedule_engine/schedule_overlay.dart';
 import '../src/term_calendar.dart';
+import '../src/term_course_grouper.dart';
 import '../theme/app_theme.dart';
 import '../theme/course_palette.dart';
 import 'app_bottom_sheet.dart';
@@ -105,10 +106,67 @@ String compressWeeks(List<int> weeks) {
   return '${parts.join(', ')} 周';
 }
 
-void showEntryDetails(BuildContext context, ScheduleEntry entry, int week) {
+void showEntryDetails(
+  BuildContext context,
+  ScheduleEntry entry,
+  int week, {
+  bool showThisWeekRow = true,
+  bool showEntryId = true,
+}) {
   showAppModalBottomSheet<void>(
     context: context,
-    builder: (context) => _CourseDetailSheet(entry: entry, week: week),
+    builder: (context) => _CourseDetailSheet(
+      entry: entry,
+      week: week,
+      showThisWeekRow: showThisWeekRow,
+      showEntryId: showEntryId,
+    ),
+  );
+}
+
+/// 打开按课程号归类后的只读课程详情抽屉（展示考核方式、课程号、学分、全部上课时段等）。
+void showGroupedCourseDetails(
+  BuildContext context, {
+  required GroupedTermCourse course,
+}) {
+  showAppModalBottomSheet<void>(
+    context: context,
+    builder: (_) => _GroupedCourseDetailSheet(course: course),
+  );
+}
+
+/// 打开其他学期周课表的只读重叠课程选择抽屉（不含编辑与置顶操作）。
+void showReadOnlyOverlapSheet(
+  BuildContext context, {
+  required OverlapCluster cluster,
+  required ValueChanged<ResolvedCourseItem> onPick,
+}) {
+  showAppModalBottomSheet<void>(
+    context: context,
+    builder: (ctx) => ScrollableBottomSheetFrame(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            '周${kDayLabels[cluster.day - 1]} 第 ${cluster.startPeriod}-${cluster.endPeriod} 节 · 共 ${cluster.items.length} 门重叠课程',
+            style: Theme.of(ctx).textTheme.titleSmall
+                ?.copyWith(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 12),
+          for (final item in cluster.items) ...<Widget>[
+            _ReadOnlyOverlapTile(
+              item: item,
+              onTap: () {
+                Navigator.of(ctx).pop();
+                onPick(item);
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ],
+      ),
+    ),
   );
 }
 
@@ -131,27 +189,41 @@ void showResolvedCourseDetails(
 }
 
 class _CourseDetailSheet extends StatelessWidget {
-  const _CourseDetailSheet({required this.entry, required this.week});
+  const _CourseDetailSheet({
+    required this.entry,
+    required this.week,
+    required this.showThisWeekRow,
+    required this.showEntryId,
+  });
 
   final ScheduleEntry entry;
   final int week;
+  final bool showThisWeekRow;
+  final bool showEntryId;
 
   @override
   Widget build(BuildContext context) {
     final color = CoursePalette.of(entry.name);
+    final details = entry.details ?? const <ScheduleDetail>[];
+    final hasCourseCodeDetail = details.any((d) => d.id == 'courseCode');
+    final examMethod = entry.examMethod?.trim() ?? '';
+    final courseNature = entry.courseNature?.trim() ?? '';
+    final courseCode = entry.courseCode?.trim() ?? '';
     final rows = <(String, String)>[
       (
         '时间',
         '周${kDayLabels[entry.day - 1]} 第 ${entry.startPeriod}-${entry.endPeriod} 节',
       ),
       ('周次', entry.weeks.isEmpty ? '每周（未解析到周次）' : compressWeeks(entry.weeks)),
-      if (entry.weeks.isNotEmpty)
+      if (showThisWeekRow && entry.weeks.isNotEmpty)
         ('本周', entry.weeks.contains(week) ? '上（第 $week 周）' : '不上'),
       if (entry.teacher != null) ('教师', entry.teacher!),
       if (entry.location != null) ('地点', entry.location!),
-      for (final detail in entry.details ?? const <ScheduleDetail>[])
-        (detail.label, detail.value),
-      ('课程 ID', entry.id),
+      if (examMethod.isNotEmpty) ('考核方式', examMethod),
+      if (courseNature.isNotEmpty) ('课程性质', courseNature),
+      if (!hasCourseCodeDetail && courseCode.isNotEmpty) ('课程号', courseCode),
+      for (final detail in details) (detail.label, detail.value),
+      if (showEntryId) ('课程 ID', entry.id),
     ];
 
     return SelectionArea(
@@ -169,6 +241,209 @@ class _CourseDetailSheet extends StatelessWidget {
             const SizedBox(height: 16),
             _CourseDetailRows(rows: rows, rowBottomGap: 10),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _GroupedCourseDetailSheet extends StatelessWidget {
+  const _GroupedCourseDetailSheet({required this.course});
+
+  final GroupedTermCourse course;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final color = CoursePalette.of(course.name);
+    final weekSummary = course.weekSummary;
+
+    final rows = <(String, String)>[
+      if (course.courseCode.isNotEmpty) ('课程号', course.courseCode),
+      if (course.aliasNames.isNotEmpty) ('关联课名', course.aliasNames.join(' / ')),
+      ('考核方式', course.examMethod.isNotEmpty ? course.examMethod : '教务未标注'),
+      if (course.courseNature.isNotEmpty) ('课程性质', course.courseNature),
+      if (course.creditsText.isNotEmpty) ('学分', course.creditsText),
+      if (course.teachers.isNotEmpty) ('任课教师', course.teachers.join('、')),
+      if (weekSummary.isNotEmpty) ('上课周次', weekSummary),
+      for (final detail in course.details) (detail.label, detail.value),
+    ];
+
+    return SelectionArea(
+      child: ScrollableBottomSheetFrame(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            SelectionContainer.disabled(
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: color.background,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: color.border),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        course.name,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: color.foreground,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (course.examMethod.isNotEmpty) ...<Widget>[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: color.foreground.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(AppRadius.micro),
+                        ),
+                        child: Text(
+                          course.examMethod,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: color.foreground,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            _CourseDetailRows(rows: rows, rowBottomGap: 9),
+            if (course.slots.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 6),
+              SelectionContainer.disabled(
+                child: Text(
+                  '上课安排（共 ${course.slots.length} 段）',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              for (final slot in course.slots)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerLowest,
+                    borderRadius: BorderRadius.circular(AppRadius.small),
+                    border: Border.all(
+                      color: scheme.outlineVariant.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        '周${kDayLabels[slot.day - 1]} 第 ${slot.startPeriod}-${slot.endPeriod} 节'
+                        '${slot.weeksLabel.isNotEmpty ? ' · ${slot.weeksLabel}' : ''}',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: scheme.onSurface,
+                        ),
+                      ),
+                      if (slot.location.isNotEmpty ||
+                          slot.teacher.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 3),
+                        Text(
+                          <String>[
+                            if (slot.location.isNotEmpty) slot.location,
+                            if (slot.teacher.isNotEmpty) slot.teacher,
+                          ].join(' · '),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ReadOnlyOverlapTile extends StatelessWidget {
+  const _ReadOnlyOverlapTile({required this.item, required this.onTap});
+
+  final ResolvedCourseItem item;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = CoursePalette.of(item.name);
+    final sub = <String>[
+      '第 ${item.startPeriod}-${item.endPeriod} 节',
+      if (item.teacher.isNotEmpty) item.teacher,
+      if (item.location.isNotEmpty) item.location,
+      if (item.examMethod.isNotEmpty) item.examMethod,
+    ];
+    return Material(
+      color: color.background,
+      borderRadius: BorderRadius.circular(AppRadius.medium),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.medium),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.medium),
+            border: Border.all(color: color.border),
+          ),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      item.name,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: color.foreground,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      sub.join(' · '),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: color.foreground.withValues(alpha: 0.8),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: color.foreground,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -305,6 +580,8 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
       ('本周', '上（第 ${item.week} 周）'),
       if (item.teacher.isNotEmpty) ('教师', item.teacher),
       if (item.location.isNotEmpty) ('地点', item.location),
+      if (item.examMethod.isNotEmpty) ('考核方式', item.examMethod),
+      if (item.courseNature.isNotEmpty) ('课程性质', item.courseNature),
       if (item.note.isNotEmpty) ('备注', item.note),
       if (isCustom)
         ('类型', item.followDayOverride ? '补录课程（跟随放假/调课）' : '个人日程（固定日期）'),

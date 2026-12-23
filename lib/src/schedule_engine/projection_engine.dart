@@ -53,6 +53,9 @@ class ResolvedCourseItem {
     this.colorIndex,
     this.followDayOverride = true,
     this.details,
+    this.courseCode = '',
+    this.examMethod = '',
+    this.courseNature = '',
     this.syncConflict,
     this.exam,
   });
@@ -81,6 +84,9 @@ class ResolvedCourseItem {
   final int? colorIndex;
   final bool followDayOverride;
   final List<ScheduleDetail>? details;
+  final String courseCode;
+  final String examMethod;
+  final String courseNature;
   final SyncConflictRecord? syncConflict;
   final ExamItem? exam;
 
@@ -132,6 +138,9 @@ class ResolvedCourseItem {
     colorIndex: colorIndex,
     followDayOverride: followDayOverride,
     details: details,
+    courseCode: courseCode,
+    examMethod: examMethod,
+    courseNature: courseNature,
     syncConflict: syncConflict ?? this.syncConflict,
     exam: exam,
   );
@@ -248,6 +257,66 @@ int _weekOfUtc(DateTime termMondayUtc, DateTime dateUtc) {
 String _shortDateLabel(DateTime date) {
   const weekdays = <String>['一', '二', '三', '四', '五', '六', '日'];
   return '${date.month}/${date.day} 周${weekdays[date.weekday - 1]}';
+}
+
+/// 计算指定周的纯教务原始投影视图（无日期/校历依赖、不叠加调课覆盖层与考试）。
+///
+/// 供「其他学期课表」独立页消费，复用同一套 [_clusterDayItems] 叠卡连通分量算法。
+ResolvedWeekView projectRawScheduleWeek({
+  required Schedule schedule,
+  required int week,
+}) {
+  if (week < 1) return ResolvedWeekView(week: week);
+  final items = <ResolvedCourseItem>[];
+  for (final entry in schedule.entries) {
+    if (entry.weeks.isNotEmpty && !entry.weeks.contains(week)) continue;
+    final uid = courseUidOf(entry, schedule.termId);
+    final anchor = OriginAnchor(
+      courseUid: uid,
+      week: week,
+      day: entry.day,
+      startPeriod: entry.startPeriod,
+      endPeriod: entry.endPeriod,
+    );
+    items.add(
+      ResolvedCourseItem(
+        instanceId: '${anchor.key}|${entry.id}',
+        courseUid: uid,
+        source: CourseSource.official,
+        name: entry.name,
+        teacher: entry.teacher?.trim() ?? '',
+        location: entry.location?.trim() ?? '',
+        week: week,
+        day: entry.day,
+        startPeriod: entry.startPeriod,
+        endPeriod: entry.endPeriod,
+        originalWeeks: entry.weeks,
+        originAnchor: anchor,
+        details: entry.details,
+        courseCode: entry.courseCode?.trim() ?? '',
+        examMethod: entry.examMethod?.trim() ?? '',
+        courseNature: entry.courseNature?.trim() ?? '',
+      ),
+    );
+  }
+
+  final clustersByDay = <int, List<OverlapCluster>>{};
+  for (var d = 1; d <= 7; d++) {
+    final dayItems = items.where((it) => it.day == d).toList();
+    if (dayItems.isEmpty) continue;
+    clustersByDay[d] = _clusterDayItems(
+      week: week,
+      day: d,
+      items: dayItems,
+      pinnedInstances: const <String, String>{},
+    );
+  }
+
+  return ResolvedWeekView(
+    week: week,
+    items: List<ResolvedCourseItem>.unmodifiable(items),
+    clustersByDay: clustersByDay,
+  );
 }
 
 /// 计算指定周的完整投影视图。
@@ -410,6 +479,9 @@ ResolvedWeekView projectScheduleWeek({
           overrideSummary: isCourseEdited ? '已修改整门课信息' : '',
           note: cp?.note ?? '',
           details: entry.details,
+          courseCode: entry.courseCode?.trim() ?? '',
+          examMethod: entry.examMethod?.trim() ?? '',
+          courseNature: entry.courseNature?.trim() ?? '',
           syncConflict: cp == null ? null : conflictByPatchId[cp.id],
         ),
       );

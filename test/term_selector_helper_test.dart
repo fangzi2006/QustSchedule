@@ -403,4 +403,80 @@ void main() {
       );
     });
   });
+
+  group('futureSemesters & isFutureTerm', () {
+    test('advanceRegularTerm 按两学期制跨学年正确步进', () {
+      expect(advanceRegularTerm(2025, 1, 1), (year: 2025, semester: 2));
+      expect(advanceRegularTerm(2025, 1, 2), (year: 2026, semester: 1));
+      expect(advanceRegularTerm(2025, 2, 1), (year: 2026, semester: 1));
+      expect(advanceRegularTerm(2025, 2, 2), (year: 2026, semester: 2));
+    });
+
+    test('filterTerms(futureSemesters: 2) 放行并自动补齐未来两学期且仍过滤短学期', () {
+      const serverTerms = <Term>[
+        Term(
+          id: '2025-2026-3',
+          name: '2025-2026 第3学期',
+          year: 2025,
+          semester: 3,
+        ),
+        Term(
+          id: '2025-2026-1',
+          name: '2025-2026 第1学期',
+          year: 2025,
+          semester: 1,
+        ),
+        Term(
+          id: '2024-2025-2',
+          name: '2024-2025 第2学期',
+          year: 2024,
+          semester: 2,
+        ),
+      ];
+      final ids = filterTerms(
+        terms: serverTerms,
+        enrollmentYear: 2024,
+        serverCurrentTermId: '2025-2026-1',
+        futureSemesters: 2,
+      ).map((t) => t.id).toList();
+
+      expect(ids, <String>[
+        '2026-2027-1',
+        '2025-2026-2',
+        '2025-2026-1',
+        '2024-2025-2',
+      ]);
+
+      // 原始列表为空且未知入学年份时，仍提供当前学期 + 未来 2 学期
+      final fallbackIds = filterTerms(
+        terms: const <Term>[],
+        serverCurrentTermId: '2025-2026-2',
+        futureSemesters: 2,
+      ).map((t) => t.id).toList();
+      expect(fallbackIds, <String>[
+        '2026-2027-2',
+        '2026-2027-1',
+        '2025-2026-2',
+      ]);
+    });
+
+    test('isFutureTerm / isFutureTermId 准确区分历史、当前与未来学期', () {
+      expect(
+        isFutureTermId('2025-2026-2', serverCurrentTermId: '2025-2026-1'),
+        isTrue,
+      );
+      expect(
+        isFutureTermId('2026-2027-1', serverCurrentTermId: '2025-2026-1'),
+        isTrue,
+      );
+      expect(
+        isFutureTermId('2025-2026-1', serverCurrentTermId: '2025-2026-1'),
+        isFalse,
+      );
+      expect(
+        isFutureTermId('2024-2025-2', serverCurrentTermId: '2025-2026-1'),
+        isFalse,
+      );
+    });
+  });
 }

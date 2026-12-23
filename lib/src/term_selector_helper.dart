@@ -8,6 +8,8 @@ library;
 
 import 'package:zf_academic/zf_academic.dart';
 
+final RegExp _enrollmentDigitsRe = RegExp(r'\d{2,}');
+
 /// 从学号中解析入学年份。
 ///
 /// 规则：
@@ -19,7 +21,7 @@ int? parseEnrollmentYear(String? studentId, {DateTime? now}) {
   final trimmed = studentId.trim();
   if (trimmed.isEmpty) return null;
 
-  final match = RegExp(r'\d{2,}').firstMatch(trimmed);
+  final match = _enrollmentDigitsRe.firstMatch(trimmed);
   if (match == null) return null;
   final digits = match.group(0)!;
   if (digits.length < 2) return null;
@@ -101,11 +103,82 @@ int estimateCurrentAcademicYear({
   return current;
 }
 
+/// 两学期制学期步进（1 = 上学期 / 秋季，2 = 下学期 / 春季）。
+({int year, int semester}) advanceRegularTerm(
+  int year,
+  int semester,
+  int delta,
+) {
+  final clampedSem = semester <= 1 ? 1 : 2;
+  final totalIndex = year * 2 + (clampedSem - 1) + delta;
+  final nextYear = totalIndex ~/ 2;
+  final nextSem = (totalIndex % 2) + 1;
+  return (year: nextYear, semester: nextSem);
+}
+
+int _compareYearSemester(int yearA, int semA, int yearB, int semB) {
+  final yearCmp = yearA.compareTo(yearB);
+  if (yearCmp != 0) return yearCmp;
+  return semA.compareTo(semB);
+}
+
+({int year, int semester}) _resolveBaseCurrentTerm({
+  String? serverCurrentTermId,
+  DateTime? now,
+}) {
+  final parsedServer =
+      (serverCurrentTermId != null && serverCurrentTermId.isNotEmpty)
+      ? parseTerm(serverCurrentTermId)
+      : null;
+  if (parsedServer != null && parsedServer.year != null) {
+    final sem =
+        resolveSemesterCode(parsedServer.semester, serverCurrentTermId!) ?? 1;
+    return (year: parsedServer.year!, semester: sem);
+  }
+  final cal = calendarTerm(now);
+  return (
+    year: cal.year ?? (now ?? DateTime.now()).year,
+    semester: cal.semester ?? 1,
+  );
+}
+
+/// 判断给定 [term] 是否晚于当前学期（用于「未来」徽章与未排课空态提示）。
+bool isFutureTerm(Term term, {String? serverCurrentTermId, DateTime? now}) {
+  final parsed = parseTerm(term.id);
+  final termYear = term.year ?? parsed?.year;
+  final termSem = resolveSemesterCode(
+    term.semester ?? parsed?.semester,
+    term.id,
+  );
+  if (termYear == null || termSem == null) return false;
+  final base = _resolveBaseCurrentTerm(
+    serverCurrentTermId: serverCurrentTermId,
+    now: now,
+  );
+  return _compareYearSemester(termYear, termSem, base.year, base.semester) > 0;
+}
+
+/// 根据 [termId] 判断是否晚于当前学期。
+bool isFutureTermId(
+  String termId, {
+  String? serverCurrentTermId,
+  DateTime? now,
+}) {
+  if (termId.isEmpty) return false;
+  final parsed = parseTerm(termId);
+  return isFutureTerm(
+    parsed ?? Term(id: termId, name: termId),
+    serverCurrentTermId: serverCurrentTermId,
+    now: now,
+  );
+}
+
 /// 筛选学期列表。
 ///
 /// 规则：
 ///  1. 不展示早于入学年份的历史学期；
-///  2. 未来学期限制在当前学年学期以内（若当前为秋季第 1 学期，不展示同年的春季第 2 学期）；
+///  2. 默认将未来学期限制在当前学年学期以内（[futureSemesters] == 0）；
+///     当 [futureSemesters] > 0 时，额外放行并自动补齐未来指定数量的常规学期（用于查看新学期课表）；
 ///  3. 始终保留当前已选中的学期（即使特殊情况下不在计算区间内）；
 ///  4. 若原始列表为空且已知入学年份，根据在校区间推导有效学期列表。
 List<Term> filterTerms({
@@ -116,6 +189,7 @@ List<Term> filterTerms({
   int? currentSemester,
   String? currentTermId,
   String? serverCurrentTermId,
+  int futureSemesters = 0,
   DateTime? now,
 }) {
   final resolvedEnrollmentYear =
@@ -152,34 +226,82 @@ List<Term> filterTerms({
     maxSemester = currentSemester;
   }
 
-  // 如果原始列表为空但有入学年份，根据年份区间生成完整可选学期
-  if (terms.isEmpty) {
-    final list = <Term>[];
-    if (resolvedEnrollmentYear != null) {
-      for (var y = maxYear; y >= resolvedEnrollmentYear; y--) {
-        if (y < maxYear || maxSemester >= 2) {
-          list.add(
-            Term(
-              id: '$y-${y + 1}-2',
-              name: '$y-${y + 1} 第2学期',
-              year: y,
-              semester: 2,
-            ),
-          );
-        }
+  final int baseMaxYear = maxYear;
+  final int baseMaxSemester = maxSemester;
+
+  if (futureSemesters > 0) {
+    final advanced = advanceRegularTerm(
+      baseMaxYear,
+      baseMaxSemester > 2 ? 2 : baseMaxSemester,
+      futureSemesters,
+    );
+    maxYear = advanced.year;
+    maxSemester = advanced.semester;
+  }
+
+  void appendFutureTermsIfNeeded(List<Term> list, Set<String> seenIds) {
+    if (futureSemesters <= 0) return;
+    final startSem = baseMaxSemester > 2
+        ? 2
+        : (baseMaxSemester < 1 ? 1 : baseMaxSemester);
+    for (var step = 1; step <= futureSemesters; step++) {
+      final next = advanceRegularTerm(baseMaxYear, startSem, step);
+      final id = '${next.year}-${next.year + 1}-${next.semester}';
+      if (seenIds.add(id)) {
         list.add(
           Term(
-            id: '$y-${y + 1}-1',
-            name: '$y-${y + 1} 第1学期',
-            year: y,
-            semester: 1,
+            id: id,
+            name: '${next.year}-${next.year + 1} 第${next.semester}学期',
+            year: next.year,
+            semester: next.semester,
           ),
         );
       }
     }
+  }
+
+  // 如果原始列表为空但有入学年份，根据年份区间生成完整可选学期
+  if (terms.isEmpty) {
+    final list = <Term>[];
+    final seenIds = <String>{};
+    if (resolvedEnrollmentYear != null) {
+      for (var y = maxYear; y >= resolvedEnrollmentYear; y--) {
+        if (y < maxYear || maxSemester >= 2) {
+          final id = '$y-${y + 1}-2';
+          if (seenIds.add(id)) {
+            list.add(
+              Term(id: id, name: '$y-${y + 1} 第2学期', year: y, semester: 2),
+            );
+          }
+        }
+        final id1 = '$y-${y + 1}-1';
+        if (seenIds.add(id1)) {
+          list.add(
+            Term(id: id1, name: '$y-${y + 1} 第1学期', year: y, semester: 1),
+          );
+        }
+      }
+    } else if (futureSemesters > 0) {
+      // 未知入学年份且原始列表为空时，至少提供当前学期 + 未来学期
+      final curSem = baseMaxSemester > 2
+          ? 2
+          : (baseMaxSemester < 1 ? 1 : baseMaxSemester);
+      final curId = '$baseMaxYear-${baseMaxYear + 1}-$curSem';
+      if (seenIds.add(curId)) {
+        list.add(
+          Term(
+            id: curId,
+            name: '$baseMaxYear-${baseMaxYear + 1} 第$curSem学期',
+            year: baseMaxYear,
+            semester: curSem,
+          ),
+        );
+      }
+      appendFutureTermsIfNeeded(list, seenIds);
+    }
     if (currentTermId != null &&
         currentTermId.isNotEmpty &&
-        !list.any((t) => t.id == currentTermId)) {
+        seenIds.add(currentTermId)) {
       final parsed = parseTerm(currentTermId);
       list.add(parsed ?? Term(id: currentTermId, name: currentTermId));
     }
@@ -230,10 +352,13 @@ List<Term> filterTerms({
     result.add(term);
   }
 
+  // 补齐未来学期（防止教务下拉框尚未提前挂出新学期选项）
+  appendFutureTermsIfNeeded(result, seenIds);
+
   // 保证当前选中学期在列表中（如果原 terms 中不存在）
   if (currentTermId != null &&
       currentTermId.isNotEmpty &&
-      !seenIds.contains(currentTermId)) {
+      seenIds.add(currentTermId)) {
     final parsed = parseTerm(currentTermId);
     result.add(parsed ?? Term(id: currentTermId, name: currentTermId));
   }

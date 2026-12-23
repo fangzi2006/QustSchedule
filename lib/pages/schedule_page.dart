@@ -38,12 +38,14 @@ import '../widgets/course_editor_sheet.dart';
 import '../widgets/course_tile.dart';
 import '../widgets/floating_dock.dart';
 import '../widgets/overlap_and_conflict_sheets.dart';
+import '../widgets/schedule_grid_shared.dart';
 import '../widgets/status_popup.dart';
 import '../widgets/tactile_button.dart';
 import '../widgets/week_pager.dart';
 import 'appearance_sheet.dart';
 import 'reschedule_page.dart';
 import 'school_address_page.dart';
+import 'term_schedule_page.dart';
 import 'timetable_list_page.dart';
 import 'update_dialog.dart';
 
@@ -493,6 +495,12 @@ class _MoreMenu extends StatelessWidget {
       },
       items: <AppMenuItem<String>>[
         const AppMenuItem<String>(
+          value: 'other_terms',
+          label: '其他学期课表',
+          icon: Icons.calendar_month_rounded,
+        ),
+        const AppMenuItem<String>.divider(),
+        const AppMenuItem<String>(
           value: 'calibrate',
           label: '校准当前周次',
           icon: Icons.event_repeat_rounded,
@@ -564,6 +572,12 @@ class _MoreMenu extends StatelessWidget {
       onSelected: (value) {
         if (!pageContext.mounted) return;
         switch (value) {
+          case 'other_terms':
+            Navigator.of(pageContext).push(
+              MaterialPageRoute<void>(
+                builder: (_) => TermSchedulePage(model: model),
+              ),
+            );
           case 'calibrate':
             showCalibrateSheet(pageContext, model);
           case 'timetables':
@@ -1117,7 +1131,7 @@ class _WeekPagerState extends State<_WeekPager> {
     ResolvedWeekView resolved,
     CourseBlockLayoutSnapshot snapshot,
   ) {
-    final placements = _computeWeekBlockPlacements(
+    final placements = computeWeekBlockPlacements(
       resolved,
       rows: snapshot.rows,
       rowHeight: snapshot.rowHeight,
@@ -1125,7 +1139,7 @@ class _WeekPagerState extends State<_WeekPager> {
     return <_PrewarmBlockSpec>[
       for (final p in placements)
         _PrewarmBlockSpec(
-          entry: _asBlockEntry(p.item),
+          entry: scheduleBlockEntryFromResolved(p.item),
           outerHeight: p.outerHeight,
           coveredTopInset: p.tuckTop,
           coveredBottomInset: p.tuckBottom,
@@ -1405,18 +1419,14 @@ class _WeekView extends StatelessWidget {
   final ValueChanged<double>? onEffectiveCellHeightChanged;
 
   /// 时间列宽度：只放 `08:00` 这种 5 个字符，34 刚好。
-  /// 整列套 `FittedBox(scaleDown)` 兜底：窄了或系统字号放大时整体缩小，不会折行。
-  static const double timeColumnWidth = 34;
+  static const double timeColumnWidth = kScheduleTimeColumnWidth;
 
-  /// 计算「自动铺满一屏」模式下的单节行高：
-  /// 按 Dock 上边缘以上的真实可用净空均分并向下取整，避免亚像素溢出触发滚动；
-  /// 极端矮屏下保底为 [minCellHeight]，自然降级为可滚动视图。
-  static double _computeAutoFitRowHeight(double clearHeight, int rows) {
-    if (rows <= 0 || !clearHeight.isFinite || clearHeight <= 0) {
-      return minCellHeight;
-    }
-    return math.max(minCellHeight, (clearHeight / rows).floorToDouble());
-  }
+  static double _computeAutoFitRowHeight(double clearHeight, int rows) =>
+      computeAutoFitScheduleRowHeight(
+        clearHeight,
+        rows,
+        minHeight: minCellHeight,
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -1505,7 +1515,14 @@ class _WeekView extends StatelessWidget {
                   gridHeight: gridHeight,
                   timeColumnWidth: timeColumnWidth,
                   resolved: resolved,
-                  timeLabels: _buildTimeLabels(context, rows, rowHeight),
+                  timeLabels: buildScheduleTimeLabels(
+                    context,
+                    rows: rows,
+                    rowHeight: rowHeight,
+                    timeColumnWidth: timeColumnWidth,
+                    startLabelOf: model.scheduleState.startLabelOf,
+                    endLabelOf: model.scheduleState.endLabelOf,
+                  ),
                   courseBlocks: _buildClusterBlocks(
                     context,
                     resolved,
@@ -1551,93 +1568,6 @@ class _WeekView extends StatelessWidget {
     );
   }
 
-  /// 左侧时间轴：一节一行，三行居中——节数（大字）、开始时间、结束时间。
-  ///
-  /// 表头不写"节"字：第一列的意思从这三行字里一眼就能看出来，
-  /// 多一个标签只是占掉一行高度。
-  List<Widget> _buildTimeLabels(
-    BuildContext context,
-    int rows,
-    double rowHeight,
-  ) {
-    final theme = Theme.of(context);
-    final periodStyle = TextStyle(
-      fontSize: 14,
-      height: 1.1,
-      fontWeight: FontWeight.w600,
-      color: theme.colorScheme.onSurface,
-    );
-    final clockStyle = TextStyle(
-      fontSize: 10,
-      height: 1.25,
-      color: AppColors.of(context).timeAxisText,
-    );
-    final widgets = <Widget>[];
-    for (var period = 1; period <= rows; period++) {
-      final start = model.scheduleState.startLabelOf(period);
-      final end = model.scheduleState.endLabelOf(period);
-      widgets.add(
-        Positioned(
-          left: 0,
-          top: (period - 1) * rowHeight,
-          width: timeColumnWidth,
-          height: rowHeight,
-          // 整列套 scaleDown 兜底：格子高度调到最小（56）又赶上系统字号放大时，
-          // 节数会在这个 34px 宽的列里折成两行（实测 40px 高），三行加起来
-          // 就比行高高出零点几像素——调试模式下就是一条黄黑溢出条纹。
-          // 缩放而不是折行：时间轴的每一节必须正好占一行。
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: <Widget>[
-                Text('$period', style: periodStyle),
-                if (start.isNotEmpty) _clock(start, clockStyle),
-                if (end.isNotEmpty) _clock(end, clockStyle),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-    return widgets;
-  }
-
-  /// 时刻一行放得下就原样，放不下（超大系统字号 / 等宽字体）就整体缩一点。
-  ///
-  /// 整列已经套了 `FittedBox`，这里的子项拿到的宽度无界、不会折行，
-  /// 所以只需保持单行，具体缩放交给外层统一处理。
-  static Widget _clock(String text, TextStyle style) =>
-      Text(text, maxLines: 1, softWrap: false, style: style);
-
-  /// 找出 [periods]（已升序）中最长的连续节次区间 `(start, end)`，
-  /// 用于部分被遮挡的底层课程在露出的空间内清晰展示真实课程卡与标题。
-  static (int, int) _largestContiguousSpan(List<int> periods) {
-    var bestStart = periods.first;
-    var bestEnd = periods.first;
-    var curStart = periods.first;
-    var curEnd = periods.first;
-    for (var i = 1; i < periods.length; i++) {
-      final p = periods[i];
-      if (p == curEnd + 1) {
-        curEnd = p;
-      } else {
-        if (curEnd - curStart > bestEnd - bestStart) {
-          bestStart = curStart;
-          bestEnd = curEnd;
-        }
-        curStart = p;
-        curEnd = p;
-      }
-    }
-    if (curEnd - curStart > bestEnd - bestStart) {
-      bestStart = curStart;
-      bestEnd = curEnd;
-    }
-    return (bestStart, bestEnd);
-  }
-
   List<Widget> _buildClusterBlocks(
     BuildContext context,
     ResolvedWeekView resolved,
@@ -1647,7 +1577,7 @@ class _WeekView extends StatelessWidget {
   ) {
     final blocks = <Widget>[];
     final cellWidth = math.max(24.0, dayWidth - 4);
-    final placements = _computeWeekBlockPlacements(
+    final placements = computeWeekBlockPlacements(
       resolved,
       rows: rows,
       rowHeight: rowHeight,
@@ -1664,7 +1594,7 @@ class _WeekView extends StatelessWidget {
           width: cellWidth,
           height: p.outerHeight,
           child: CourseBlock(
-            entry: _asBlockEntry(item),
+            entry: scheduleBlockEntryFromResolved(item),
             width: cellWidth,
             height: p.outerHeight,
             showTeacher: model.prefs.showTeacher,
@@ -1821,18 +1751,6 @@ class _UnplacedExamsBanner extends StatelessWidget {
   }
 }
 
-ScheduleEntry _asBlockEntry(ResolvedCourseItem item) => ScheduleEntry(
-  id: item.instanceId,
-  name: item.name,
-  teacher: item.teacher.isEmpty ? null : item.teacher,
-  location: item.location.isEmpty ? null : item.location,
-  day: item.day,
-  startPeriod: item.startPeriod,
-  endPeriod: item.endPeriod,
-  weeks: item.originalWeeks,
-  details: item.details,
-);
-
 /// 网格交互层：支持轻触空白格浮现虚线 `+` 预选框，再次点击即带坐标打开添加课程。
 class _InteractiveGridBody extends StatefulWidget {
   const _InteractiveGridBody({
@@ -1922,10 +1840,11 @@ class _InteractiveGridBodyState extends State<_InteractiveGridBody> {
               onTapUp: _onGridTapUp,
               child: RepaintBoundary(
                 child: CustomPaint(
-                  painter: _GridPainter(
+                  painter: ScheduleGridPainter(
                     rows: widget.rows,
                     rowHeight: widget.rowHeight,
                     lineColor: AppColors.of(context).gridLine,
+                    timeColumnWidth: widget.timeColumnWidth,
                   ),
                 ),
               ),
@@ -2198,46 +2117,6 @@ class _DayHeader extends StatelessWidget {
       a.year == b.year && a.month == b.month && a.day == b.day;
 }
 
-class _GridPainter extends CustomPainter {
-  _GridPainter({
-    required this.rows,
-    required this.rowHeight,
-    required this.lineColor,
-  });
-
-  final int rows;
-  final double rowHeight;
-  final Color lineColor;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = lineColor
-      ..strokeWidth = 0.5;
-    for (var row = 0; row <= rows; row++) {
-      final y = row * rowHeight;
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
-    }
-    // 时间列右侧 + 7 天分界
-    final dayWidth = (size.width - _WeekView.timeColumnWidth) / 7;
-    for (var column = 0; column <= 7; column++) {
-      final x = _WeekView.timeColumnWidth + column * dayWidth;
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
-    }
-    canvas.drawLine(
-      Offset(_WeekView.timeColumnWidth, 0),
-      Offset(_WeekView.timeColumnWidth, size.height),
-      paint..strokeWidth = 1,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _GridPainter oldDelegate) =>
-      oldDelegate.rows != rows ||
-      oldDelegate.rowHeight != rowHeight ||
-      oldDelegate.lineColor != lineColor;
-}
-
 class _EmptyWeek extends StatelessWidget {
   const _EmptyWeek({
     required this.model,
@@ -2342,288 +2221,8 @@ class _ScheduleRemarks extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!model.showScheduleRemarksSection) return const SizedBox.shrink();
-    final remarks = model.scheduleState.scheduleRemarks;
-    final practical = remarks.where((r) => r.practical).toList();
-    final others = remarks.where((r) => !r.practical).toList();
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(16, 18, 16, 22),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Icon(
-                Icons.sticky_note_2_outlined,
-                size: 17,
-                color: scheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 6),
-              Text(
-                '备注',
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: scheme.onSurface,
-                ),
-              ),
-            ],
-          ),
-          if (practical.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 14),
-            _RemarkGroup(
-              title: '实践课程',
-              remarks: practical,
-              accent: scheme.primary,
-            ),
-          ],
-          if (others.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 16),
-            _RemarkGroup(
-              title: '其他课程',
-              remarks: others,
-              accent: scheme.onSurfaceVariant,
-            ),
-          ],
-        ],
-      ),
-    );
+    return ScheduleRemarksSection(remarks: model.scheduleState.scheduleRemarks);
   }
-}
-
-class _RemarkGroup extends StatelessWidget {
-  const _RemarkGroup({
-    required this.title,
-    required this.remarks,
-    required this.accent,
-  });
-
-  final String title;
-  final List<ScheduleRemark> remarks;
-  final Color accent;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        // 分组小标签：淡色底 + 同色字，比一行灰字清楚。
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-          decoration: BoxDecoration(
-            color: accent.withValues(alpha: 0.10),
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Text(
-            title,
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: accent,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        for (final remark in remarks) _RemarkCard(remark: remark),
-      ],
-    );
-  }
-}
-
-class _RemarkCard extends StatelessWidget {
-  const _RemarkCard({required this.remark});
-
-  final ScheduleRemark remark;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    // 主行：sjkcgs（教务网页显示的字段）；为空则退回课程名。
-    final main = remark.content.isNotEmpty
-        ? remark.content
-        : (remark.courseName ?? '');
-    // 次行：课程名（与主行不重复时）/ 教师 / 周次 / 地点。
-    final sub = <String>[
-      if (remark.courseName != null && remark.courseName != main)
-        remark.courseName!,
-      if (remark.teacher != null) remark.teacher!,
-      if (remark.weeks != null) remark.weeks!,
-      if (remark.location != null) remark.location!,
-    ];
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLowest,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.7)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          if (main.isNotEmpty)
-            Text(
-              main,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: scheme.onSurface,
-              ),
-            ),
-          if (sub.isNotEmpty) ...<Widget>[
-            if (main.isNotEmpty) const SizedBox(height: 5),
-            Text(
-              sub.join(' · '),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _WeekBlockPlacement {
-  const _WeekBlockPlacement({
-    required this.cluster,
-    required this.item,
-    required this.day,
-    required this.top,
-    required this.outerHeight,
-    required this.tuckTop,
-    required this.tuckBottom,
-    required this.coveredBelow,
-    required this.overlapAtBottom,
-    required this.hasSyncConflict,
-    required this.isCoveredByAbove,
-  });
-
-  final OverlapCluster cluster;
-  final ResolvedCourseItem item;
-  final int day;
-  final double top;
-  final double outerHeight;
-  final double tuckTop;
-  final double tuckBottom;
-  final List<ResolvedCourseItem> coveredBelow;
-  final bool overlapAtBottom;
-  final bool hasSyncConflict;
-  final bool isCoveredByAbove;
-}
-
-/// 课表渲染与邻周预热共用的单周可见卡片几何求解器，保证两者 100% 同构。
-List<_WeekBlockPlacement> _computeWeekBlockPlacements(
-  ResolvedWeekView resolved, {
-  required int rows,
-  required double rowHeight,
-}) {
-  final placements = <_WeekBlockPlacement>[];
-  for (var day = 1; day <= 7; day++) {
-    final clusters = resolved.clustersByDay[day];
-    if (clusters == null) continue;
-    for (final cluster in clusters) {
-      final List<ResolvedCourseItem> ordered;
-      if (cluster.items.length == 1) {
-        ordered = cluster.items;
-      } else {
-        // 将与置顶课互不重叠的课程自动提升到顶层，避免链式交错（如 C:1-2、B:2-5、A:3-5
-        // 置顶 A 时）把完全没被 A 遮挡的 C 误藏到阴影底卡里。
-        final topLayer = <ResolvedCourseItem>[cluster.pinnedItem];
-        final lowerLayer = <ResolvedCourseItem>[];
-        for (final item in cluster.items) {
-          if (item.instanceId == cluster.pinnedItem.instanceId) continue;
-          final hitsTop = topLayer.any(
-            (t) =>
-                item.startPeriod <= t.endPeriod &&
-                item.endPeriod >= t.startPeriod,
-          );
-          if (!hitsTop) {
-            topLayer.add(item);
-          } else {
-            lowerLayer.add(item);
-          }
-        }
-        // Z 序自底向上绘制：底层先画，顶层最后画并自然盖在底层上方。
-        ordered = <ResolvedCourseItem>[...lowerLayer.reversed, ...topLayer];
-      }
-
-      for (var z = 0; z < ordered.length; z++) {
-        final item = ordered[z];
-        final start = item.startPeriod < 1 ? 1 : item.startPeriod;
-        if (start > rows) continue;
-        final end = item.endPeriod > rows ? rows : item.endPeriod;
-        if (end < start) continue;
-
-        final single = ordered.length == 1;
-        final above = single
-            ? const <ResolvedCourseItem>[]
-            : ordered.sublist(z + 1);
-        final below = single
-            ? const <ResolvedCourseItem>[]
-            : ordered.sublist(0, z);
-        final int visStart;
-        final int visEnd;
-        final bool isPartiallyCovered;
-        if (above.isEmpty) {
-          isPartiallyCovered = false;
-          visStart = start;
-          visEnd = end;
-        } else {
-          final exposedPeriods = <int>[
-            for (var p = start; p <= end; p++)
-              if (!above.any((a) => p >= a.startPeriod && p <= a.endPeriod)) p,
-          ];
-          if (exposedPeriods.isEmpty) continue;
-          isPartiallyCovered = exposedPeriods.length < (end - start + 1);
-          (visStart, visEnd) = isPartiallyCovered
-              ? _WeekView._largestContiguousSpan(exposedPeriods)
-              : (start, end);
-        }
-
-        // 部分被盖住的底层课：以课程本身真实色彩渲染在露出节次里，
-        // 被遮挡一侧向盖住它的卡片下方探入 14dp（越过上方卡片 8dp 圆角）并展平圆角，
-        // 同时内缩文字区域，消除衔接处双圆角夹缝且保证文字完整可读。
-        final tuckTop = isPartiallyCovered && visStart > start ? 14.0 : 0.0;
-        final tuckBottom = isPartiallyCovered && visEnd < end ? 14.0 : 0.0;
-        final top = (visStart - 1) * rowHeight + 2 - tuckTop;
-        final rawHeight =
-            (visEnd - visStart + 1) * rowHeight - 4 + tuckTop + tuckBottom;
-        final outerHeight = rawHeight < 26 ? 26.0 : rawHeight;
-
-        final coveredBelow = <ResolvedCourseItem>[
-          for (final b in below)
-            if (b.startPeriod <= end && b.endPeriod >= start) b,
-        ];
-        final overlapAtBottom = coveredBelow.any((b) => b.endPeriod >= end);
-        final hasSyncConflict =
-            item.hasSyncConflict || coveredBelow.any((b) => b.hasSyncConflict);
-        final isCoveredByAbove = above.any(
-          (a) => a.startPeriod <= end && a.endPeriod >= start,
-        );
-
-        placements.add(
-          _WeekBlockPlacement(
-            cluster: cluster,
-            item: item,
-            day: day,
-            top: top,
-            outerHeight: outerHeight,
-            tuckTop: tuckTop,
-            tuckBottom: tuckBottom,
-            coveredBelow: coveredBelow,
-            overlapAtBottom: overlapAtBottom,
-            hasSyncConflict: hasSyncConflict,
-            isCoveredByAbove: isCoveredByAbove,
-          ),
-        );
-      }
-    }
-  }
-  return placements;
 }
 
 class _PrewarmBlockSpec {

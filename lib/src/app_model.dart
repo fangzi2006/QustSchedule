@@ -35,6 +35,8 @@ import 'state/hint_notice_controller.dart';
 import 'state/preferences_controller.dart';
 import 'state/schedule_controller.dart';
 import 'state/schedule_overlay_controller.dart';
+import 'state/term_schedule_controller.dart';
+import 'term_schedule_cache.dart';
 import 'updater/update_flow_controller.dart';
 import 'updater/update_models.dart';
 import 'updater/update_service.dart';
@@ -45,6 +47,7 @@ export 'state/hint_notice_controller.dart' show HintNoticeController, HintScope;
 export 'state/preferences_controller.dart';
 export 'state/schedule_controller.dart' show ScheduleController, WeekNotifier;
 export 'state/schedule_overlay_controller.dart';
+export 'state/term_schedule_controller.dart';
 
 enum AppStatus {
   /// 启动中：读快照、试探会话。
@@ -80,6 +83,7 @@ class AppModel {
     CredentialStore? credentials,
     Preferences? preferences,
     ScheduleCache? scheduleCache,
+    TermScheduleCache? termScheduleCache,
     ScheduleOverlayStore? overlayStore,
     ExamCache? examCache,
     GradesCache? gradesCache,
@@ -91,6 +95,7 @@ class AppModel {
   }) : _repositoryReady = repository != null,
        _preferencesReady = preferences != null,
        _cacheReady = scheduleCache != null,
+       _termScheduleCacheReady = termScheduleCache != null,
        _overlayStoreReady = overlayStore != null,
        _examCacheReady = examCache != null,
        _gradesCacheReady = gradesCache != null,
@@ -143,11 +148,18 @@ class AppModel {
       hints: hints,
       academicService: academicService,
     );
+    termSchedule = TermScheduleController(
+      service: session.service,
+      cache: termScheduleCache ?? LateTermScheduleCache(),
+    );
 
     // 单向数据流协调接线（零控制器间双向闭包依赖）。
     scheduleState.addListener(_syncAcademicFromSchedule);
     academic.currentTermExamsNotifier.addListener(_syncExamsToSchedule);
     academic.fetchedTermsNotifier.addListener(_syncFetchedTermsToSchedule);
+    termSchedule.fetchedTermsNotifier.addListener(
+      _syncTermScheduleFetchedTermsToSchedule,
+    );
     prefs.appearanceNotifier.addListener(scheduleState.syncExamWeekBound);
     prefs.prefsNotifier.addListener(_syncUpdateProxyFromPrefs);
 
@@ -171,6 +183,7 @@ class AppModel {
   final bool _repositoryReady;
   final bool _preferencesReady;
   final bool _cacheReady;
+  final bool _termScheduleCacheReady;
   final bool _overlayStoreReady;
   final bool _examCacheReady;
   final bool _gradesCacheReady;
@@ -202,6 +215,9 @@ class AppModel {
 
   /// 学业考试成绩控制器。
   late final AcademicController academic;
+
+  /// 其他学期课表只读查询控制器。
+  late final TermScheduleController termSchedule;
 
   /// 顶层页面路由监听源：仅在页面切换条件、登录提示、验证码刷新或错误码变化时通知。
   final _AppRouteNotifier _routeNotifier = _AppRouteNotifier();
@@ -244,7 +260,21 @@ class AppModel {
       termId: scheduleState.termId,
       terms: scheduleState.terms,
     );
+    termSchedule.syncScheduleContext(
+      schoolBaseUrl: session.schoolBaseUrl,
+      currentTermId: scheduleState.termId,
+      currentSchedule: scheduleState.schedule,
+      terms: scheduleState.terms,
+    );
     _syncExamsToSchedule();
+  }
+
+  void _syncTermScheduleFetchedTermsToSchedule() {
+    if (_disposed) return;
+    final terms = termSchedule.fetchedTermsNotifier.value;
+    if (terms != null) {
+      scheduleState.setTerms(terms, notify: false);
+    }
   }
 
   void _syncExamsToSchedule() {
@@ -361,7 +391,8 @@ class AppModel {
           !_cacheReady ||
           !_examCacheReady ||
           !_gradesCacheReady ||
-          (!_overlayStoreReady && supportDirectoryLoader != null);
+          ((!_overlayStoreReady || !_termScheduleCacheReady) &&
+              supportDirectoryLoader != null);
       final supportDir = needsSupportDir
           ? await (supportDirectoryLoader ?? getApplicationSupportDirectory)()
           : null;
@@ -380,6 +411,10 @@ class AppModel {
       final cacheFuture = _cacheReady
           ? null
           : FileScheduleCache.open(directory: supportDir);
+      final termScheduleCacheFuture =
+          _termScheduleCacheReady || !needsSupportDir
+          ? null
+          : FileTermScheduleCache.open(directory: supportDir);
       final overlayStoreFuture = _overlayStoreReady || !needsSupportDir
           ? null
           : FileScheduleOverlayStore.open(directory: supportDir);
@@ -392,6 +427,9 @@ class AppModel {
 
       if (sessionFuture != null) session.rebindRepository(await sessionFuture);
       if (cacheFuture != null) scheduleState.rebindCache(await cacheFuture);
+      if (termScheduleCacheFuture != null) {
+        termSchedule.rebindCache(await termScheduleCacheFuture);
+      }
       if (overlayStoreFuture != null) {
         scheduleOverlay.rebindStore(await overlayStoreFuture);
       }
@@ -1007,6 +1045,7 @@ class AppModel {
         session.setCaptcha(null);
         if (switchedSchool) {
           academic.resetOnSignOut();
+          termSchedule.clearForSchoolReset();
           unawaited(scheduleState.scheduleCache.clear());
         }
         if (state.studentName.isNotEmpty) {
@@ -1118,6 +1157,7 @@ class AppModel {
       scheduleState.clearForSchoolReset();
       scheduleOverlay.resetMemoryOnly();
       academic.resetOnSignOut();
+      termSchedule.clearForSchoolReset();
       hints.clearGlobalHint();
       hints.clearScheduleHint();
       unawaited(prefs.raw.setCurrentSchool(baseUrl));
@@ -1286,6 +1326,9 @@ class AppModel {
         : (academic.academicNeedsRelogin &&
               (academic.academicError?.isNotEmpty ?? false))
         ? academic.academicError!
+        : (termSchedule.needsRelogin &&
+              (termSchedule.error?.isNotEmpty ?? false))
+        ? termSchedule.error!
         : '会话已过期，请重新登录';
     session.setPendingSchoolSwitchUrl(null);
     session.setCaptchaSchoolSwitch(null);
@@ -1298,6 +1341,7 @@ class AppModel {
     _resetAuthFlight();
     hints.clearHint();
     academic.resetOnSignOut();
+    termSchedule.resetOnSignOut();
     await session.signOutReset();
     if (_disposed) return;
     scheduleState.resetOnSignOut();
@@ -1459,10 +1503,14 @@ class AppModel {
     scheduleState.removeListener(_syncAcademicFromSchedule);
     academic.currentTermExamsNotifier.removeListener(_syncExamsToSchedule);
     academic.fetchedTermsNotifier.removeListener(_syncFetchedTermsToSchedule);
+    termSchedule.fetchedTermsNotifier.removeListener(
+      _syncTermScheduleFetchedTermsToSchedule,
+    );
     prefs.appearanceNotifier.removeListener(scheduleState.syncExamWeekBound);
     prefs.prefsNotifier.removeListener(_syncUpdateProxyFromPrefs);
     hints.dispose();
     academic.dispose();
+    termSchedule.dispose();
     scheduleState.dispose();
     scheduleOverlay.dispose();
     prefs.dispose();
