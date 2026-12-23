@@ -24,6 +24,16 @@ import 'support/fake_reminder_gateway.dart';
 import 'support/fake_widget_gateway.dart';
 import 'support/widget_test_helpers.dart';
 
+Future<void> _waitUntil(
+  bool Function() condition, {
+  Duration timeout = const Duration(seconds: 3),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!condition() && DateTime.now().isBefore(deadline)) {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
 void main() {
   group('DiagnosticModels 脱敏红线与快照采集', () {
     test('redactSensitiveText 与 redactSensitiveMap 遮蔽密码、Cookie 值与 token', () {
@@ -178,7 +188,7 @@ void main() {
         StateError('boom'),
       );
       expect(ctrl.hasPendingAutoFlush, isTrue);
-      await Future<void>.delayed(const Duration(milliseconds: 80));
+      await _waitUntil(() => !ctrl.hasPendingAutoFlush && logFile.existsSync());
 
       expect(ctrl.hasPendingAutoFlush, isFalse);
       expect(logFile.existsSync(), isTrue);
@@ -210,7 +220,7 @@ void main() {
       expect(ctrl.hasPendingAutoFlush, isTrue);
 
       await ctrl.bindDirectory(dir);
-      await Future<void>.delayed(const Duration(milliseconds: 80));
+      await _waitUntil(() => !ctrl.hasPendingAutoFlush && logFile.existsSync());
 
       expect(logFile.existsSync(), isTrue);
       final persisted =
@@ -239,7 +249,7 @@ void main() {
 
       await ctrl.bindDirectory(dir);
       ctrl.record(DiagnosticCategory.app, 'dbg_info');
-      await Future<void>.delayed(const Duration(milliseconds: 80));
+      await _waitUntil(() => !ctrl.hasPendingAutoFlush && logFile.existsSync());
 
       expect(logFile.existsSync(), isTrue);
     });
@@ -379,10 +389,16 @@ void main() {
       await tester.tap(find.text('导出'));
       await tester.pumpAndSettle();
 
-      await tester.runAsync(() async {
-        await tester.tap(find.text('保存为文件'));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
+      await tester.tap(find.text('保存为文件'));
+      await tester.pump();
+      // 交替推进真实 OS 文件 I/O 与 FakeAsync 微任务队列，直到导出并复制路径完成。
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (copiedText == null && DateTime.now().isBefore(deadline)) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
