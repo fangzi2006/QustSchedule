@@ -877,7 +877,7 @@ void main() {
       expect(CourseBlock.debugBlockPlanSolveCountForTest, baseline + 2);
     });
 
-    testWidgets('课程详情弹窗改用单层 SelectionArea 与纯 Text：仅字段值可选中复制，大量扩展字段可正常滚动与长按选字', (
+    testWidgets('课程详情弹窗入场零 SelectionArea/ProcessText 开销，落稳后仅字段值可选中复制且可正常滚动', (
       tester,
     ) async {
       final longDetails = <ScheduleDetail>[
@@ -901,15 +901,43 @@ void main() {
           ),
         ],
       );
+      var processTextQueryCount = 0;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.processText,
+        (call) async {
+          if (call.method == 'ProcessText.queryTextActions') {
+            processTextQueryCount++;
+          }
+          return const <String, String>{};
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.processText,
+          null,
+        ),
+      );
+
       final model = buildModel();
       model.hydrateForTest(schedule: schedule, week: 1);
       await tester.pumpWidget(wrap(SchedulePage(model: model)));
       await tester.pumpAndSettle();
 
       await tester.tap(find.byType(CourseBlock).first);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
 
       final sheet = find.byType(BottomSheet);
+      expect(sheet, findsOneWidget);
+      // 滑入动画进行期间不挂载 SelectionArea，也不触发 ProcessText 通道查询。
+      expect(
+        find.descendant(of: sheet, matching: find.byType(SelectionArea)),
+        findsNothing,
+      );
+      expect(processTextQueryCount, 0);
+
+      await tester.pumpAndSettle();
+
       expect(
         find.descendant(of: sheet, matching: find.byType(SelectableText)),
         findsNothing,
@@ -929,6 +957,11 @@ void main() {
         matching: find.text('1-2 周'),
       );
 
+      expect(
+        find.ancestor(of: headerTitle, matching: find.byType(SelectionArea)),
+        findsNothing,
+      );
+
       SelectionContainer nearestSelectionContainer(Finder target) => tester
           .widgetList<SelectionContainer>(
             find.ancestor(
@@ -938,7 +971,6 @@ void main() {
           )
           .first;
 
-      expect(nearestSelectionContainer(headerTitle).registrar, isNull);
       expect(nearestSelectionContainer(weekLabel).registrar, isNull);
       expect(nearestSelectionContainer(weekValue).registrar, isNotNull);
 

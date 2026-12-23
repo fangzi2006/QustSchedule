@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:zf_academic/zf_academic.dart';
 
 import '../src/app_model.dart';
+import '../src/route_settled.dart' show RouteSettledStateMixin;
 import '../src/schedule_engine/projection_engine.dart';
 import '../src/schedule_engine/schedule_overlay.dart';
 import '../src/term_calendar.dart';
@@ -226,22 +227,22 @@ class _CourseDetailSheet extends StatelessWidget {
       if (showEntryId) ('课程 ID', entry.id),
     ];
 
-    return SelectionArea(
-      child: ScrollableBottomSheetFrame(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            _CourseDetailHeader(
-              name: entry.name,
-              startPeriod: entry.startPeriod,
-              endPeriod: entry.endPeriod,
-              color: color,
-            ),
-            const SizedBox(height: 16),
-            _CourseDetailRows(rows: rows, rowBottomGap: 10),
-          ],
-        ),
+    return ScrollableBottomSheetFrame(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _CourseDetailHeader(
+            name: entry.name,
+            startPeriod: entry.startPeriod,
+            endPeriod: entry.endPeriod,
+            color: color,
+          ),
+          const SizedBox(height: 16),
+          _DeferredSelectionArea(
+            child: _CourseDetailRows(rows: rows, rowBottomGap: 10),
+          ),
+        ],
       ),
     );
   }
@@ -270,117 +271,118 @@ class _GroupedCourseDetailSheet extends StatelessWidget {
       for (final detail in course.details) (detail.label, detail.value),
     ];
 
-    return SelectionArea(
-      child: ScrollableBottomSheetFrame(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            SelectionContainer.disabled(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: color.background,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: color.border),
-                ),
-                child: Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Text(
-                        course.name,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          color: color.foreground,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    if (course.examMethod.isNotEmpty) ...<Widget>[
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: color.foreground.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(AppRadius.micro),
-                        ),
-                        child: Text(
-                          course.examMethod,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: color.foreground,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+    return ScrollableBottomSheetFrame(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: color.background,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: color.border),
             ),
-            const SizedBox(height: 16),
-            _CourseDetailRows(rows: rows, rowBottomGap: 9),
-            if (course.slots.isNotEmpty) ...<Widget>[
-              const SizedBox(height: 6),
-              SelectionContainer.disabled(
-                child: Text(
-                  '上课安排（共 ${course.slots.length} 段）',
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              for (final slot in course.slots)
-                Container(
-                  width: double.infinity,
-                  margin: const EdgeInsets.only(bottom: 6),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: scheme.surfaceContainerLowest,
-                    borderRadius: BorderRadius.circular(AppRadius.small),
-                    border: Border.all(
-                      color: scheme.outlineVariant.withValues(alpha: 0.6),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    course.name,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: color.foreground,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        '周${kDayLabels[slot.day - 1]} 第 ${slot.startPeriod}-${slot.endPeriod} 节'
-                        '${slot.weeksLabel.isNotEmpty ? ' · ${slot.weeksLabel}' : ''}',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                          color: scheme.onSurface,
+                ),
+                if (course.examMethod.isNotEmpty) ...<Widget>[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: color.foreground.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(AppRadius.micro),
+                    ),
+                    child: Text(
+                      course.examMethod,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: color.foreground,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          _DeferredSelectionArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                _CourseDetailRows(rows: rows, rowBottomGap: 9),
+                if (course.slots.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 6),
+                  SelectionContainer.disabled(
+                    child: Text(
+                      '上课安排（共 ${course.slots.length} 段）',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  for (final slot in course.slots)
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerLowest,
+                        borderRadius: BorderRadius.circular(AppRadius.small),
+                        border: Border.all(
+                          color: scheme.outlineVariant.withValues(alpha: 0.6),
                         ),
                       ),
-                      if (slot.location.isNotEmpty ||
-                          slot.teacher.isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 3),
-                        Text(
-                          <String>[
-                            if (slot.location.isNotEmpty) slot.location,
-                            if (slot.teacher.isNotEmpty) slot.teacher,
-                          ].join(' · '),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '周${kDayLabels[slot.day - 1]} 第 ${slot.startPeriod}-${slot.endPeriod} 节'
+                            '${slot.weeksLabel.isNotEmpty ? ' · ${slot.weeksLabel}' : ''}',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurface,
+                            ),
                           ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-            ],
-          ],
-        ),
+                          if (slot.location.isNotEmpty ||
+                              slot.teacher.isNotEmpty) ...<Widget>[
+                            const SizedBox(height: 3),
+                            Text(
+                              <String>[
+                                if (slot.location.isNotEmpty) slot.location,
+                                if (slot.teacher.isNotEmpty) slot.teacher,
+                              ].join(' · '),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -589,171 +591,158 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
         (detail.label, detail.value),
     ];
 
-    return SelectionArea(
-      child: ScrollableBottomSheetFrame(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            _CourseDetailHeader(
-              name: item.name,
-              startPeriod: item.startPeriod,
-              endPeriod: item.endPeriod,
-              color: color,
-            ),
-            if (item.hasSyncConflict) ...<Widget>[
-              const SizedBox(height: 10),
-              SelectionContainer.disabled(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colors.warningBannerBg,
-                    borderRadius: BorderRadius.circular(AppRadius.medium),
-                    border: Border.all(color: colors.warningBannerBorder),
-                  ),
-                  child: Row(
-                    children: <Widget>[
-                      Icon(
-                        Icons.sync_problem_rounded,
-                        size: 18,
-                        color: colors.onWarningBanner,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          item.syncConflict!.summary,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colors.onWarningBanner,
-                          ),
-                        ),
-                      ),
-                      TactileActionButton(
-                        variant: TactileActionVariant.text,
-                        onPressed: () {
-                          Navigator.of(context).pop();
-                          showSyncConflictCenterSheet(context, model: model);
-                        },
-                        label: const Text('处理'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-            if (item.overrideSummary.isNotEmpty) ...<Widget>[
-              const SizedBox(height: 10),
-              SelectionContainer.disabled(
-                child: Row(
-                  children: <Widget>[
-                    Icon(
-                      Icons.edit_note_rounded,
-                      size: 16,
-                      color: theme.colorScheme.primary,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        item.overrideSummary,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.primary,
-                        ),
-                      ),
-                    ),
-                    if (item.lessonPatchId != null ||
-                        item.coursePatchId != null)
-                      TextButton(
-                        onPressed: () => _restore(context),
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        child: const Text('还原'),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-            const SizedBox(height: 14),
-            _CourseDetailRows(rows: rows, rowBottomGap: 9),
+    return ScrollableBottomSheetFrame(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _CourseDetailHeader(
+            name: item.name,
+            startPeriod: item.startPeriod,
+            endPeriod: item.endPeriod,
+            color: color,
+          ),
+          if (item.hasSyncConflict) ...<Widget>[
             const SizedBox(height: 10),
-            SelectionContainer.disabled(
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: colors.warningBannerBg,
+                borderRadius: BorderRadius.circular(AppRadius.medium),
+                border: Border.all(color: colors.warningBannerBorder),
+              ),
               child: Row(
                 children: <Widget>[
-                  TactileActionButton(
-                    variant: TactileActionVariant.outlined,
-                    onPressed: () async {
-                      if (isCustom && item.customCourseId != null) {
-                        await model.scheduleOverlay.removeCustomCourse(
-                          item.customCourseId!,
-                        );
-                        if (context.mounted) {
-                          Navigator.of(context).pop();
-                          showAppSnackBar(
-                            context,
-                            message: '已删除「${item.name}」',
-                            aboveDock: true,
-                            action: SnackBarAction(
-                              label: '撤销',
-                              onPressed: () =>
-                                  model.scheduleOverlay.undoLastChange(),
-                            ),
-                          );
-                        }
-                      } else {
-                        await _confirmHideOfficial(context);
-                      }
-                    },
-                    label: Text(isCustom ? '删除' : '隐藏'),
+                  Icon(
+                    Icons.sync_problem_rounded,
+                    size: 18,
+                    color: colors.onWarningBanner,
                   ),
-                  if (onPinToTop != null) ...<Widget>[
-                    const SizedBox(width: 10),
-                    TactileActionButton(
-                      variant: TactileActionVariant.tonal,
-                      onPressed: () {
-                        Navigator.of(context).pop();
-                        onPinToTop!();
-                      },
-                      label: const Text('置顶显示'),
-                    ),
-                  ],
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Expanded(
-                    child: TactileActionButton(
-                      variant: TactileActionVariant.filled,
-                      onPressed: () {
-                        Navigator.of(context).pop();
-                        if (isCustom) {
-                          final custom = model
-                              .scheduleOverlay
-                              .overlay
-                              .customCourses
-                              .where((c) => c.id == item.customCourseId)
-                              .firstOrNull;
-                          if (custom != null) {
-                            showCustomCourseEditorSheet(
-                              context,
-                              model: model,
-                              initial: custom,
-                            );
-                          }
-                        } else {
-                          showOfficialCourseEditorSheet(
-                            context,
-                            model: model,
-                            item: item,
-                          );
-                        }
-                      },
-                      label: const Text('编辑'),
+                    child: Text(
+                      item.syncConflict!.summary,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colors.onWarningBanner,
+                      ),
                     ),
+                  ),
+                  TactileActionButton(
+                    variant: TactileActionVariant.text,
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      showSyncConflictCenterSheet(context, model: model);
+                    },
+                    label: const Text('处理'),
                   ),
                 ],
               ),
             ),
           ],
-        ),
+          if (item.overrideSummary.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 10),
+            Row(
+              children: <Widget>[
+                Icon(
+                  Icons.edit_note_rounded,
+                  size: 16,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    item.overrideSummary,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+                ),
+                if (item.lessonPatchId != null || item.coursePatchId != null)
+                  TextButton(
+                    onPressed: () => _restore(context),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text('还原'),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 14),
+          _DeferredSelectionArea(
+            child: _CourseDetailRows(rows: rows, rowBottomGap: 9),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              TactileActionButton(
+                variant: TactileActionVariant.outlined,
+                onPressed: () async {
+                  if (isCustom && item.customCourseId != null) {
+                    await model.scheduleOverlay.removeCustomCourse(
+                      item.customCourseId!,
+                    );
+                    if (context.mounted) {
+                      Navigator.of(context).pop();
+                      showAppSnackBar(
+                        context,
+                        message: '已删除「${item.name}」',
+                        aboveDock: true,
+                        action: SnackBarAction(
+                          label: '撤销',
+                          onPressed: () =>
+                              model.scheduleOverlay.undoLastChange(),
+                        ),
+                      );
+                    }
+                  } else {
+                    await _confirmHideOfficial(context);
+                  }
+                },
+                label: Text(isCustom ? '删除' : '隐藏'),
+              ),
+              if (onPinToTop != null) ...<Widget>[
+                const SizedBox(width: 10),
+                TactileActionButton(
+                  variant: TactileActionVariant.tonal,
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    onPinToTop!();
+                  },
+                  label: const Text('置顶显示'),
+                ),
+              ],
+              const SizedBox(width: 10),
+              Expanded(
+                child: TactileActionButton(
+                  variant: TactileActionVariant.filled,
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    if (isCustom) {
+                      final custom = model.scheduleOverlay.overlay.customCourses
+                          .where((c) => c.id == item.customCourseId)
+                          .firstOrNull;
+                      if (custom != null) {
+                        showCustomCourseEditorSheet(
+                          context,
+                          model: model,
+                          initial: custom,
+                        );
+                      }
+                    } else {
+                      showOfficialCourseEditorSheet(
+                        context,
+                        model: model,
+                        item: item,
+                      );
+                    }
+                  },
+                  label: const Text('编辑'),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -775,33 +764,29 @@ class _CourseDetailHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return SelectionContainer.disabled(
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: color.background,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: color.border),
-        ),
-        child: Row(
-          children: <Widget>[
-            Expanded(
-              child: Text(
-                name,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  color: color.foreground,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-            Text(
-              '第 $startPeriod-$endPeriod 节',
-              style: theme.textTheme.bodySmall?.copyWith(
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: color.background,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.border),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              name,
+              style: theme.textTheme.titleMedium?.copyWith(
                 color: color.foreground,
+                fontWeight: FontWeight.w500,
               ),
             ),
-          ],
-        ),
+          ),
+          Text(
+            '第 $startPeriod-$endPeriod 节',
+            style: theme.textTheme.bodySmall?.copyWith(color: color.foreground),
+          ),
+        ],
       ),
     );
   }
@@ -846,8 +831,8 @@ void showExamDetails(
 
   showAppModalBottomSheet<void>(
     context: context,
-    builder: (ctx) => SelectionArea(
-      child: ScrollableBottomSheetFrame(
+    builder: (ctx) => ScrollableBottomSheetFrame(
+      child: _DeferredSelectionArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -864,6 +849,27 @@ void showExamDetails(
       ),
     ),
   );
+}
+
+/// 延迟挂载选区：抽屉 250ms 滑入期间仅渲染轻量正文（0 `SelectableRegion` 建树、
+/// 0 `RenderParagraph` 注册与 `ProcessText` 通道调用），待入场动画落稳后一次性
+/// 挂载单层 [SelectionArea] 且保持粘性，不打断首帧滑入也不破坏退场。
+class _DeferredSelectionArea extends StatefulWidget {
+  const _DeferredSelectionArea({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_DeferredSelectionArea> createState() => _DeferredSelectionAreaState();
+}
+
+class _DeferredSelectionAreaState extends State<_DeferredSelectionArea>
+    with RouteSettledStateMixin<_DeferredSelectionArea> {
+  @override
+  Widget build(BuildContext context) {
+    if (!isRouteSettled) return widget.child;
+    return SelectionArea(child: widget.child);
+  }
 }
 
 class _CourseDetailRows extends StatelessWidget {

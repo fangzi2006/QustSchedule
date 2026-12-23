@@ -12,7 +12,8 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:zf_academic/zf_academic.dart';
@@ -1323,79 +1324,82 @@ class _TermCourseListView extends StatelessWidget {
           )
         : null;
 
-    return SelectionArea(
-      child: ValueListenableBuilder<String>(
-        valueListenable: examFilter,
-        builder: (context, selectedFilter, _) {
-          final activeFilter =
-              filterOptions.any((opt) => opt.key == selectedFilter)
-              ? selectedFilter
-              : _kFilterAll;
+    final isDesktop =
+        defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.linux ||
+        defaultTargetPlatform == TargetPlatform.macOS;
+    final Widget content = ValueListenableBuilder<String>(
+      valueListenable: examFilter,
+      builder: (context, selectedFilter, _) {
+        final activeFilter =
+            filterOptions.any((opt) => opt.key == selectedFilter)
+            ? selectedFilter
+            : _kFilterAll;
 
-          final visibleCourses = activeFilter == _kFilterAll
-              ? summary.courses
-              : <GroupedTermCourse>[
-                  for (final c in summary.courses)
-                    if ((activeFilter == _kFilterUnmarked &&
-                            c.examMethod.isEmpty) ||
-                        c.examMethod == activeFilter)
-                      c,
-                ];
+        final visibleCourses = activeFilter == _kFilterAll
+            ? summary.courses
+            : <GroupedTermCourse>[
+                for (final c in summary.courses)
+                  if ((activeFilter == _kFilterUnmarked &&
+                          c.examMethod.isEmpty) ||
+                      c.examMethod == activeFilter)
+                    c,
+              ];
 
-          return CustomScrollView(
-            slivers: <Widget>[
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(16, 4, 16, 20 + bottomSafe),
-                sliver: SliverMainAxisGroup(
-                  slivers: <Widget>[
-                    SliverToBoxAdapter(child: summaryCard),
-                    if (filterOptions.length >= 3) ...<Widget>[
-                      const SliverToBoxAdapter(child: SizedBox(height: 12)),
-                      SliverToBoxAdapter(
-                        child: SelectionContainer.disabled(
-                          child: Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: <Widget>[
-                              for (final opt in filterOptions)
-                                TactileOptionPill(
-                                  label: '${opt.label} ${opt.count}',
-                                  selected: activeFilter == opt.key,
-                                  onTap: () {
-                                    if (examFilter.value != opt.key) {
-                                      examFilter.value = opt.key;
-                                    }
-                                  },
-                                ),
-                            ],
-                          ),
+        return CustomScrollView(
+          slivers: <Widget>[
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(16, 4, 16, 20 + bottomSafe),
+              sliver: SliverMainAxisGroup(
+                slivers: <Widget>[
+                  SliverToBoxAdapter(child: summaryCard),
+                  if (filterOptions.length >= 3) ...<Widget>[
+                    const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                    SliverToBoxAdapter(
+                      child: SelectionContainer.disabled(
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: <Widget>[
+                            for (final opt in filterOptions)
+                              TactileOptionPill(
+                                label: '${opt.label} ${opt.count}',
+                                selected: activeFilter == opt.key,
+                                onTap: () {
+                                  if (examFilter.value != opt.key) {
+                                    examFilter.value = opt.key;
+                                  }
+                                },
+                              ),
+                          ],
                         ),
                       ),
-                    ],
-                    if (visibleCourses.isNotEmpty) ...<Widget>[
-                      const SliverToBoxAdapter(child: SizedBox(height: 12)),
-                      SliverList.builder(
-                        itemCount: visibleCourses.length,
-                        itemBuilder: (context, index) => Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: _GroupedCourseCard(
-                            course: visibleCourses[index],
-                          ),
-                        ),
-                      ),
-                    ],
-                    if (remarksSection != null) ...<Widget>[
-                      const SliverToBoxAdapter(child: SizedBox(height: 6)),
-                      SliverToBoxAdapter(child: remarksSection),
-                    ],
+                    ),
                   ],
-                ),
+                  if (visibleCourses.isNotEmpty) ...<Widget>[
+                    const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                    SliverList.builder(
+                      itemCount: visibleCourses.length,
+                      itemBuilder: (context, index) => Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: _GroupedCourseCard(
+                          course: visibleCourses[index],
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (remarksSection != null) ...<Widget>[
+                    const SliverToBoxAdapter(child: SizedBox(height: 6)),
+                    SliverToBoxAdapter(child: remarksSection),
+                  ],
+                ],
               ),
-            ],
-          );
-        },
-      ),
+            ),
+          ],
+        );
+      },
     );
+    return isDesktop ? SelectionArea(child: content) : content;
   }
 
   static List<({String key, String label, int count})> _buildFilterOptions(
