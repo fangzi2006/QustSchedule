@@ -672,4 +672,35 @@ void main() {
     await tester.pumpAndSettle();
     expect(rebuiltAfterRelease.contains('第二周专课'), isTrue);
   });
+
+  testWidgets('FloatingDock、StatusPopup 与回到本周按钮各自具备独立 RepaintBoundary 隔绝全屏重绘', (
+    tester,
+  ) async {
+    final model = _buildReadyModel();
+    addTearDown(model.dispose);
+
+    await tester.pumpWidget(MaterialApp(home: HomeShell(model: model)));
+    await tester.pumpAndSettle();
+
+    // FloatingDock 内部交互胶囊区外包独立 RepaintBoundary，悬停/透镜重绘不穿透整页 HomeShell。
+    final dockBoundaries = find.descendant(
+      of: find.byType(FloatingDock),
+      matching: find.byType(RepaintBoundary),
+    );
+    expect(dockBoundaries, findsAtLeastNWidgets(2));
+
+    // StatusPopup 自带 RepaintBoundary，忙碌转圈与切换动画不穿透整页。
+    final popupBoundaries = find.descendant(
+      of: find.byType(StatusPopup),
+      matching: find.byType(RepaintBoundary),
+    );
+    expect(popupBoundaries, findsAtLeastNWidgets(1));
+
+    // 回到本周 FAB 外层自带 RepaintBoundary。
+    final fabBoundary = find.ancestor(
+      of: find.byKey(const ValueKey<String>('today-fab')),
+      matching: find.byType(RepaintBoundary),
+    );
+    expect(fabBoundary, findsAtLeastNWidgets(1));
+  });
 }

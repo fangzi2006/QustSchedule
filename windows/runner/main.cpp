@@ -87,6 +87,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   flutter::DartProject project(L"data");
   // Work around flutter/flutter#191860: Impeller on Windows adds ~1s+ startup
   // latency during FlutterViewController creation compared to Skia.
+  // Keep GpuPreference::NoPreference (do not force LowPowerPreference): on
+  // hybrid-GPU laptops whose display is driven by the dGPU, forcing the iGPU
+  // causes cross-adapter presentation stalls and multi-second UI freezes.
   project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
 
   std::vector<std::string> command_line_arguments =

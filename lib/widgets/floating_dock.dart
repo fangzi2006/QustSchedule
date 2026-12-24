@@ -725,56 +725,59 @@ class FloatingDockState extends State<FloatingDock>
           );
 
           return Center(
-            child: MouseRegion(
-              onEnter: (_) {
-                _hovering = true;
-                _syncLift();
-              },
-              onExit: (_) {
-                _hovering = false;
-                _syncLift();
-              },
-              child: GestureDetector(
-                key: _capsuleKey,
-                behavior: HitTestBehavior.opaque,
-                onTapUp: _onTapUp,
-                onTapCancel: _onTapCancel,
-                onHorizontalDragDown: _onPressDown,
-                onHorizontalDragStart: _onDragStart,
-                onHorizontalDragUpdate: _onDragUpdate,
-                onHorizontalDragEnd: _onDragEnd,
-                onHorizontalDragCancel: _onDragCancel,
-                child: Listener(
-                  behavior: HitTestBehavior.translucent,
-                  onPointerDown: _onDockPointerDown,
-                  onPointerUp: _onDockPointerUp,
-                  onPointerCancel: _onDockPointerCancel,
-                  child: ValueListenableBuilder<({double edge, double scale})>(
-                    valueListenable: _engine.shellTransform,
-                    child: innerContent,
-                    builder: (_, transform, child) => Transform.translate(
-                      offset: Offset(transform.edge, 0),
-                      child: SizedBox(
-                        width: _dockWidth + _shellHPad * 2,
-                        height: FloatingDock.height,
-                        child: Stack(
-                          clipBehavior: Clip.none,
-                          alignment: Alignment.center,
-                          children: <Widget>[
-                            capsuleBackdrop,
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: _shellHPad,
-                              ),
-                              child: Transform.scale(
-                                scale: transform.scale,
-                                child: child,
+            child: RepaintBoundary(
+              child: MouseRegion(
+                onEnter: (_) {
+                  _hovering = true;
+                  _syncLift();
+                },
+                onExit: (_) {
+                  _hovering = false;
+                  _syncLift();
+                },
+                child: GestureDetector(
+                  key: _capsuleKey,
+                  behavior: HitTestBehavior.opaque,
+                  onTapUp: _onTapUp,
+                  onTapCancel: _onTapCancel,
+                  onHorizontalDragDown: _onPressDown,
+                  onHorizontalDragStart: _onDragStart,
+                  onHorizontalDragUpdate: _onDragUpdate,
+                  onHorizontalDragEnd: _onDragEnd,
+                  onHorizontalDragCancel: _onDragCancel,
+                  child: Listener(
+                    behavior: HitTestBehavior.translucent,
+                    onPointerDown: _onDockPointerDown,
+                    onPointerUp: _onDockPointerUp,
+                    onPointerCancel: _onDockPointerCancel,
+                    child:
+                        ValueListenableBuilder<({double edge, double scale})>(
+                          valueListenable: _engine.shellTransform,
+                          child: innerContent,
+                          builder: (_, transform, child) => Transform.translate(
+                            offset: Offset(transform.edge, 0),
+                            child: SizedBox(
+                              width: _dockWidth + _shellHPad * 2,
+                              height: FloatingDock.height,
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                alignment: Alignment.center,
+                                children: <Widget>[
+                                  capsuleBackdrop,
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: _shellHPad,
+                                    ),
+                                    child: Transform.scale(
+                                      scale: transform.scale,
+                                      child: child,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                          ],
+                          ),
                         ),
-                      ),
-                    ),
                   ),
                 ),
               ),
@@ -856,6 +859,8 @@ class _DockPhysicsEngine extends ChangeNotifier {
     damping: 68.0,
   );
   static const _slideTolerance = Tolerance(distance: 2e-3, velocity: 4e-2);
+  static const _liftTolerance = Tolerance(distance: 3e-3, velocity: 2e-2);
+  static const _edgeTolerance = Tolerance(distance: 5e-2, velocity: 5e-1);
   static const _liftUpSpring = SpringDescription(
     mass: 1.0,
     stiffness: 520.0,
@@ -1044,6 +1049,7 @@ class _DockPhysicsEngine extends ChangeNotifier {
     _lift.animateTo(
       target,
       target > _lift.value ? _liftUpSpring : _liftDownSpring,
+      tolerance: _liftTolerance,
     );
     _ensureTicking();
   }
@@ -1065,7 +1071,12 @@ class _DockPhysicsEngine extends ChangeNotifier {
       _syncShellTransform();
       return;
     }
-    _edge.animateTo(0.0, _edgeSpring, initialVelocity: 0.0);
+    _edge.animateTo(
+      0.0,
+      _edgeSpring,
+      initialVelocity: 0.0,
+      tolerance: _edgeTolerance,
+    );
     _ensureTicking();
   }
 

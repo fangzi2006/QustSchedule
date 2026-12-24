@@ -22,7 +22,8 @@ import 'package:flutter/gestures.dart'
         kPrimaryButton,
         kTouchSlop;
 import 'package:flutter/material.dart';
-import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
+import 'package:flutter/physics.dart'
+    show SpringDescription, SpringSimulation, Tolerance;
 import 'package:flutter/rendering.dart' show PipelineOwner, RenderProxyBox;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, Ticker;
 
@@ -204,6 +205,10 @@ class _TactileMotionEngine extends ChangeNotifier {
     stiffness: 740.0,
     damping: 45.0,
   );
+  static const Tolerance _springTolerance = Tolerance(
+    distance: 3e-3,
+    velocity: 2e-2,
+  );
 
   final TickerProvider _vsync;
   final VoidCallback onActiveChanged;
@@ -236,7 +241,13 @@ class _TactileMotionEngine extends ChangeNotifier {
     }
     final spring = target > _press ? _pressSpring : _releaseSpring;
     _pressTarget = target;
-    _pressSim = SpringSimulation(spring, _press, target, 0.0);
+    _pressSim = SpringSimulation(
+      spring,
+      _press,
+      target,
+      0.0,
+      tolerance: _springTolerance,
+    );
     _pressSimTime = 0.0;
     _ensureTickerRunning();
     onActiveChanged();
@@ -264,7 +275,13 @@ class _TactileMotionEngine extends ChangeNotifier {
       return;
     }
     _dragFrom = _dragOffset;
-    _dragSim = SpringSimulation(_rubberSpring, 0.0, 1.0, 0.0);
+    _dragSim = SpringSimulation(
+      _rubberSpring,
+      0.0,
+      1.0,
+      0.0,
+      tolerance: _springTolerance,
+    );
     _dragSimTime = 0.0;
     _ensureTickerRunning();
     onActiveChanged();

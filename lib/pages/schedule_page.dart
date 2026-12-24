@@ -298,44 +298,46 @@ class _TodayFab extends StatelessWidget {
     return Positioned(
       right: 16,
       bottom: FloatingDock.contentInset(context),
-      child: IgnorePointer(
-        ignoring: !show,
-        child: AnimatedScale(
-          scale: show ? 1 : 0.55,
-          duration: const Duration(milliseconds: 190),
-          curve: Curves.easeOutBack,
-          child: AnimatedOpacity(
-            key: const ValueKey<String>('today-fab'),
-            opacity: show ? 1 : 0,
-            duration: const Duration(milliseconds: 150),
-            child: TactileSurfaceButton(
-              minSize: const Size(46, 46),
-              borderRadius: BorderRadius.circular(23),
-              filled: false,
-              tooltip: '回到本周',
-              enabled: show,
-              onTap: model.scheduleState.goToThisWeek,
-              child: Container(
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(
-                  color: scheme.primary,
-                  shape: BoxShape.circle,
-                  boxShadow: [
-                    BoxShadow(
-                      color: scheme.primary.withValues(alpha: 0.26),
-                      blurRadius: 14,
-                      offset: const Offset(0, 5),
+      child: RepaintBoundary(
+        child: IgnorePointer(
+          ignoring: !show,
+          child: AnimatedScale(
+            scale: show ? 1 : 0.55,
+            duration: const Duration(milliseconds: 190),
+            curve: Curves.easeOutBack,
+            child: AnimatedOpacity(
+              key: const ValueKey<String>('today-fab'),
+              opacity: show ? 1 : 0,
+              duration: const Duration(milliseconds: 150),
+              child: TactileSurfaceButton(
+                minSize: const Size(46, 46),
+                borderRadius: BorderRadius.circular(23),
+                filled: false,
+                tooltip: '回到本周',
+                enabled: show,
+                onTap: model.scheduleState.goToThisWeek,
+                child: Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    color: scheme.primary,
+                    shape: BoxShape.circle,
+                    boxShadow: [
+                      BoxShadow(
+                        color: scheme.primary.withValues(alpha: 0.26),
+                        blurRadius: 14,
+                        offset: const Offset(0, 5),
+                      ),
+                    ],
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    '今',
+                    style: TextStyle(
+                      color: scheme.onPrimary,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
                     ),
-                  ],
-                ),
-                alignment: Alignment.center,
-                child: Text(
-                  '今',
-                  style: TextStyle(
-                    color: scheme.onPrimary,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),

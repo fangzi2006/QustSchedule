@@ -31,76 +31,78 @@ class StatusPopup extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final data = _resolve();
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 200),
-      switchInCurve: Curves.easeOutCubic,
-      switchOutCurve: Curves.easeInCubic,
-      layoutBuilder: (currentChild, previousChildren) {
-        return Stack(
-          alignment: Alignment.topRight,
-          children: <Widget>[...previousChildren, ?currentChild],
-        );
-      },
-      transitionBuilder: (child, animation) => FadeTransition(
-        opacity: animation,
-        child: SlideTransition(
-          position: Tween<Offset>(
-            begin: const Offset(0, -0.10),
-            end: Offset.zero,
-          ).animate(animation),
-          child: child,
+    return RepaintBoundary(
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 200),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        layoutBuilder: (currentChild, previousChildren) {
+          return Stack(
+            alignment: Alignment.topRight,
+            children: <Widget>[...previousChildren, ?currentChild],
+          );
+        },
+        transitionBuilder: (child, animation) => FadeTransition(
+          opacity: animation,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, -0.10),
+              end: Offset.zero,
+            ).animate(animation),
+            child: child,
+          ),
         ),
-      ),
-      child: data == null
-          ? const SizedBox.shrink(key: ValueKey<String>('status-none'))
-          : _Bubble(
-              key: ValueKey<String>(
-                'status-${scope.name}-${data.text}-${data.error}',
-              ),
-              data: data,
-              canRetry: scope == HintScope.academic
-                  ? true
-                  : model.canRetryError,
-              onDismiss: () {
-                switch (scope) {
-                  case HintScope.global:
-                    if (model.status == AppStatus.failed) {
-                      model.dismissError();
-                    } else if (model.hints.systemGlobalHint.isNotEmpty) {
-                      model.hints.clearGlobalHint();
-                    } else if (model.hints.academicUpdateHint.isNotEmpty) {
-                      model.hints.clearAcademicUpdateHint();
-                      onNavigateToAcademic?.call();
-                    }
-                    break;
-                  case HintScope.schedule:
-                    model.hints.clearScheduleHint();
-                    break;
-                  case HintScope.academic:
-                    model.hints.clearAcademicHint();
-                    break;
-                }
-              },
-              onRetry: () {
-                if (scope == HintScope.academic) {
-                  if (model.academic.academicNeedsRelogin) {
-                    model.hints.clearAcademicHint();
-                    model.retryAfterSessionLoss();
-                  } else {
-                    model.academic.refreshAcademicData();
+        child: data == null
+            ? const SizedBox.shrink(key: ValueKey<String>('status-none'))
+            : _Bubble(
+                key: ValueKey<String>(
+                  'status-${scope.name}-${data.text}-${data.error}',
+                ),
+                data: data,
+                canRetry: scope == HintScope.academic
+                    ? true
+                    : model.canRetryError,
+                onDismiss: () {
+                  switch (scope) {
+                    case HintScope.global:
+                      if (model.status == AppStatus.failed) {
+                        model.dismissError();
+                      } else if (model.hints.systemGlobalHint.isNotEmpty) {
+                        model.hints.clearGlobalHint();
+                      } else if (model.hints.academicUpdateHint.isNotEmpty) {
+                        model.hints.clearAcademicUpdateHint();
+                        onNavigateToAcademic?.call();
+                      }
+                      break;
+                    case HintScope.schedule:
+                      model.hints.clearScheduleHint();
+                      break;
+                    case HintScope.academic:
+                      model.hints.clearAcademicHint();
+                      break;
                   }
-                } else {
-                  model.retry();
-                }
-              },
-              retryLabel:
-                  (scope == HintScope.academic
-                      ? model.academic.academicNeedsRelogin
-                      : model.needsReloginError)
-                  ? '重新登录'
-                  : '重试',
-              onOpenDebug: onOpenDebug,
-            ),
+                },
+                onRetry: () {
+                  if (scope == HintScope.academic) {
+                    if (model.academic.academicNeedsRelogin) {
+                      model.hints.clearAcademicHint();
+                      model.retryAfterSessionLoss();
+                    } else {
+                      model.academic.refreshAcademicData();
+                    }
+                  } else {
+                    model.retry();
+                  }
+                },
+                retryLabel:
+                    (scope == HintScope.academic
+                        ? model.academic.academicNeedsRelogin
+                        : model.needsReloginError)
+                    ? '重新登录'
+                    : '重试',
+                onOpenDebug: onOpenDebug,
+              ),
+      ),
     );
   }
 
