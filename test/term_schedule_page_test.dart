@@ -157,7 +157,7 @@ void main() {
       expect(find.textContaining('周一 第 1-2 节'), findsNothing);
       expect(find.text('考试'), findsWidgets);
       expect(find.text('考查'), findsWidgets);
-      expect(find.text('考核分布：考查 1 · 考试 1'), findsOneWidget);
+      expect(find.textContaining('考核分布'), findsNothing);
 
       // 按考核方式筛选：仅看「考查」
       await tester.tap(find.text('考查 1'));
@@ -244,7 +244,13 @@ void main() {
 
       // 首次切入「课程」视图：按需执行 1 次归类，顶栏 0 重建，卡片零 IntrinsicHeight。
       await tester.tap(find.text('课程'));
+      // 动画中途两视图均在舞台上执行水平滑移。
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.text('周一'), findsOneWidget);
+      expect(find.text('课程号 CS201 · 4.0 学分 · 必修'), findsOneWidget);
       await tester.pumpAndSettle();
+      // 动画收敛后非当前页（周课表）恢复 Offstage 隔离。
+      expect(find.text('周一'), findsNothing);
       expect(model.termSchedule.debugCourseSummaryComputes, 1);
       expect(appBarBuilds, baselineAppBarBuilds);
       expect(find.byType(IntrinsicHeight), findsNothing);
@@ -252,6 +258,14 @@ void main() {
       // 切换考核方式筛选胶囊：仅局部刷新列表，顶栏 0 重建、不重算归类。
       await tester.tap(find.text('考查 1'));
       await tester.pumpAndSettle();
+      expect(appBarBuilds, baselineAppBarBuilds);
+      expect(model.termSchedule.debugCourseSummaryComputes, 1);
+
+      // 切回「课表」视图：动画收敛后课程清单恢复 Offstage，顶栏 0 重建、不重算归类。
+      await tester.tap(find.text('课表'));
+      await tester.pumpAndSettle();
+      expect(find.text('周一'), findsOneWidget);
+      expect(find.text('课程号 GE102 · 1.5 学分 · 选修'), findsNothing);
       expect(appBarBuilds, baselineAppBarBuilds);
       expect(model.termSchedule.debugCourseSummaryComputes, 1);
     });

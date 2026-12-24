@@ -722,7 +722,7 @@ class _WeekBar extends StatelessWidget {
             TactileSurfaceButton(
               minSize: const Size(0, 36),
               borderRadius: BorderRadius.circular(18),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+              padding: const EdgeInsetsDirectional.fromSTEB(12, 3, 6, 3),
               onMenuOpen: (anchorContext, dragPointer) => showWeekPicker(
                 anchorContext,
                 model,

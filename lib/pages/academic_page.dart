@@ -395,7 +395,7 @@ class _TermSelectorButton extends StatelessWidget {
     return TactileSurfaceButton(
       minSize: const Size(0, 36),
       borderRadius: BorderRadius.circular(18),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      padding: const EdgeInsetsDirectional.fromSTEB(14, 0, 8, 0),
       onMenuOpen: (anchorContext, dragPointer) =>
           _openMenu(anchorContext, enrollmentYear, dragPointer: dragPointer),
       child: Row(
@@ -409,7 +409,7 @@ class _TermSelectorButton extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 2),
-          Icon(Icons.arrow_drop_down_rounded, color: scheme.primary),
+          Icon(Icons.arrow_drop_down_rounded, size: 20, color: scheme.primary),
         ],
       ),
     );

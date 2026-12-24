@@ -82,8 +82,6 @@ class _TermSchedulePageState extends State<TermSchedulePage> {
   /// 课程清单的考核方式筛选（仅局部驱动筛选胶囊与课程列表，0 顶栏/概览卡/周课表重建）。
   final ValueNotifier<String> _examFilter = ValueNotifier<String>(_kFilterAll);
 
-  /// 懒挂载标记：首帧仅挂载周课表，首次切入「课程」视图后才挂载并保活。
-  bool _coursesMounted = false;
   String _lastTermForReset = '';
 
   DateTime _now() => widget.nowProvider?.call() ?? DateTime.now();
@@ -146,9 +144,6 @@ class _TermSchedulePageState extends State<TermSchedulePage> {
 
   void _onModeChanged(_TermViewMode next) {
     if (_viewMode.value == next) return;
-    if (next == _TermViewMode.courses) {
-      _coursesMounted = true;
-    }
     _viewMode.value = next;
   }
 
@@ -339,37 +334,165 @@ class _TermSchedulePageState extends State<TermSchedulePage> {
       jumpRequest: _jumpRequest,
     );
 
-    return ValueListenableBuilder<_TermViewMode>(
-      valueListenable: _viewMode,
-      builder: (context, mode, _) {
-        final showWeek = mode == _TermViewMode.week;
-        if (!showWeek) {
-          _coursesMounted = true;
-        }
-        return Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            Offstage(
-              offstage: !showWeek,
-              child: TickerMode(enabled: showWeek, child: weekPager),
-            ),
-            if (_coursesMounted)
-              Offstage(
-                offstage: showWeek,
+    return _TermDualViewPager(
+      viewMode: _viewMode,
+      weekChild: weekPager,
+      coursesBuilder: (context) => _TermCourseListView(
+        key: ValueKey<String>('term-course-list:${schedule.termId}'),
+        summary: _controller.courseSummary,
+        examFilter: _examFilter,
+      ),
+    );
+  }
+}
+
+/// 「课表 ↔ 课程」方向感知水平滑移容器：
+/// - 切入「课程」时课程页自右滑入、课表页向左滑出；切回「课表」反向，与胶囊空间方位一致；
+/// - 纯 [FractionalTranslation] + [RepaintBoundary] 零整页 `Opacity` 离屏合成开销，
+///   动画逐帧零 `setState`；
+/// - 保持首帧懒挂载（未切入课程视图前 0 归类计算），静止后恢复非当前页 [Offstage] 与 [TickerMode] 隔离。
+class _TermDualViewPager extends StatefulWidget {
+  const _TermDualViewPager({
+    required this.viewMode,
+    required this.weekChild,
+    required this.coursesBuilder,
+  });
+
+  final ValueListenable<_TermViewMode> viewMode;
+  final Widget weekChild;
+  final WidgetBuilder coursesBuilder;
+
+  @override
+  State<_TermDualViewPager> createState() => _TermDualViewPagerState();
+}
+
+class _TermDualViewPagerState extends State<_TermDualViewPager>
+    with SingleTickerProviderStateMixin {
+  static const Duration _kSlideDuration = Duration(milliseconds: 240);
+  static const Curve _kSlideCurve = Cubic(0.25, 0.78, 0.35, 1.0);
+
+  late final AnimationController _controller;
+  late bool _coursesMounted;
+  bool _isAnimating = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final startOnCourses = widget.viewMode.value == _TermViewMode.courses;
+    _coursesMounted = startOnCourses;
+    _controller = AnimationController(
+      vsync: this,
+      value: startOnCourses ? 1.0 : 0.0,
+    );
+    _controller.addStatusListener(_onAnimationStatusChanged);
+    widget.viewMode.addListener(_onModeChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _TermDualViewPager oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.viewMode != widget.viewMode) {
+      oldWidget.viewMode.removeListener(_onModeChanged);
+      widget.viewMode.addListener(_onModeChanged);
+      _onModeChanged();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.viewMode.removeListener(_onModeChanged);
+    _controller.removeStatusListener(_onAnimationStatusChanged);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onModeChanged() {
+    if (!mounted) return;
+    final toCourses = widget.viewMode.value == _TermViewMode.courses;
+    if (toCourses && !_coursesMounted) {
+      _coursesMounted = true;
+    }
+    final target = toCourses ? 1.0 : 0.0;
+    if ((_controller.value - target).abs() < 1e-4) {
+      if (_isAnimating) {
+        setState(() => _isAnimating = false);
+      } else {
+        setState(() {});
+      }
+      return;
+    }
+    setState(() => _isAnimating = true);
+    unawaited(
+      _controller.animateTo(
+        target,
+        duration: _kSlideDuration,
+        curve: _kSlideCurve,
+      ),
+    );
+  }
+
+  void _onAnimationStatusChanged(AnimationStatus status) {
+    if (!mounted) return;
+    final nextAnimating =
+        status == AnimationStatus.forward || status == AnimationStatus.reverse;
+    if (nextAnimating != _isAnimating) {
+      setState(() => _isAnimating = nextAnimating);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final showWeek = widget.viewMode.value == _TermViewMode.week;
+    final animating = _isAnimating || _controller.isAnimating;
+
+    final Widget weekLayer = RepaintBoundary(
+      child: Offstage(
+        offstage: !showWeek && !animating,
+        child: IgnorePointer(
+          ignoring: !showWeek,
+          child: TickerMode(enabled: showWeek, child: widget.weekChild),
+        ),
+      ),
+    );
+
+    final Widget? coursesLayer = _coursesMounted
+        ? RepaintBoundary(
+            child: Offstage(
+              offstage: showWeek && !animating,
+              child: IgnorePointer(
+                ignoring: showWeek,
                 child: TickerMode(
                   enabled: !showWeek,
-                  child: _TermCourseListView(
-                    key: ValueKey<String>(
-                      'term-course-list:${schedule.termId}',
-                    ),
-                    summary: _controller.courseSummary,
-                    examFilter: _examFilter,
-                  ),
+                  child: widget.coursesBuilder(context),
                 ),
               ),
-          ],
-        );
-      },
+            ),
+          )
+        : null;
+
+    return ClipRect(
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          AnimatedBuilder(
+            animation: _controller,
+            child: weekLayer,
+            builder: (context, child) => FractionalTranslation(
+              translation: Offset(-_controller.value, 0.0),
+              child: child,
+            ),
+          ),
+          if (coursesLayer != null)
+            AnimatedBuilder(
+              animation: _controller,
+              child: coursesLayer,
+              builder: (context, child) => FractionalTranslation(
+                translation: Offset(1.0 - _controller.value, 0.0),
+                child: child,
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -408,7 +531,7 @@ class _OtherTermSelectorButton extends StatelessWidget {
       key: const ValueKey<String>('term-schedule-selector'),
       minSize: const Size(0, 36),
       borderRadius: BorderRadius.circular(18),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      padding: const EdgeInsetsDirectional.fromSTEB(14, 0, 8, 0),
       onMenuOpen: (anchorContext, dragPointer) =>
           _openMenu(anchorContext, enrollmentYear, dragPointer: dragPointer),
       child: Row(
@@ -426,7 +549,7 @@ class _OtherTermSelectorButton extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 2),
-          Icon(Icons.arrow_drop_down_rounded, color: scheme.primary),
+          Icon(Icons.arrow_drop_down_rounded, size: 20, color: scheme.primary),
         ],
       ),
     );
@@ -710,7 +833,7 @@ class _CompactWeekControl extends StatelessWidget {
               key: const ValueKey<String>('term-week-picker-button'),
               minSize: const Size(0, 34),
               borderRadius: BorderRadius.circular(17),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              padding: const EdgeInsetsDirectional.fromSTEB(12, 0, 6, 0),
               onMenuOpen: (anchorContext, dragPointer) => showAppMenu<int>(
                 context: anchorContext,
                 maxHeight: 320,
@@ -1422,11 +1545,6 @@ class _CourseSummaryCard extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
-    final methodSummary = <String>[
-      for (final e in summary.examMethodCounts.entries) '${e.key} ${e.value}',
-      if (summary.unmarkedExamCount > 0) '未安排 ${summary.unmarkedExamCount}',
-    ];
-
     return Card(
       elevation: 0,
       color: scheme.secondaryContainer.withValues(alpha: 0.35),
@@ -1436,109 +1554,78 @@ class _CourseSummaryCard extends StatelessWidget {
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        child: Row(
           children: <Widget>[
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    '学期课程（按课程号归类）',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: scheme.onSecondaryContainer,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
                     children: <Widget>[
                       Text(
-                        '学期课程（按课程号归类）',
-                        style: theme.textTheme.labelSmall?.copyWith(
+                        '${summary.courseCount}',
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.bold,
+                          color: scheme.primary,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        '门',
+                        style: theme.textTheme.bodySmall?.copyWith(
                           color: scheme.onSecondaryContainer,
                         ),
                       ),
-                      const SizedBox(height: 4),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.baseline,
-                        textBaseline: TextBaseline.alphabetic,
-                        children: <Widget>[
-                          Text(
-                            '${summary.courseCount}',
-                            style: theme.textTheme.headlineSmall?.copyWith(
-                              fontWeight: FontWeight.bold,
-                              color: scheme.primary,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            '门',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: scheme.onSecondaryContainer,
-                            ),
-                          ),
-                          if (summary.remarkCount > 0) ...<Widget>[
-                            const SizedBox(width: 8),
-                            Text(
-                              '+ ${summary.remarkCount} 项实践/其他',
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                if (summary.hasAnyCredits) ...<Widget>[
-                  Container(
-                    height: 36,
-                    width: 1,
-                    color: scheme.outlineVariant.withValues(alpha: 0.5),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(left: 16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
+                      if (summary.remarkCount > 0) ...<Widget>[
+                        const SizedBox(width: 8),
                         Text(
-                          '总学分',
+                          '+ ${summary.remarkCount} 项实践/其他',
                           style: theme.textTheme.labelSmall?.copyWith(
-                            color: scheme.onSecondaryContainer,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          _formatCredits(summary.totalCredits),
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.bold,
-                            color: scheme.onSurface,
+                            color: scheme.onSurfaceVariant,
                           ),
                         ),
                       ],
-                    ),
+                    ],
                   ),
                 ],
-              ],
-            ),
-            if (methodSummary.isNotEmpty) ...<Widget>[
-              const SizedBox(height: 10),
-              Divider(
-                height: 1,
-                color: scheme.outlineVariant.withValues(alpha: 0.4),
               ),
-              const SizedBox(height: 8),
-              Row(
-                children: <Widget>[
-                  Icon(
-                    Icons.assignment_turned_in_outlined,
-                    size: 14,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      '考核分布：${methodSummary.join(' · ')}',
-                      style: theme.textTheme.bodySmall?.copyWith(
+            ),
+            if (summary.hasAnyCredits) ...<Widget>[
+              Container(
+                height: 36,
+                width: 1,
+                color: scheme.outlineVariant.withValues(alpha: 0.5),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(left: 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      '总学分',
+                      style: theme.textTheme.labelSmall?.copyWith(
                         color: scheme.onSecondaryContainer,
                       ),
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 4),
+                    Text(
+                      _formatCredits(summary.totalCredits),
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
           ],

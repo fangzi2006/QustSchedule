@@ -980,6 +980,13 @@ class SchedulePillSwitch extends StatelessWidget {
   final bool isRightSelected;
   final ValueChanged<bool> onChanged;
 
+  static const Duration _kSlideDuration = Duration(milliseconds: 200);
+  static const Curve _kSlideCurve = Cubic(0.25, 0.78, 0.35, 1.0);
+  static const TextHeightBehavior _kPillTextHeightBehavior = TextHeightBehavior(
+    applyHeightToFirstAscent: false,
+    applyHeightToLastDescent: false,
+  );
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -988,26 +995,17 @@ class SchedulePillSwitch extends StatelessWidget {
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: tap,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: selected
-                ? scheme.surfaceContainerLowest
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(AppRadius.pill),
-            border: selected
-                ? Border.all(
-                    color: scheme.outlineVariant.withValues(alpha: 0.45),
-                    width: 0.5,
-                  )
-                : null,
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: icon == null ? 12 : 14,
+            vertical: icon == null ? 5 : 7,
           ),
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: icon == null ? 12 : 14,
-              vertical: icon == null ? 5 : 7,
-            ),
+          child: Center(
+            widthFactor: 1.0,
+            heightFactor: 1.0,
             child: Row(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: <Widget>[
                 if (icon != null) ...<Widget>[
                   Icon(icon, size: 16, color: fg),
@@ -1015,8 +1013,12 @@ class SchedulePillSwitch extends StatelessWidget {
                 ],
                 Text(
                   label,
+                  maxLines: 1,
+                  textHeightBehavior: _kPillTextHeightBehavior,
                   style: TextStyle(
                     fontSize: icon == null ? 12 : 13,
+                    height: 1.15,
+                    leadingDistribution: TextLeadingDistribution.even,
                     fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                     color: fg,
                   ),
@@ -1034,12 +1036,57 @@ class SchedulePillSwitch extends StatelessWidget {
         color: scheme.surfaceContainerHigh.withValues(alpha: 0.68),
         borderRadius: BorderRadius.circular(AppRadius.pill),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          tab(leftLabel, leftIcon, !isRightSelected, () => onChanged(false)),
-          tab(rightLabel, rightIcon, isRightSelected, () => onChanged(true)),
-        ],
+      child: IntrinsicWidth(
+        child: Stack(
+          children: <Widget>[
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedAlign(
+                  duration: _kSlideDuration,
+                  curve: _kSlideCurve,
+                  alignment: isRightSelected
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
+                  child: FractionallySizedBox(
+                    widthFactor: 0.5,
+                    heightFactor: 1.0,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerLowest,
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                        border: Border.all(
+                          color: scheme.outlineVariant.withValues(alpha: 0.45),
+                          width: 0.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Expanded(
+                  child: tab(
+                    leftLabel,
+                    leftIcon,
+                    !isRightSelected,
+                    () => onChanged(false),
+                  ),
+                ),
+                Expanded(
+                  child: tab(
+                    rightLabel,
+                    rightIcon,
+                    isRightSelected,
+                    () => onChanged(true),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

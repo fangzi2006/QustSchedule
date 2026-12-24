@@ -63,6 +63,11 @@ const MaskFilter _kElevatedShadowMaskFilter = MaskFilter.blur(
 );
 const Offset _kElevatedShadowOffset = Offset(0, 2);
 
+const TextHeightBehavior _kButtonTextHeightBehavior = TextHeightBehavior(
+  applyHeightToFirstAscent: false,
+  applyHeightToLastDescent: false,
+);
+
 const List<BoxShadow> _kElevatedEnabledShadows = <BoxShadow>[
   BoxShadow(
     color: Color.fromRGBO(0, 0, 0, 0.045),
@@ -867,9 +872,21 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     final scheme = Theme.of(context).colorScheme;
     final radius = widget.borderRadius;
 
-    Widget content = widget.padding == EdgeInsets.zero
-        ? widget.child
-        : Padding(padding: widget.padding, child: widget.child);
+    final style = widget.effectiveSurfaceStyle;
+    Widget content = DefaultTextHeightBehavior(
+      textHeightBehavior: _kButtonTextHeightBehavior,
+      child: DefaultTextStyle.merge(
+        style: const TextStyle(
+          leadingDistribution: TextLeadingDistribution.even,
+        ),
+        child: widget.padding == EdgeInsets.zero
+            ? widget.child
+            : Padding(padding: widget.padding, child: widget.child),
+      ),
+    );
+    if (style != TactileSurfaceStyle.transparent) {
+      content = Center(widthFactor: 1.0, heightFactor: 1.0, child: content);
+    }
     if (widget.minSize != null) {
       content = ConstrainedBox(
         constraints: BoxConstraints(
@@ -880,7 +897,6 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
       );
     }
 
-    final style = widget.effectiveSurfaceStyle;
     final hasMenuTrigger = _hasMenuTrigger;
     final coordinator = style == TactileSurfaceStyle.elevated
         ? _TactileSurfaceScopeInherited.maybeOf(context)
