@@ -88,9 +88,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // Work around flutter/flutter#191860: Impeller on Windows adds ~1s+ startup
   // latency during FlutterViewController creation compared to Skia.
   project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
-  // Prefer integrated GPU on hybrid-graphics laptops to avoid waking a sleeping
-  // discrete GPU on startup (falls back to discrete GPU automatically).
-  project.set_gpu_preference(flutter::GpuPreference::LowPowerPreference);
 
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
