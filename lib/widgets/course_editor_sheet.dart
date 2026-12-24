@@ -3,6 +3,7 @@ library;
 
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
@@ -961,7 +962,10 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
 // 统一轻量组件（与 AppTheme 纯白 + outlineVariant 14dp 描边完全同源）
 // ---------------------------------------------------------------------------
 
-/// 通用两段胶囊切换器（供课程编辑与放假/调课抽屉复用）。
+/// 通用两段胶囊切换器（供课程编辑、放假/调课、外观与他学期课表复用）。
+///
+/// 传入 [progress]（`0.0` 左段 .. `1.0` 右段）时，白色选中滑块与文字着色直接绑定外部单一运动源
+/// 实现 1:1 帧同步；配合 [onDragStart]/[onDragDelta]/[onDragEnd] 可支持按住胶囊左右跟手拖动。
 class SchedulePillSwitch extends StatelessWidget {
   const SchedulePillSwitch({
     super.key,
@@ -971,6 +975,10 @@ class SchedulePillSwitch extends StatelessWidget {
     this.rightIcon,
     required this.isRightSelected,
     required this.onChanged,
+    this.progress,
+    this.onDragStart,
+    this.onDragDelta,
+    this.onDragEnd,
   });
 
   final String leftLabel;
@@ -979,6 +987,10 @@ class SchedulePillSwitch extends StatelessWidget {
   final IconData? rightIcon;
   final bool isRightSelected;
   final ValueChanged<bool> onChanged;
+  final ValueListenable<double>? progress;
+  final VoidCallback? onDragStart;
+  final ValueChanged<double>? onDragDelta;
+  final ValueChanged<double>? onDragEnd;
 
   static const Duration _kSlideDuration = Duration(milliseconds: 200);
   static const Curve _kSlideCurve = Cubic(0.25, 0.78, 0.35, 1.0);
@@ -990,8 +1002,19 @@ class SchedulePillSwitch extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    Widget tab(String label, IconData? icon, bool selected, VoidCallback tap) {
-      final fg = selected ? scheme.primary : scheme.onSurfaceVariant;
+    final externalProgress = progress;
+
+    Widget buildTab({
+      required String label,
+      required IconData? icon,
+      required double activeFactor,
+      required VoidCallback tap,
+    }) {
+      final t = activeFactor.clamp(0.0, 1.0);
+      final fg =
+          Color.lerp(scheme.onSurfaceVariant, scheme.primary, t) ??
+          scheme.onSurfaceVariant;
+      final selected = t >= 0.5;
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: tap,
@@ -1030,64 +1053,110 @@ class SchedulePillSwitch extends StatelessWidget {
       );
     }
 
-    return Container(
+    final Widget thumb = FractionallySizedBox(
+      widthFactor: 0.5,
+      heightFactor: 1.0,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerLowest,
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          border: Border.all(
+            color: scheme.outlineVariant.withValues(alpha: 0.45),
+            width: 0.5,
+          ),
+        ),
+      ),
+    );
+
+    Widget buildInner(double? p) {
+      final leftActive = p == null ? (isRightSelected ? 0.0 : 1.0) : (1.0 - p);
+      final rightActive = p ?? (isRightSelected ? 1.0 : 0.0);
+      return Stack(
+        children: <Widget>[
+          Positioned.fill(
+            child: IgnorePointer(
+              child: p != null
+                  ? Align(
+                      alignment: Alignment(p.clamp(0.0, 1.0) * 2.0 - 1.0, 0.0),
+                      child: thumb,
+                    )
+                  : AnimatedAlign(
+                      duration: _kSlideDuration,
+                      curve: _kSlideCurve,
+                      alignment: isRightSelected
+                          ? Alignment.centerRight
+                          : Alignment.centerLeft,
+                      child: thumb,
+                    ),
+            ),
+          ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Expanded(
+                child: buildTab(
+                  label: leftLabel,
+                  icon: leftIcon,
+                  activeFactor: leftActive,
+                  tap: () => onChanged(false),
+                ),
+              ),
+              Expanded(
+                child: buildTab(
+                  label: rightLabel,
+                  icon: rightIcon,
+                  activeFactor: rightActive,
+                  tap: () => onChanged(true),
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+    }
+
+    final Widget stack = externalProgress != null
+        ? AnimatedBuilder(
+            animation: externalProgress,
+            builder: (context, _) => buildInner(externalProgress.value),
+          )
+        : buildInner(null);
+
+    final Widget basePill = Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerHigh.withValues(alpha: 0.68),
         borderRadius: BorderRadius.circular(AppRadius.pill),
       ),
-      child: IntrinsicWidth(
-        child: Stack(
-          children: <Widget>[
-            Positioned.fill(
-              child: IgnorePointer(
-                child: AnimatedAlign(
-                  duration: _kSlideDuration,
-                  curve: _kSlideCurve,
-                  alignment: isRightSelected
-                      ? Alignment.centerRight
-                      : Alignment.centerLeft,
-                  child: FractionallySizedBox(
-                    widthFactor: 0.5,
-                    heightFactor: 1.0,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerLowest,
-                        borderRadius: BorderRadius.circular(AppRadius.pill),
-                        border: Border.all(
-                          color: scheme.outlineVariant.withValues(alpha: 0.45),
-                          width: 0.5,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Expanded(
-                  child: tab(
-                    leftLabel,
-                    leftIcon,
-                    !isRightSelected,
-                    () => onChanged(false),
-                  ),
-                ),
-                Expanded(
-                  child: tab(
-                    rightLabel,
-                    rightIcon,
-                    isRightSelected,
-                    () => onChanged(true),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
+      child: IntrinsicWidth(child: stack),
+    );
+
+    if (onDragDelta == null) {
+      return basePill;
+    }
+
+    return Builder(
+      builder: (pillContext) {
+        double resolveHalfWidth() {
+          final ro = pillContext.findRenderObject();
+          if (ro is RenderBox && ro.hasSize && ro.size.width > 12) {
+            return (ro.size.width - 6) / 2;
+          }
+          return 64.0;
+        }
+
+        return GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onHorizontalDragStart: (_) => onDragStart?.call(),
+          onHorizontalDragUpdate: (details) =>
+              onDragDelta?.call(details.delta.dx / resolveHalfWidth()),
+          onHorizontalDragEnd: (details) => onDragEnd?.call(
+            details.velocity.pixelsPerSecond.dx / resolveHalfWidth(),
+          ),
+          onHorizontalDragCancel: () => onDragEnd?.call(0.0),
+          child: basePill,
+        );
+      },
     );
   }
 }

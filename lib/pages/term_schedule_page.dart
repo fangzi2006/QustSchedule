@@ -14,7 +14,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
     show TargetPlatform, ValueListenable, defaultTargetPlatform;
-import 'package:flutter/gestures.dart' show DragStartBehavior;
+import 'package:flutter/gestures.dart'
+    show DragStartBehavior, HorizontalDragGestureRecognizer, PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:zf_academic/zf_academic.dart';
 
@@ -63,7 +64,11 @@ class TermSchedulePage extends StatefulWidget {
   State<TermSchedulePage> createState() => _TermSchedulePageState();
 }
 
-class _TermSchedulePageState extends State<TermSchedulePage> {
+class _TermSchedulePageState extends State<TermSchedulePage>
+    with SingleTickerProviderStateMixin {
+  static const Duration _kViewSlideDuration = Duration(milliseconds: 240);
+  static const Curve _kViewSlideCurve = Cubic(0.25, 0.78, 0.35, 1.0);
+
   AppModel get model => widget.model;
   TermScheduleController get _controller => model.termSchedule;
 
@@ -71,6 +76,15 @@ class _TermSchedulePageState extends State<TermSchedulePage> {
   final ValueNotifier<_TermViewMode> _viewMode = ValueNotifier<_TermViewMode>(
     _TermViewMode.week,
   );
+
+  /// 「课表(0.0) ↔ 课程(1.0)」单一运动源：同时 1:1 驱动胶囊白块与双页平移。
+  late final AnimationController _viewProgress = AnimationController(
+    vsync: this,
+    value: 0.0,
+  );
+
+  /// 是否处于手势拖动中（驱动双视图在场渲染，松手收敛后恢复非当前页 Offstage）。
+  final ValueNotifier<bool> _viewDragging = ValueNotifier<bool>(false);
 
   /// 正在显示的周次（仅局部驱动周次控制条，翻页对顶栏/网格/课程清单 0 重建）。
   final ValueNotifier<int> _shownWeek = ValueNotifier<int>(1);
@@ -116,6 +130,8 @@ class _TermSchedulePageState extends State<TermSchedulePage> {
   void dispose() {
     _controller.removeListener(_onControllerChanged);
     _viewMode.dispose();
+    _viewProgress.dispose();
+    _viewDragging.dispose();
     _shownWeek.dispose();
     _jumpRequest.dispose();
     _examFilter.dispose();
@@ -143,8 +159,80 @@ class _TermSchedulePageState extends State<TermSchedulePage> {
   }
 
   void _onModeChanged(_TermViewMode next) {
-    if (_viewMode.value == next) return;
-    _viewMode.value = next;
+    final target = next == _TermViewMode.courses ? 1.0 : 0.0;
+    final modeChanged = _viewMode.value != next;
+    if (modeChanged) {
+      _viewMode.value = next;
+    }
+    _viewDragging.value = false;
+    if ((_viewProgress.value - target).abs() < 1e-4) {
+      _viewProgress.value = target;
+      return;
+    }
+    unawaited(
+      _viewProgress.animateTo(
+        target,
+        duration: _kViewSlideDuration,
+        curve: _kViewSlideCurve,
+      ),
+    );
+  }
+
+  void _onViewDragStart() {
+    if (!_controller.hasScheduleContent) return;
+    _viewProgress.stop();
+    _viewDragging.value = true;
+  }
+
+  void _onViewDragDelta(double normalizedDelta) {
+    if (!_viewDragging.value) return;
+    _viewProgress.value = (_viewProgress.value + normalizedDelta).clamp(
+      0.0,
+      1.0,
+    );
+  }
+
+  void _onViewDragEnd({
+    double normalizedVelocity = 0.0,
+    double? pixelVelocityX,
+  }) {
+    if (!_viewDragging.value) return;
+    _viewDragging.value = false;
+
+    final p = _viewProgress.value;
+    final _TermViewMode targetMode;
+    if (pixelVelocityX != null && pixelVelocityX.abs() > 320.0) {
+      // 课程页主体右滑（dx > 0）回课表，左滑保持课程。
+      targetMode = pixelVelocityX > 0
+          ? _TermViewMode.week
+          : _TermViewMode.courses;
+    } else if (normalizedVelocity > 1.8) {
+      targetMode = _TermViewMode.courses;
+    } else if (normalizedVelocity < -1.8) {
+      targetMode = _TermViewMode.week;
+    } else if (_viewMode.value == _TermViewMode.courses) {
+      targetMode = p < 0.70 ? _TermViewMode.week : _TermViewMode.courses;
+    } else {
+      targetMode = p > 0.30 ? _TermViewMode.courses : _TermViewMode.week;
+    }
+
+    final target = targetMode == _TermViewMode.courses ? 1.0 : 0.0;
+    if (_viewMode.value != targetMode) {
+      _viewMode.value = targetMode;
+    }
+    final remaining = (target - p).abs();
+    if (remaining < 1e-4) {
+      _viewProgress.value = target;
+      return;
+    }
+    final ms = (140 + 100 * remaining).round();
+    unawaited(
+      _viewProgress.animateTo(
+        target,
+        duration: Duration(milliseconds: ms),
+        curve: Curves.easeOutCubic,
+      ),
+    );
   }
 
   void _requestJumpToWeek(int targetWeek) {
@@ -225,8 +313,12 @@ class _TermSchedulePageState extends State<TermSchedulePage> {
           _ControlBar(
             controller: _controller,
             viewMode: _viewMode,
+            viewProgress: _viewProgress,
             shownWeek: _shownWeek,
             onModeChanged: _onModeChanged,
+            onPillDragStart: _onViewDragStart,
+            onPillDragDelta: _onViewDragDelta,
+            onPillDragEnd: (v) => _onViewDragEnd(normalizedVelocity: v),
             onGoToWeek: _requestJumpToWeek,
           ),
           ListenableBuilder(
@@ -336,6 +428,11 @@ class _TermSchedulePageState extends State<TermSchedulePage> {
 
     return _TermDualViewPager(
       viewMode: _viewMode,
+      progress: _viewProgress,
+      dragging: _viewDragging,
+      onCourseDragStart: _onViewDragStart,
+      onCourseDragDelta: (dxFraction) => _onViewDragDelta(-dxFraction),
+      onCourseDragEnd: (vx) => _onViewDragEnd(pixelVelocityX: vx),
       weekChild: weekPager,
       coursesBuilder: (context) => _TermCourseListView(
         key: ValueKey<String>('term-course-list:${schedule.termId}'),
@@ -346,19 +443,37 @@ class _TermSchedulePageState extends State<TermSchedulePage> {
   }
 }
 
-/// 「课表 ↔ 课程」方向感知水平滑移容器：
-/// - 切入「课程」时课程页自右滑入、课表页向左滑出；切回「课表」反向，与胶囊空间方位一致；
-/// - 纯 [FractionalTranslation] + [RepaintBoundary] 零整页 `Opacity` 离屏合成开销，
-///   动画逐帧零 `setState`；
-/// - 保持首帧懒挂载（未切入课程视图前 0 归类计算），静止后恢复非当前页 [Offstage] 与 [TickerMode] 隔离。
+/// 课程页主体右滑返回课表仅响应触摸/触控板/手写笔，避免与 Windows 鼠标划选文字冲突。
+const Set<PointerDeviceKind> _kNonMouseDragDevices = <PointerDeviceKind>{
+  PointerDeviceKind.touch,
+  PointerDeviceKind.trackpad,
+  PointerDeviceKind.stylus,
+  PointerDeviceKind.invertedStylus,
+};
+
+/// 「课表 ↔ 课程」单运动源水平滑移容器：
+/// - 消费外部单一 [progress]（`0.0` 课表 .. `1.0` 课程），与顶部胶囊白块 1:1 帧同步；
+/// - 课程页外层支持非鼠标横向右滑跟手拖回课表，纵向滚动自动交还内部 [CustomScrollView]；
+/// - 纯 [FractionalTranslation] + [RepaintBoundary] 零整页 `Opacity` 离屏合成开销；
+/// - 保持首帧懒挂载（未切入/拖动至课程视图前 0 归类计算），静止后恢复非当前页 [Offstage] 与 [TickerMode] 隔离。
 class _TermDualViewPager extends StatefulWidget {
   const _TermDualViewPager({
     required this.viewMode,
+    required this.progress,
+    required this.dragging,
+    required this.onCourseDragStart,
+    required this.onCourseDragDelta,
+    required this.onCourseDragEnd,
     required this.weekChild,
     required this.coursesBuilder,
   });
 
   final ValueListenable<_TermViewMode> viewMode;
+  final AnimationController progress;
+  final ValueListenable<bool> dragging;
+  final VoidCallback onCourseDragStart;
+  final ValueChanged<double> onCourseDragDelta;
+  final ValueChanged<double> onCourseDragEnd;
   final Widget weekChild;
   final WidgetBuilder coursesBuilder;
 
@@ -366,69 +481,57 @@ class _TermDualViewPager extends StatefulWidget {
   State<_TermDualViewPager> createState() => _TermDualViewPagerState();
 }
 
-class _TermDualViewPagerState extends State<_TermDualViewPager>
-    with SingleTickerProviderStateMixin {
-  static const Duration _kSlideDuration = Duration(milliseconds: 240);
-  static const Curve _kSlideCurve = Cubic(0.25, 0.78, 0.35, 1.0);
-
-  late final AnimationController _controller;
+class _TermDualViewPagerState extends State<_TermDualViewPager> {
   late bool _coursesMounted;
   bool _isAnimating = false;
 
   @override
   void initState() {
     super.initState();
-    final startOnCourses = widget.viewMode.value == _TermViewMode.courses;
-    _coursesMounted = startOnCourses;
-    _controller = AnimationController(
-      vsync: this,
-      value: startOnCourses ? 1.0 : 0.0,
-    );
-    _controller.addStatusListener(_onAnimationStatusChanged);
-    widget.viewMode.addListener(_onModeChanged);
+    _coursesMounted =
+        widget.viewMode.value == _TermViewMode.courses ||
+        widget.progress.value > 0.0;
+    _isAnimating = widget.progress.isAnimating;
+    widget.viewMode.addListener(_onStateChanged);
+    widget.dragging.addListener(_onStateChanged);
+    widget.progress.addStatusListener(_onAnimationStatusChanged);
   }
 
   @override
   void didUpdateWidget(covariant _TermDualViewPager oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.viewMode != widget.viewMode) {
-      oldWidget.viewMode.removeListener(_onModeChanged);
-      widget.viewMode.addListener(_onModeChanged);
-      _onModeChanged();
+      oldWidget.viewMode.removeListener(_onStateChanged);
+      widget.viewMode.addListener(_onStateChanged);
+    }
+    if (oldWidget.dragging != widget.dragging) {
+      oldWidget.dragging.removeListener(_onStateChanged);
+      widget.dragging.addListener(_onStateChanged);
+    }
+    if (oldWidget.progress != widget.progress) {
+      oldWidget.progress.removeStatusListener(_onAnimationStatusChanged);
+      widget.progress.addStatusListener(_onAnimationStatusChanged);
+      _isAnimating = widget.progress.isAnimating;
     }
   }
 
   @override
   void dispose() {
-    widget.viewMode.removeListener(_onModeChanged);
-    _controller.removeStatusListener(_onAnimationStatusChanged);
-    _controller.dispose();
+    widget.viewMode.removeListener(_onStateChanged);
+    widget.dragging.removeListener(_onStateChanged);
+    widget.progress.removeStatusListener(_onAnimationStatusChanged);
     super.dispose();
   }
 
-  void _onModeChanged() {
+  void _onStateChanged() {
     if (!mounted) return;
-    final toCourses = widget.viewMode.value == _TermViewMode.courses;
-    if (toCourses && !_coursesMounted) {
+    if (!_coursesMounted &&
+        (widget.viewMode.value == _TermViewMode.courses ||
+            widget.dragging.value ||
+            widget.progress.value > 0.0)) {
       _coursesMounted = true;
     }
-    final target = toCourses ? 1.0 : 0.0;
-    if ((_controller.value - target).abs() < 1e-4) {
-      if (_isAnimating) {
-        setState(() => _isAnimating = false);
-      } else {
-        setState(() {});
-      }
-      return;
-    }
-    setState(() => _isAnimating = true);
-    unawaited(
-      _controller.animateTo(
-        target,
-        duration: _kSlideDuration,
-        curve: _kSlideCurve,
-      ),
-    );
+    setState(() {});
   }
 
   void _onAnimationStatusChanged(AnimationStatus status) {
@@ -440,54 +543,88 @@ class _TermDualViewPagerState extends State<_TermDualViewPager>
     }
   }
 
+  double _resolveWidth() {
+    final ro = context.findRenderObject();
+    if (ro is RenderBox && ro.hasSize && ro.size.width > 0) {
+      return ro.size.width;
+    }
+    return MediaQuery.sizeOf(context).width;
+  }
+
   @override
   Widget build(BuildContext context) {
     final showWeek = widget.viewMode.value == _TermViewMode.week;
-    final animating = _isAnimating || _controller.isAnimating;
+    final moving =
+        _isAnimating || widget.progress.isAnimating || widget.dragging.value;
 
     final Widget weekLayer = RepaintBoundary(
       child: Offstage(
-        offstage: !showWeek && !animating,
+        offstage: !showWeek && !moving,
         child: IgnorePointer(
-          ignoring: !showWeek,
+          ignoring: !showWeek || moving,
           child: TickerMode(enabled: showWeek, child: widget.weekChild),
         ),
       ),
     );
 
-    final Widget? coursesLayer = _coursesMounted
-        ? RepaintBoundary(
-            child: Offstage(
-              offstage: showWeek && !animating,
-              child: IgnorePointer(
-                ignoring: showWeek,
-                child: TickerMode(
-                  enabled: !showWeek,
-                  child: widget.coursesBuilder(context),
+    Widget? coursesLayer;
+    if (_coursesMounted) {
+      Widget coursesBody = widget.coursesBuilder(context);
+      coursesBody = RawGestureDetector(
+        behavior: HitTestBehavior.translucent,
+        gestures: <Type, GestureRecognizerFactory>{
+          HorizontalDragGestureRecognizer:
+              GestureRecognizerFactoryWithHandlers<
+                HorizontalDragGestureRecognizer
+              >(
+                () => HorizontalDragGestureRecognizer(
+                  debugOwner: this,
+                  supportedDevices: _kNonMouseDragDevices,
                 ),
+                (HorizontalDragGestureRecognizer instance) {
+                  instance.dragStartBehavior = DragStartBehavior.down;
+                  instance.onStart = (_) => widget.onCourseDragStart();
+                  instance.onUpdate = (details) => widget.onCourseDragDelta(
+                    details.delta.dx / _resolveWidth(),
+                  );
+                  instance.onEnd = (details) => widget.onCourseDragEnd(
+                    details.velocity.pixelsPerSecond.dx,
+                  );
+                  instance.onCancel = () => widget.onCourseDragEnd(0.0);
+                },
               ),
-            ),
-          )
-        : null;
+        },
+        child: coursesBody,
+      );
+      coursesLayer = RepaintBoundary(
+        child: Offstage(
+          offstage: showWeek && !moving,
+          child: IgnorePointer(
+            ignoring: showWeek,
+            child: TickerMode(enabled: !showWeek, child: coursesBody),
+          ),
+        ),
+      );
+    }
 
     return ClipRect(
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
           AnimatedBuilder(
-            animation: _controller,
+            animation: widget.progress,
             child: weekLayer,
             builder: (context, child) => FractionalTranslation(
-              translation: Offset(-_controller.value, 0.0),
+              translation: Offset(-widget.progress.value, 0.0),
               child: child,
             ),
           ),
           if (coursesLayer != null)
             AnimatedBuilder(
-              animation: _controller,
+              animation: widget.progress,
               child: coursesLayer,
               builder: (context, child) => FractionalTranslation(
-                translation: Offset(1.0 - _controller.value, 0.0),
+                translation: Offset(1.0 - widget.progress.value, 0.0),
                 child: child,
               ),
             ),
@@ -729,27 +866,34 @@ class _TermStatusTag extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// 二级控制条：左侧「课表 | 课程」切换，右侧局部订阅周次 / 课程统计
+// 二级控制条：左侧周次控制（课程视图留空），右侧「课表 | 课程」可拖动胶囊切换
 // ---------------------------------------------------------------------------
 
 class _ControlBar extends StatelessWidget {
   const _ControlBar({
     required this.controller,
     required this.viewMode,
+    required this.viewProgress,
     required this.shownWeek,
     required this.onModeChanged,
+    required this.onPillDragStart,
+    required this.onPillDragDelta,
+    required this.onPillDragEnd,
     required this.onGoToWeek,
   });
 
   final TermScheduleController controller;
   final ValueListenable<_TermViewMode> viewMode;
+  final ValueListenable<double> viewProgress;
   final ValueListenable<int> shownWeek;
   final ValueChanged<_TermViewMode> onModeChanged;
+  final VoidCallback onPillDragStart;
+  final ValueChanged<double> onPillDragDelta;
+  final ValueChanged<double> onPillDragEnd;
   final ValueChanged<int> onGoToWeek;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
       child: ValueListenableBuilder<_TermViewMode>(
@@ -762,23 +906,18 @@ class _ControlBar extends StatelessWidget {
                 child: ListenableBuilder(
                   listenable: controller,
                   builder: (context, _) {
-                    if (!controller.hasScheduleContent) {
+                    if (!controller.hasScheduleContent ||
+                        mode != _TermViewMode.week) {
                       return const SizedBox.shrink();
                     }
-                    if (mode == _TermViewMode.week) {
-                      final maxWeek = controller.maxWeek;
-                      return ValueListenableBuilder<int>(
-                        valueListenable: shownWeek,
-                        builder: (context, week, _) => _CompactWeekControl(
-                          week: week.clamp(1, maxWeek),
-                          maxWeek: maxWeek,
-                          onGoToWeek: onGoToWeek,
-                        ),
-                      );
-                    }
-                    return _CourseCountCaption(
-                      summary: controller.courseSummary,
-                      theme: theme,
+                    final maxWeek = controller.maxWeek;
+                    return ValueListenableBuilder<int>(
+                      valueListenable: shownWeek,
+                      builder: (context, week, _) => _CompactWeekControl(
+                        week: week.clamp(1, maxWeek),
+                        maxWeek: maxWeek,
+                        onGoToWeek: onGoToWeek,
+                      ),
                     );
                   },
                 ),
@@ -786,11 +925,16 @@ class _ControlBar extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             SchedulePillSwitch(
+              key: const ValueKey<String>('term-view-mode-switch'),
               leftLabel: '课表',
               rightLabel: '课程',
               leftIcon: Icons.calendar_view_week_rounded,
               rightIcon: Icons.menu_book_rounded,
               isRightSelected: mode == _TermViewMode.courses,
+              progress: viewProgress,
+              onDragStart: onPillDragStart,
+              onDragDelta: onPillDragDelta,
+              onDragEnd: onPillDragEnd,
               onChanged: (isCourses) => onModeChanged(
                 isCourses ? _TermViewMode.courses : _TermViewMode.week,
               ),
@@ -892,32 +1036,6 @@ class _CompactWeekControl extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _CourseCountCaption extends StatelessWidget {
-  const _CourseCountCaption({required this.summary, required this.theme});
-
-  final TermCourseSummary summary;
-  final ThemeData theme;
-
-  @override
-  Widget build(BuildContext context) {
-    final parts = <String>[
-      if (summary.courseCount > 0) '共 ${summary.courseCount} 门',
-      if (summary.hasAnyCredits) '${_formatCredits(summary.totalCredits)} 学分',
-      if (summary.courseCount == 0 && summary.remarkCount > 0)
-        '共 ${summary.remarkCount} 项实践/其他',
-    ];
-    return Text(
-      parts.join(' · '),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: theme.textTheme.bodySmall?.copyWith(
-        color: theme.hintColor,
-        fontWeight: FontWeight.w500,
       ),
     );
   }
@@ -1561,7 +1679,7 @@ class _CourseSummaryCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
-                    '学期课程（按课程号归类）',
+                    '学期课程',
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: scheme.onSecondaryContainer,
                     ),

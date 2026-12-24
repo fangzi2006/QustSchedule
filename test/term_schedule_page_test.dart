@@ -151,6 +151,9 @@ void main() {
       await tester.tap(find.text('课程'));
       await tester.pumpAndSettle();
 
+      expect(find.text('学期课程'), findsOneWidget);
+      expect(find.textContaining('按课程号归类'), findsNothing);
+      expect(find.text('共 2 门 · 5.5 学分'), findsNothing);
       expect(find.text('课程号 CS201 · 4.0 学分 · 必修'), findsOneWidget);
       expect(find.text('课程号 GE102 · 1.5 学分 · 选修'), findsOneWidget);
       expect(find.text('2段'), findsOneWidget);
@@ -247,6 +250,9 @@ void main() {
       // 动画中途两视图均在舞台上执行水平滑移。
       await tester.pump(const Duration(milliseconds: 80));
       expect(find.text('周一'), findsOneWidget);
+      expect(find.text('学期课程'), findsOneWidget);
+      expect(find.textContaining('按课程号归类'), findsNothing);
+      expect(find.text('共 2 门 · 5.5 学分'), findsNothing);
       expect(find.text('课程号 CS201 · 4.0 学分 · 必修'), findsOneWidget);
       await tester.pumpAndSettle();
       // 动画收敛后非当前页（周课表）恢复 Offstage 隔离。
@@ -263,6 +269,28 @@ void main() {
 
       // 切回「课表」视图：动画收敛后课程清单恢复 Offstage，顶栏 0 重建、不重算归类。
       await tester.tap(find.text('课表'));
+      await tester.pumpAndSettle();
+      expect(find.text('周一'), findsOneWidget);
+      expect(find.text('课程号 GE102 · 1.5 学分 · 选修'), findsNothing);
+      expect(appBarBuilds, baselineAppBarBuilds);
+      expect(model.termSchedule.debugCourseSummaryComputes, 1);
+
+      // 向右拖动胶囊滑块：跟手切入「课程」视图，顶栏 0 重建、不重算归类。
+      final switchFinder = find.byKey(
+        const ValueKey<String>('term-view-mode-switch'),
+      );
+      await tester.drag(switchFinder, const Offset(80, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('课程号 GE102 · 1.5 学分 · 选修'), findsOneWidget);
+      expect(find.text('周一'), findsNothing);
+      expect(appBarBuilds, baselineAppBarBuilds);
+      expect(model.termSchedule.debugCourseSummaryComputes, 1);
+
+      // 在「课程」页主体向右滑动：跟手拖回「课表」视图，收敛后课程清单恢复 Offstage。
+      await tester.drag(
+        find.text('课程号 GE102 · 1.5 学分 · 选修'),
+        const Offset(260, 0),
+      );
       await tester.pumpAndSettle();
       expect(find.text('周一'), findsOneWidget);
       expect(find.text('课程号 GE102 · 1.5 学分 · 选修'), findsNothing);
