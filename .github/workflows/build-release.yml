@@ -293,11 +293,11 @@ jobs:
           echo "arm64=$ARM64" >> "$GITHUB_OUTPUT"
           echo "armv7=$ARMV7" >> "$GITHUB_OUTPUT"
 
-      # 单文件直接上传，archive: false 使得在 Actions 页面点击可直接下载安装包本身（非 zip 压缩包）
+      # 单文件直接上传，archive: false 使得在 Actions 页面点击可直接下载安装包本身（非 zip 压缩包）；
+      # 注意：upload-artifact@v7 在 archive: false 下会忽略 name，产物名即文件名（QustSchedule_v*）。
       - name: Upload Android APK (arm64-v8a)
         uses: actions/upload-artifact@v7
         with:
-          name: release-android-arm64
           path: ${{ steps.collect.outputs.arm64 }}
           archive: false
           retention-days: 14
@@ -306,7 +306,6 @@ jobs:
       - name: Upload Android APK (armeabi-v7a)
         uses: actions/upload-artifact@v7
         with:
-          name: release-android-armv7
           path: ${{ steps.collect.outputs.armv7 }}
           archive: false
           retention-days: 14
@@ -420,11 +419,10 @@ jobs:
           "setup=$SetupPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "zip=$ZipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      # 单文件上传，archive: false 避免在外层再套一层 zip 压缩包
+      # 单文件上传，archive: false 避免在外层再套一层 zip 压缩包（产物名即文件名 QustSchedule_v*）
       - name: Upload Windows Setup Installer (.exe)
         uses: actions/upload-artifact@v7
         with:
-          name: release-windows-setup
           path: ${{ steps.package.outputs.setup }}
           archive: false
           retention-days: 14
@@ -433,7 +431,6 @@ jobs:
       - name: Upload Windows Portable Zip (.zip)
         uses: actions/upload-artifact@v7
         with:
-          name: release-windows-zip
           path: ${{ steps.package.outputs.zip }}
           archive: false
           retention-days: 14
@@ -470,7 +467,7 @@ jobs:
       - name: Download Release Artifacts
         uses: actions/download-artifact@v8
         with:
-          pattern: release-*
+          pattern: QustSchedule_v*
           path: dist
           merge-multiple: true
           skip-decompress: true
