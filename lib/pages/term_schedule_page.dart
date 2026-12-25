@@ -427,7 +427,7 @@ class _TermSchedulePageState extends State<TermSchedulePage>
 
     final maxWeek = _controller.maxWeek;
     final weekPager = _TermWeekPager(
-      key: ValueKey<String>('term-week-pager:${schedule.termId}:$maxWeek'),
+      key: ValueKey<String>('term-week-pager:${schedule.termId}'),
       model: model,
       controller: _controller,
       maxWeek: maxWeek,

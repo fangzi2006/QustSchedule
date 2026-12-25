@@ -2433,5 +2433,63 @@ void main() {
         expect(model.scheduleOverlay.overlay.lessonPatches, isEmpty);
       },
     );
+
+    testWidgets('同学期 maxWeek 动态扩缩不重建 WeekPager，扩周可续翻、缩周平滑收敛且无越界异常', (
+      tester,
+    ) async {
+      final model = buildModel();
+      addTearDown(model.dispose);
+      model.hydrateForTest(
+        schedule: sparseSchedule(),
+        week: 16,
+        termStart: DateTime(2026, 3, 2),
+      );
+      await model.scheduleOverlay.activateBucket(
+        accountKey: 'acc',
+        termId: sparseSchedule().termId,
+      );
+
+      await tester.pumpWidget(wrap(SchedulePage(model: model)));
+      await tester.pumpAndSettle();
+
+      expect(model.scheduleState.maxWeek, 16);
+      expect(find.text('第 16 周'), findsOneWidget);
+      expect(find.text(' / 共 16 周'), findsOneWidget);
+      final initialPagerState = tester.state(find.byType(WeekPager));
+
+      // 1) 新增第 18 周自建课使 maxWeek 16 -> 18：WeekPager 原地复用零重建，且可直接切到第 18 周。
+      final added = await model.scheduleOverlay.addCustomCourse(
+        name: '末周研讨',
+        day: 2,
+        startPeriod: 1,
+        endPeriod: 2,
+        weeks: const <int>[18],
+      );
+      await tester.pumpAndSettle();
+      expect(model.scheduleState.maxWeek, 18);
+      expect(
+        identical(tester.state(find.byType(WeekPager)), initialPagerState),
+        isTrue,
+      );
+      expect(find.text(' / 共 18 周'), findsOneWidget);
+
+      model.scheduleState.goToWeek(18);
+      await tester.pumpAndSettle();
+      expect(find.text('第 18 周'), findsOneWidget);
+      expect(find.text('末周研讨'), findsOneWidget);
+
+      // 2) 停在第 18 周时删除该自建课使 maxWeek 18 -> 16：仍原地复用零重建，平滑收敛回第 16 周无异常。
+      await model.scheduleOverlay.removeCustomCourse(added.id);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(model.scheduleState.maxWeek, 16);
+      expect(model.scheduleState.week, 16);
+      expect(
+        identical(tester.state(find.byType(WeekPager)), initialPagerState),
+        isTrue,
+      );
+      expect(find.text('第 16 周'), findsOneWidget);
+      expect(find.text(' / 共 16 周'), findsOneWidget);
+    });
   });
 }

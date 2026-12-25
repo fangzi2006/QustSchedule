@@ -253,11 +253,8 @@ class _SchedulePageState extends State<SchedulePage> {
       case AppStatus.failed:
       case AppStatus.ready:
         return _WeekPager(
-          // 换学期 / 节数变化时整体重建：PageController 的 initialPage
-          // 只在创建时有效，重建比手动纠正页码可靠。
-          key: ValueKey<String>(
-            '${model.scheduleState.termId}:${model.scheduleState.maxWeek}',
-          ),
+          // 仅换学期时整体重建；同学期 maxWeek 动态扩缩由 WeekPager 原地消化。
+          key: ValueKey<String>(model.scheduleState.termId),
           model: model,
           shownWeek: _shownWeek,
           appearanceDragging: _appearanceDragging,

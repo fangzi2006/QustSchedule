@@ -243,14 +243,66 @@ class _WeekPagerState extends State<WeekPager>
       widget.controller._state = this;
     }
     if (widget.itemCount != oldWidget.itemCount) {
-      final clamped = _settledPage.clamp(0, _lastPage);
-      if (clamped != _settledPage || _track.any((s) => s.page > _lastPage)) {
-        _jumpToPage(clamped);
-      }
+      _reconcileTrackForItemCount();
     }
     if (widget.neighborPreloadEnabled && !oldWidget.neighborPreloadEnabled) {
       _scheduleStaggeredNeighborMount();
     }
+  }
+
+  void _reconcileTrackForItemCount() {
+    final clamped = _settledPage.clamp(0, _lastPage);
+    final hasOutOfBounds =
+        clamped != _settledPage ||
+        _track.any((s) => s.page > _lastPage) ||
+        (_animatingToPage != null && _animatingToPage! > _lastPage) ||
+        (_headingToPage != null && _headingToPage! > _lastPage);
+    if (!hasOutOfBounds) {
+      if (widget.neighborPreloadEnabled && !_isMoving) {
+        _scheduleStaggeredNeighborMount();
+      }
+      return;
+    }
+    final wasMoving = _movingNotifier.value;
+    _cancelNeighborMount();
+    _dragging = false;
+    _dragPending = false;
+    _dragPendingDx = 0.0;
+    _gestureOriginPage = null;
+    _animatingToPage = null;
+    _headingToPage = null;
+    _stopMotion(completeAnim: true);
+    _settledPage = clamped;
+
+    final nextTrack = <_TrackSlot>[
+      for (final slot in _track)
+        if (!slot.isProxy &&
+            slot.page >= 0 &&
+            slot.page <= _lastPage &&
+            (slot.page == clamped ||
+                slot.page == clamped - 1 ||
+                slot.page == clamped + 1))
+          slot,
+    ];
+    if (!nextTrack.any((s) => s.page == clamped)) {
+      nextTrack.add((page: clamped, isProxy: false));
+    }
+    nextTrack.sort((a, b) => a.page.compareTo(b.page));
+    final targetIdx = nextTrack.indexWhere((s) => s.page == clamped);
+    _track = nextTrack;
+    _trackPos.value = targetIdx.toDouble();
+    _movingNotifier.value = false;
+
+    // 避免在 didUpdateWidget（build 期）同步触发父级回调引发重入重建。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _isMoving) return;
+      if (wasMoving) widget.onMotionChanged?.call(false);
+      _reportShownPage(_settledPage);
+      widget.onSettledPageChanged?.call(_settledPage);
+      if (widget.neighborPreloadEnabled) {
+        _scheduleStaggeredNeighborMount();
+      }
+    });
   }
 
   @override
@@ -584,6 +636,8 @@ class _WeekPagerState extends State<WeekPager>
     final nextTrack = <_TrackSlot>[];
     for (final slot in _track) {
       if (!slot.isProxy &&
+          slot.page >= 0 &&
+          slot.page <= _lastPage &&
           (slot.page == target ||
               slot.page == target - 1 ||
               slot.page == target + 1)) {
