@@ -310,7 +310,11 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
     }
   }
 
-  Future<DateTime?> _openCalendar(DateTime current, String title) {
+  Future<DateTime?> _openCalendar(
+    DateTime current,
+    String title, {
+    bool restrictToTermWeeks = false,
+  }) {
     final termStart =
         widget.model.scheduleState.termStart ?? mondayOf(DateTime.now());
     return showSemesterDatePicker(
@@ -319,19 +323,14 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
       termStart: termStart,
       title: title,
       hasCourseOnDate: widget.model.scheduleState.hasCourseOnDate,
+      restrictToTermWeeks: restrictToTermWeeks,
     );
   }
 
   int _weekNumberOf(DateTime date) {
     final termStart = widget.model.scheduleState.termStart;
     if (termStart == null) return 0;
-    final startMonday = mondayOf(termStart);
-    final diff = DateTime.utc(date.year, date.month, date.day)
-        .difference(
-          DateTime.utc(startMonday.year, startMonday.month, startMonday.day),
-        )
-        .inDays;
-    return diff < 0 ? 0 : diff ~/ 7 + 1;
+    return strictWeekOf(termStart, date) ?? 0;
   }
 
   int _countCoursesInRange(DateTime start, DateTime end) {
@@ -406,16 +405,16 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
 
     if (_mode == DayOverrideMode.moveDate) {
       if (_startDate == _targetDate) return;
-      if (widget.model.scheduleState.termStart != null) {
-        final targetWeek = _weekNumberOf(_targetDate);
-        if (targetWeek < 1 || targetWeek > maxExtendedWeekCap) {
-          showAppSnackBar(
-            context,
-            message: '目标日期需在本学期第 1–$maxExtendedWeekCap 周内',
-            type: AppSnackBarType.error,
-          );
-          return;
-        }
+      final termStart = widget.model.scheduleState.termStart;
+      if (termStart != null &&
+          strictWeekOf(termStart, _targetDate, maxWeek: maxExtendedWeekCap) ==
+              null) {
+        showAppSnackBar(
+          context,
+          message: '目标日期需在本学期第 1–$maxExtendedWeekCap 周内',
+          type: AppSnackBarType.error,
+        );
+        return;
       }
       final targetIso = formatIsoDate(_targetDate);
       if (init != null) {
@@ -562,7 +561,11 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
                         ? '当天空闲'
                         : '已有 ${dstPreview.count} 节课',
                     onTap: () async {
-                      final p = await _openCalendar(_targetDate, '选择目标日期');
+                      final p = await _openCalendar(
+                        _targetDate,
+                        '选择目标日期',
+                        restrictToTermWeeks: true,
+                      );
                       if (p != null && mounted) setState(() => _targetDate = p);
                     },
                   ),

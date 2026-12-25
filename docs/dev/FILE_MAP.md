@@ -37,7 +37,7 @@
 | [`lib/src/backends.dart`](../../lib/src/backends.dart) | `ScheduleBackend`, `ZfBackend`, `defaultBackendFactory` | 教务客户端抽象（供测试替身注入） |
 | [`lib/src/school.dart`](../../lib/src/school.dart) | `SchoolProfile`, `qustProfile`, `qustLines`, `presetSchoolUrls`, `defaultSchool`, `defaultAcademicPaceHosts`, `schoolLabel()`, `sameSchool()`, `normalizeSchoolKeyUrl()`, `buildAccountKey()` | 默认教务线路、站点降频配置、URL 规范化与凭据键拼接 |
 | [`lib/src/timetable.dart`](../../lib/src/timetable.dart) | `PeriodGroup`, `SectionTime`, `BigBreak`, `Timetable`, `QuickSetup`, `buildSections()`, `activeTimetableAt()`, `reconcileSections()`, `sectionOfPeriod()`, `sectionStartMinutes()`, `sectionEndMinutes()` | 多套作息表按生效日循环切换与节次时间推导 |
-| [`lib/src/term_calendar.dart`](../../lib/src/term_calendar.dart) | `dayOnly()`, `dateAtMinutes()`, `mondayOf()`, `weekOf()`, `dateOf()`, `termStartFromWeek()`, `estimateTermStart()`, `conflictLayout()` | `DateTime.utc` 校历换算与冲突分栏 |
+| [`lib/src/term_calendar.dart`](../../lib/src/term_calendar.dart) | `dayOnly()`, `dateAtMinutes()`, `mondayOf()`, `strictWeekOf()`, `weekOf()`, `dateOf()`, `termStartFromWeek()`, `estimateTermStart()`, `conflictLayout()` | `DateTime.utc` 校历换算与冲突分栏 |
 | [`lib/src/course_text.dart`](../../lib/src/course_text.dart) | `roomOnly()` | 地点短名清洗（剥离校区前缀） |
 | [`lib/src/formatted_text.dart`](../../lib/src/formatted_text.dart) | `FormattedSegmentKind`, `FormattedSegment`, `parseFormattedSegments()` | 纯 Dart 行内富文本分词（支持 Isolate） |
 | [`lib/src/stable_hash.dart`](../../lib/src/stable_hash.dart) | `coursePaletteColorCount`, `fnv1a32()`, `fnv1a32Hex()`, `courseColorIndex()` | 纯 Dart FNV-1a 32 位哈希与 9 色板索引 |

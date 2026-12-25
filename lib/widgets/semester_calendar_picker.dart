@@ -15,12 +15,14 @@ import 'tactile_button.dart';
 /// 弹出学期月历选择某一天；取消返回 `null`。
 ///
 /// [hasCourseOnDate] 返回该日期是否有课，用于画底部极小有课圆点。
+/// [restrictToTermWeeks] 为 `true` 时，开学前及超出第 `maxExtendedWeekCap` 周的日期灰显且不可点击。
 Future<DateTime?> showSemesterDatePicker(
   BuildContext context, {
   required DateTime initialDate,
   required DateTime termStart,
   required bool Function(DateTime date) hasCourseOnDate,
   String title = '选择日期',
+  bool restrictToTermWeeks = false,
 }) => showAppModalBottomSheet<DateTime>(
   context: context,
   builder: (_) => _SemesterDatePickerSheet(
@@ -28,6 +30,7 @@ Future<DateTime?> showSemesterDatePicker(
     termStart: termStart,
     hasCourseOnDate: hasCourseOnDate,
     title: title,
+    restrictToTermWeeks: restrictToTermWeeks,
   ),
 );
 
@@ -37,12 +40,14 @@ class _SemesterDatePickerSheet extends StatefulWidget {
     required this.termStart,
     required this.hasCourseOnDate,
     required this.title,
+    required this.restrictToTermWeeks,
   });
 
   final DateTime initialDate;
   final DateTime termStart;
   final bool Function(DateTime date) hasCourseOnDate;
   final String title;
+  final bool restrictToTermWeeks;
 
   @override
   State<_SemesterDatePickerSheet> createState() =>
@@ -52,7 +57,6 @@ class _SemesterDatePickerSheet extends StatefulWidget {
 class _SemesterDatePickerSheetState extends State<_SemesterDatePickerSheet> {
   late int _year;
   late int _month;
-  late DateTime _termMondayUtc;
   late List<List<DateTime?>> _rows;
   late List<int> _rowWeeks;
   late Set<int> _courseDays;
@@ -84,8 +88,6 @@ class _SemesterDatePickerSheetState extends State<_SemesterDatePickerSheet> {
   }
 
   void _rebuildMonthCache() {
-    final termMon = mondayOf(widget.termStart);
-    _termMondayUtc = DateTime.utc(termMon.year, termMon.month, termMon.day);
     final firstDay = DateTime(_year, _month, 1);
     final daysInMonth = DateTime(_year, _month + 1, 0).day;
     final leadingEmpty = firstDay.weekday - DateTime.monday;
@@ -115,14 +117,8 @@ class _SemesterDatePickerSheetState extends State<_SemesterDatePickerSheet> {
   int _weekNumForRow(List<DateTime?> row) {
     final first = row.firstWhere((d) => d != null, orElse: () => null);
     if (first == null) return 0;
-    final diff = DateTime.utc(
-      first.year,
-      first.month,
-      first.day,
-    ).difference(_termMondayUtc).inDays;
-    if (diff < 0) return 0;
-    final w = diff ~/ 7 + 1;
-    return w <= maxExtendedWeekCap ? w : 0;
+    return strictWeekOf(widget.termStart, first, maxWeek: maxExtendedWeekCap) ??
+        0;
   }
 
   @override
@@ -192,6 +188,7 @@ class _SemesterDatePickerSheetState extends State<_SemesterDatePickerSheet> {
               scheme: scheme,
               hintColor: theme.hintColor,
               labelSmall: theme.textTheme.labelSmall,
+              restrictToTermWeeks: widget.restrictToTermWeeks,
               onSelectDate: (date) => Navigator.of(context).pop(date),
             ),
           ),
@@ -213,6 +210,7 @@ class _CalendarMonthGrid extends StatelessWidget {
     required this.scheme,
     required this.hintColor,
     required this.labelSmall,
+    required this.restrictToTermWeeks,
     required this.onSelectDate,
   });
 
@@ -224,6 +222,7 @@ class _CalendarMonthGrid extends StatelessWidget {
   final ColorScheme scheme;
   final Color hintColor;
   final TextStyle? labelSmall;
+  final bool restrictToTermWeeks;
   final ValueChanged<DateTime> onSelectDate;
 
   static const double _weekColWidth = 46.0;
@@ -262,6 +261,11 @@ class _CalendarMonthGrid extends StatelessWidget {
       fontWeight: FontWeight.w400,
       color: scheme.onSurface,
     );
+    final disabledText = TextStyle(
+      fontSize: 13,
+      fontWeight: FontWeight.w400,
+      color: scheme.onSurface.withValues(alpha: 0.30),
+    );
     final dotSelected = BoxDecoration(
       shape: BoxShape.circle,
       color: scheme.onPrimary,
@@ -275,10 +279,10 @@ class _CalendarMonthGrid extends StatelessWidget {
       fontSize: 10.5,
     );
 
-    Widget buildDayCell(DateTime date) {
-      final selected = date == initialDate;
-      final isToday = date == today;
-      final hasCourse = courseDays.contains(date.day);
+    Widget buildDayCell(DateTime date, {required bool disabled}) {
+      final selected = !disabled && date == initialDate;
+      final isToday = !disabled && date == today;
+      final hasCourse = !disabled && courseDays.contains(date.day);
       final content = SizedBox(
         height: cellHeight,
         child: Column(
@@ -288,9 +292,11 @@ class _CalendarMonthGrid extends StatelessWidget {
               '${date.day}',
               maxLines: 1,
               softWrap: false,
-              style: selected
-                  ? selectedText
-                  : (isToday ? todayText : normalText),
+              style: disabled
+                  ? disabledText
+                  : (selected
+                        ? selectedText
+                        : (isToday ? todayText : normalText)),
             ),
             const SizedBox(height: 2),
             if (hasCourse)
@@ -311,12 +317,14 @@ class _CalendarMonthGrid extends StatelessWidget {
           : content;
       return Semantics(
         container: true,
-        button: true,
+        button: !disabled,
+        enabled: !disabled,
         selected: selected,
         label:
             '${date.month}月${date.day}日 周${kDayLabels[date.weekday - 1]}'
-            '${hasCourse ? '，有课' : ''}',
-        onTap: () => onSelectDate(date),
+            '${hasCourse ? '，有课' : ''}'
+            '${disabled ? '，不在本学期可选范围内' : ''}',
+        onTap: disabled ? null : () => onSelectDate(date),
         child: ExcludeSemantics(child: visual),
       );
     }
@@ -344,7 +352,8 @@ class _CalendarMonthGrid extends StatelessWidget {
           final localY = details.localPosition.dy - rowIdx * rowStride;
           if (localY > cellHeight) return;
           final picked = rows[rowIdx][col];
-          if (picked != null) {
+          if (picked != null &&
+              !(restrictToTermWeeks && rowWeeks[rowIdx] == 0)) {
             onSelectDate(picked);
           }
         },
@@ -372,7 +381,11 @@ class _CalendarMonthGrid extends StatelessWidget {
                       Expanded(
                         child: date == null
                             ? SizedBox(height: cellHeight)
-                            : buildDayCell(date),
+                            : buildDayCell(
+                                date,
+                                disabled:
+                                    restrictToTermWeeks && rowWeeks[r] == 0,
+                              ),
                       ),
                   ],
                 ),

@@ -45,8 +45,9 @@ DateTime estimateTermStart(Term term, {DateTime? now}) {
   return mondayOf(DateTime(year, 9, 1));
 }
 
-/// 某天是第几周（1-based）。早于开学日时返回 1（而不是 0 或负数）。
-int weekOf(DateTime termStart, DateTime date) {
+/// 某天在学期内的严格周次（1-based）；早于开学周一返回 `null`，
+/// 若指定 [maxWeek] 且超出上限同样返回 `null`。
+int? strictWeekOf(DateTime termStart, DateTime date, {int? maxWeek}) {
   final startUtc = DateTime.utc(termStart.year, termStart.month, termStart.day);
   final startMondayUtc = startUtc.weekday == DateTime.monday
       ? startUtc
@@ -57,9 +58,15 @@ int weekOf(DateTime termStart, DateTime date) {
         );
   final dateUtc = DateTime.utc(date.year, date.month, date.day);
   final diff = dateUtc.difference(startMondayUtc).inDays;
-  if (diff < 0) return 1;
-  return diff ~/ 7 + 1;
+  if (diff < 0) return null;
+  final week = diff ~/ 7 + 1;
+  if (maxWeek != null && week > maxWeek) return null;
+  return week;
 }
+
+/// 某天是第几周（1-based）。早于开学日时返回 1（而不是 0 或负数）。
+int weekOf(DateTime termStart, DateTime date) =>
+    strictWeekOf(termStart, date) ?? 1;
 
 /// 第 [week] 周、星期 [day]（1=周一 … 7=周日）对应的日期。
 DateTime dateOf(DateTime termStart, int week, int day) {

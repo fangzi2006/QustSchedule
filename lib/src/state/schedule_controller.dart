@@ -349,7 +349,7 @@ class ScheduleController extends ChangeNotifier {
     }
   }
 
-  void clearForSchoolReset() {
+  void _resetScheduleState() {
     scheduleLoad = null;
     refreshingNotifier.value = false;
     _blockedSyncDecision = null;
@@ -364,20 +364,9 @@ class ScheduleController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void resetOnSignOut() {
-    scheduleLoad = null;
-    refreshingNotifier.value = false;
-    _blockedSyncDecision = null;
-    _blockedSyncSchedule = null;
-    _schedule = null;
-    _terms = null;
-    _termId = '';
-    _maxWeek = 1;
-    _setWeek(1);
-    _invalidateWeekCaches();
-    notifyListeners();
-    unawaited(_scheduleCache.clear());
-  }
+  void clearForSchoolReset() => _resetScheduleState();
+
+  void resetOnSignOut() => _resetScheduleState();
 
   void hydrateForTest({
     required Schedule schedule,
@@ -488,6 +477,9 @@ class ScheduleController extends ChangeNotifier {
 
   int get currentWeekOfToday =>
       _termStart == null ? 1 : weekOf(_termStart!, DateTime.now());
+
+  /// 钳制在当前课表 `[1, maxWeek]` 范围内的“本周”页码。
+  int get clampedTodayWeek => currentWeekOfToday.clamp(1, _maxWeek);
 
   int get _dataMaxPeriod {
     final schedule = _schedule;

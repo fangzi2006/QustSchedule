@@ -2491,5 +2491,50 @@ void main() {
       expect(find.text('第 16 周'), findsOneWidget);
       expect(find.text(' / 共 16 周'), findsOneWidget);
     });
+
+    testWidgets(
+      'showSemesterDatePicker 开启 restrictToTermWeeks 时禁用开学前与超 52 周日期',
+      (tester) async {
+        final termStart = DateTime(2026, 9, 7); // 2026-09-07 为周一（第 1 周）
+        DateTime? picked;
+
+        await tester.pumpWidget(
+          wrap(
+            Builder(
+              builder: (context) => Scaffold(
+                body: ElevatedButton(
+                  onPressed: () async {
+                    picked = await showSemesterDatePicker(
+                      context,
+                      initialDate: termStart,
+                      termStart: termStart,
+                      hasCourseOnDate: (_) => false,
+                      restrictToTermWeeks: true,
+                    );
+                  },
+                  child: const Text('open-restricted-calendar'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('open-restricted-calendar'));
+        await tester.pumpAndSettle();
+        expect(find.text('2026 年 9 月'), findsOneWidget);
+
+        // 点击开学前日期（9 月 3 日，属于第 0 周行）：应被忽略，弹窗不关闭。
+        await tester.tap(find.text('3'));
+        await tester.pumpAndSettle();
+        expect(picked, isNull);
+        expect(find.text('2026 年 9 月'), findsOneWidget);
+
+        // 点击开学周内日期（9 月 10 日，属于第 1 周）：应正常选中并关闭弹窗。
+        await tester.tap(find.text('10'));
+        await tester.pumpAndSettle();
+        expect(picked, DateTime(2026, 9, 10));
+        expect(find.text('2026 年 9 月'), findsNothing);
+      },
+    );
   });
 }

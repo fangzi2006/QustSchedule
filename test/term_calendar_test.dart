@@ -53,6 +53,12 @@ void main() {
       expect(weekOf(start, DateTime(2026, 9, 6)), 1);
       expect(weekOf(start, DateTime(2026, 9, 7)), 2);
 
+      expect(strictWeekOf(start, DateTime(2026, 8, 30)), isNull); // 开学前周日
+      expect(strictWeekOf(start, DateTime(2026, 8, 31)), 1);
+      expect(strictWeekOf(DateTime(2026, 9, 2), DateTime(2026, 8, 31)), 1);
+      expect(strictWeekOf(start, DateTime(2026, 9, 7), maxWeek: 1), isNull);
+      expect(strictWeekOf(start, DateTime(2026, 9, 6), maxWeek: 1), 1);
+
       expect(dateOf(start, 1, 1), DateTime(2026, 8, 31));
       expect(dateOf(start, 2, 1), DateTime(2026, 9, 7));
       expect(dateOf(start, 2, 7), DateTime(2026, 9, 13));
