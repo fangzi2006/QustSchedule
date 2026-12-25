@@ -347,22 +347,26 @@ void main() {
       await tester.tapAt(const Offset(350, 790));
       await tester.pumpAndSettle();
 
-      // 2. 胶囊滑块按手指绝对位置跟手移动，且周次条在拖动过程中即随页面同步左滑。
+      // 2. 胶囊滑块按手指绝对位置跟手移动，且周次条在拖动过程中相对下方周课表严格静止。
       final switchFinder = find.byKey(
         const ValueKey<String>('term-view-mode-switch'),
       );
       final switchRect = tester.getRect(switchFinder);
       final initialWeekLeft = tester.getRect(weekBtnFinder).left;
+      final initialGridLeft = tester.getRect(find.text('周一')).left;
 
       final drag = await tester.startGesture(
         Offset(switchRect.left + switchRect.width * 0.25, switchRect.center.dy),
       );
       await tester.pump();
-      // 拖至胶囊中线处：滑块与周次条应实时跟手位移（未松手前已明显左移）。
+      // 拖至胶囊中线处：周次条与下方周课表横向位移应完全一致（相对静止）。
       await drag.moveTo(Offset(switchRect.center.dx, switchRect.center.dy));
       await tester.pump();
-      final midWeekLeft = tester.getRect(weekBtnFinder).left;
-      expect(midWeekLeft, lessThan(initialWeekLeft - 30.0));
+      final midWeekDelta = tester.getRect(weekBtnFinder).left - initialWeekLeft;
+      final midGridDelta =
+          tester.getRect(find.text('周一')).left - initialGridLeft;
+      expect(midWeekDelta, lessThan(-100.0));
+      expect((midWeekDelta - midGridDelta).abs(), lessThan(0.5));
 
       // 拖到右段（> 0.5）松手：切入课程页且周次条进入 Offstage。
       await drag.moveTo(

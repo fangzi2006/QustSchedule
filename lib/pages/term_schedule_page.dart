@@ -904,21 +904,19 @@ class _ControlBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                // 左移距离覆盖自身槽宽 + 左内边距(12) + 按钮阴影扩散(12)，
-                // 保证滑至课程页前完整移出屏幕左缘，且静止在课表页时零裁剪不切阴影。
-                final slideDistance =
-                    (constraints.maxWidth.isFinite
-                        ? constraints.maxWidth
-                        : 240.0) +
-                    24.0;
-                return Align(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 与下方 _TermDualViewPager 的 FractionalTranslation(Offset(-p, 0)) 共用同一页宽，
+        // 让周次选择器在滑走/滑回全过程相对周课表严格静止（零视差漂移）。
+        final pageWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Align(
                   alignment: Alignment.centerLeft,
                   child: ListenableBuilder(
                     listenable: controller,
@@ -945,7 +943,7 @@ class _ControlBar extends StatelessWidget {
                             child: IgnorePointer(
                               ignoring: p > 0.01,
                               child: Transform.translate(
-                                offset: Offset(-p * slideDistance, 0.0),
+                                offset: Offset(-p * pageWidth, 0.0),
                                 child: child,
                               ),
                             ),
@@ -954,31 +952,31 @@ class _ControlBar extends StatelessWidget {
                       );
                     },
                   ),
-                );
-              },
-            ),
-          ),
-          const SizedBox(width: 8),
-          ValueListenableBuilder<_TermViewMode>(
-            valueListenable: viewMode,
-            builder: (context, mode, _) => SchedulePillSwitch(
-              key: const ValueKey<String>('term-view-mode-switch'),
-              leftLabel: '课表',
-              rightLabel: '课程',
-              leftIcon: Icons.calendar_view_week_rounded,
-              rightIcon: Icons.menu_book_rounded,
-              isRightSelected: mode == _TermViewMode.courses,
-              progress: viewProgress,
-              onDragStart: onPillDragStart,
-              onDragProgress: onPillDragProgress,
-              onDragEnd: onPillDragEnd,
-              onChanged: (isCourses) => onModeChanged(
-                isCourses ? _TermViewMode.courses : _TermViewMode.week,
+                ),
               ),
-            ),
+              const SizedBox(width: 8),
+              ValueListenableBuilder<_TermViewMode>(
+                valueListenable: viewMode,
+                builder: (context, mode, _) => SchedulePillSwitch(
+                  key: const ValueKey<String>('term-view-mode-switch'),
+                  leftLabel: '课表',
+                  rightLabel: '课程',
+                  leftIcon: Icons.calendar_view_week_rounded,
+                  rightIcon: Icons.menu_book_rounded,
+                  isRightSelected: mode == _TermViewMode.courses,
+                  progress: viewProgress,
+                  onDragStart: onPillDragStart,
+                  onDragProgress: onPillDragProgress,
+                  onDragEnd: onPillDragEnd,
+                  onChanged: (isCourses) => onModeChanged(
+                    isCourses ? _TermViewMode.courses : _TermViewMode.week,
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 }
