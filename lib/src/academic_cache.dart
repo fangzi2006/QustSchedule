@@ -246,6 +246,13 @@ abstract class GradesCache {
   /// 在保留既有已缓存成绩条目的前提下，原子标记指定学期为未评教状态。
   Future<void> markNotEvaluated(String termId);
 
+  /// 原子更新指定学期中匹配条目的成绩分项缓存。
+  Future<void> updateGradeComponents(
+    String termId,
+    bool Function(GradeItem item) matcher,
+    List<GradeComponent> components,
+  );
+
   Future<void> clear();
 }
 
@@ -303,6 +310,22 @@ class FileGradesCache implements GradesCache {
   );
 
   @override
+  Future<void> updateGradeComponents(
+    String termId,
+    bool Function(GradeItem item) matcher,
+    List<GradeComponent> components,
+  ) => _store.updateTerm(termId, (existing) {
+    final prevItems = existing?.items ?? const <GradeItem>[];
+    final nextItems = _replaceGradeComponents(prevItems, matcher, components);
+    return CachedTermGrades(
+      termId: termId,
+      items: nextItems,
+      fetchedAt: existing?.fetchedAt ?? DateTime.now(),
+      isNotEvaluated: existing?.isNotEvaluated ?? false,
+    );
+  });
+
+  @override
   Future<void> clear() => _store.clear();
 }
 
@@ -324,6 +347,13 @@ class LateGradesCache implements GradesCache {
 
   @override
   Future<void> markNotEvaluated(String termId) async {}
+
+  @override
+  Future<void> updateGradeComponents(
+    String termId,
+    bool Function(GradeItem item) matcher,
+    List<GradeComponent> components,
+  ) async {}
 
   @override
   Future<void> clear() async {}
@@ -366,5 +396,33 @@ class InMemoryGradesCache implements GradesCache {
   }
 
   @override
+  Future<void> updateGradeComponents(
+    String termId,
+    bool Function(GradeItem item) matcher,
+    List<GradeComponent> components,
+  ) async {
+    final existing = _data[termId];
+    if (existing == null) return;
+    _data[termId] = CachedTermGrades(
+      termId: termId,
+      items: _replaceGradeComponents(existing.items, matcher, components),
+      fetchedAt: existing.fetchedAt,
+      isNotEvaluated: existing.isNotEvaluated,
+    );
+  }
+
+  @override
   Future<void> clear() async => _data.clear();
+}
+
+List<GradeItem> _replaceGradeComponents(
+  List<GradeItem> items,
+  bool Function(GradeItem item) matcher,
+  List<GradeComponent> components,
+) {
+  final frozen = List<GradeComponent>.unmodifiable(components);
+  return <GradeItem>[
+    for (final item in items)
+      matcher(item) ? item.copyWith(components: frozen) : item,
+  ];
 }

@@ -158,6 +158,85 @@ class AcademicController extends ChangeNotifier {
   bool _academicLoading = false;
   bool get academicLoading => _academicLoading;
 
+  final Set<String> _loadingDetailKeys = <String>{};
+  final Map<String, String> _detailErrors = <String, String>{};
+
+  bool isGradeDetailLoading(GradeItem grade) =>
+      _loadingDetailKeys.contains(gradeDetailKey(grade));
+
+  String? gradeDetailError(GradeItem grade) =>
+      _detailErrors[gradeDetailKey(grade)];
+
+  void _clearGradeDetailTransientState() {
+    _loadingDetailKeys.clear();
+    _detailErrors.clear();
+  }
+
+  /// 按需拉取单门课程的成绩分项（备用单科接口，用于补考或批量分项未命中条目）。
+  Future<void> loadGradeDetails(
+    GradeItem grade, {
+    bool forceRefresh = false,
+  }) async {
+    if (_disposed) return;
+    if (!forceRefresh && grade.components != null) return;
+
+    final key = gradeDetailKey(grade);
+    if (_loadingDetailKeys.contains(key)) return;
+
+    final termId = grade.termId?.isNotEmpty == true
+        ? grade.termId!
+        : (_loadedAcademicTerm.isNotEmpty
+              ? _loadedAcademicTerm
+              : academicTermId);
+    if (grade.classSectionId.isEmpty || termId.isEmpty) {
+      _detailErrors[key] = '请先刷新本学期成绩后再查看分项';
+      notifyListeners();
+      return;
+    }
+
+    final int resetEpoch = _resetEpoch;
+    final String expectedTerm = _loadedAcademicTerm;
+    _detailErrors.remove(key);
+    _loadingDetailKeys.add(key);
+    notifyListeners();
+
+    try {
+      final components = await _academicService.fetchGradeDetails(
+        termId,
+        grade.termId == null ? grade.copyWith(termId: termId) : grade,
+        shouldCache: () =>
+            !_disposed && resetEpoch == _resetEpoch && !_sessionBlocked,
+      );
+      if (_disposed ||
+          resetEpoch != _resetEpoch ||
+          _loadedAcademicTerm != expectedTerm) {
+        return;
+      }
+      final frozen = List<GradeComponent>.unmodifiable(components);
+      _grades = List<GradeItem>.unmodifiable(<GradeItem>[
+        for (final item in _grades)
+          gradeDetailKey(item) == key
+              ? item.copyWith(components: frozen)
+              : item,
+      ]);
+      _detailErrors.remove(key);
+    } catch (e) {
+      if (_disposed ||
+          resetEpoch != _resetEpoch ||
+          _loadedAcademicTerm != expectedTerm) {
+        return;
+      }
+      _detailErrors[key] =
+          e is AcademicError && e.code == ErrorCode.notEvaluated
+          ? '该课程尚未完成评教，暂无法查看分项'
+          : HintNoticeController.describeError(e, fallback: '获取成绩分项失败，请重试');
+    } finally {
+      if (_loadingDetailKeys.remove(key) && !_disposed) {
+        notifyListeners();
+      }
+    }
+  }
+
   int _academicLoadSeq = 0;
   int _resetEpoch = 0;
   String? _loadingAcademicTerm;
@@ -519,7 +598,10 @@ class AcademicController extends ChangeNotifier {
               outcome.grades != null ||
               outcome.notEvaluated)) {
         if (outcome.exams != null) _exams = outcome.exams!;
-        if (outcome.grades != null) _grades = outcome.grades!;
+        if (outcome.grades != null) {
+          _grades = outcome.grades!;
+          _clearGradeDetailTransientState();
+        }
         if (outcome.grades != null || outcome.notEvaluated) {
           _isNotEvaluated = outcome.notEvaluated;
           _loadedAcademicGradesTerm = target;
@@ -642,6 +724,7 @@ class AcademicController extends ChangeNotifier {
   }) {
     _exams = exams;
     _grades = grades;
+    _clearGradeDetailTransientState();
     _isNotEvaluated = isNotEvaluated;
     _loadedAcademicTerm = termId;
     if (gradesLoaded) {
@@ -680,7 +763,13 @@ class AcademicController extends ChangeNotifier {
 
     final results = await Future.wait<Object?>(<Future<Object?>>[
       safeRun(_academicService.fetchExams(termId, shouldCache: shouldCache)),
-      safeRun(_academicService.fetchGrades(termId, shouldCache: shouldCache)),
+      safeRun(
+        _academicService.fetchGrades(
+          termId,
+          existingGrades: existingGrades?.items,
+          shouldCache: shouldCache,
+        ),
+      ),
     ]);
 
     final Object? examRes = results[0];
@@ -739,6 +828,7 @@ class AcademicController extends ChangeNotifier {
   Future<void> clearDataForDebug() async {
     _exams = const <ExamItem>[];
     _grades = const <GradeItem>[];
+    _clearGradeDetailTransientState();
     _isNotEvaluated = false;
     _loadedAcademicTerm = '';
     _loadedAcademicGradesTerm = '';
@@ -764,6 +854,7 @@ class AcademicController extends ChangeNotifier {
     _loadedAcademicGradesTerm = '';
     _exams = const <ExamItem>[];
     _grades = const <GradeItem>[];
+    _clearGradeDetailTransientState();
     _clearCurrentTermExams();
     _isNotEvaluated = false;
     _academicError = null;
@@ -817,7 +908,10 @@ class AcademicController extends ChangeNotifier {
     final bool gradesChanged =
         (hasOldGrades || isDebugCleared) &&
         freshGrades != null &&
-        !listEquals(existingGrades ?? const <GradeItem>[], freshGrades);
+        !_coreGradeListsEqual(
+          existingGrades ?? const <GradeItem>[],
+          freshGrades,
+        );
 
     if (examsChanged && gradesChanged) {
       return '学业数据有更新';
@@ -827,6 +921,14 @@ class AcademicController extends ChangeNotifier {
       return '成绩有更新';
     }
     return null;
+  }
+
+  static bool _coreGradeListsEqual(List<GradeItem> a, List<GradeItem> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!isSameCoreGrade(a[i], b[i])) return false;
+    }
+    return true;
   }
 
   @override

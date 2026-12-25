@@ -260,6 +260,21 @@ class ScheduleService {
   Future<List<GradeItem>> fetchGrades([String? termId]) =>
       _runWithReloginRetry((client) => client.fetchGrades(termId));
 
+  /// 批量取学期成绩分项（`N305007`）。
+  ///
+  /// 仅在主成绩刚拉取成功后的当前会话上做单次尽力尝试，不走自动重登重试，
+  /// 避免未开通 `N305007` 菜单的学校因重定向登录页而误扣重登熔断额度。
+  Future<Map<String, List<GradeComponent>>> fetchGradeBreakdowns([
+    String? termId,
+  ]) async {
+    final client = await _ensureClient();
+    return client.fetchGradeBreakdowns(termId);
+  }
+
+  /// 单科取成绩分项详情（`N305005` 备用接口）；失效时走同一套重登重试。
+  Future<List<GradeComponent>> fetchGradeDetails(GradeItem grade) =>
+      _runWithReloginRetry((client) => client.fetchGradeDetails(grade));
+
   Future<T> _runWithReloginRetry<T>(
     Future<T> Function(ScheduleBackend client) run, {
     VoidCallback? onAfterReloginBeforeRetry,

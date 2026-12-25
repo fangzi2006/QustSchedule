@@ -50,6 +50,8 @@ class AcademicPage extends StatefulWidget {
 class _AcademicPageState extends State<AcademicPage> {
   AppModel get model => widget.model;
   bool _loadCheckScheduled = false;
+  final Set<String> _expandedGradeKeys = <String>{};
+  String _expandedGradesTerm = '';
 
   _ExamPresentation? _presentation;
   Timer? _transitionTimer;
@@ -218,12 +220,33 @@ class _AcademicPageState extends State<AcademicPage> {
     return next;
   }
 
+  void _toggleGradeExpanded(GradeItem grade) {
+    final key = gradeDetailKey(grade);
+    final expanding = !_expandedGradeKeys.contains(key);
+    setState(() {
+      if (expanding) {
+        _expandedGradeKeys.add(key);
+      } else {
+        _expandedGradeKeys.remove(key);
+      }
+    });
+    if (expanding &&
+        grade.components == null &&
+        !model.academic.isGradeDetailLoading(grade)) {
+      unawaited(model.academic.loadGradeDetails(grade));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: _pageListenable,
       builder: (context, _) {
         final currentTermId = model.academic.academicTermId;
+        if (_expandedGradesTerm != currentTermId) {
+          _expandedGradesTerm = currentTermId;
+          _expandedGradeKeys.clear();
+        }
         final terms = model.scheduleState.terms?.items ?? const <Term>[];
         final currentTermStart =
             (currentTermId.isNotEmpty &&
@@ -318,6 +341,22 @@ class _AcademicPageState extends State<AcademicPage> {
                             loading:
                                 model.academic.academicLoading &&
                                 model.academic.grades.isEmpty,
+                            expandedKeys: _expandedGradeKeys,
+                            isDetailLoading:
+                                model.academic.isGradeDetailLoading,
+                            detailErrorOf: model.academic.gradeDetailError,
+                            onToggleGrade: _toggleGradeExpanded,
+                            onRetryGrade: (grade) => unawaited(
+                              model.academic.loadGradeDetails(
+                                grade,
+                                forceRefresh: true,
+                              ),
+                            ),
+                            onRefreshTerm: model.academic.academicLoading
+                                ? null
+                                : () => unawaited(
+                                    model.academic.refreshAcademicData(),
+                                  ),
                           ),
                         ],
                       ),
@@ -948,6 +987,12 @@ List<Widget> _buildGradeSectionSlivers(
   required GradeStats stats,
   required bool isNotEvaluated,
   required bool loading,
+  required Set<String> expandedKeys,
+  required bool Function(GradeItem grade) isDetailLoading,
+  required String? Function(GradeItem grade) detailErrorOf,
+  required ValueChanged<GradeItem> onToggleGrade,
+  required ValueChanged<GradeItem> onRetryGrade,
+  required VoidCallback? onRefreshTerm,
 }) {
   final theme = Theme.of(context);
   final scheme = theme.colorScheme;
@@ -1015,14 +1060,30 @@ List<Widget> _buildGradeSectionSlivers(
     const SliverToBoxAdapter(child: SizedBox(height: 12)),
     SliverList.builder(
       itemCount: grades.length,
-      itemBuilder: (context, i) => _LazyCardSegment(
-        isFirst: i == 0,
-        isLast: i == grades.length - 1,
-        color: cardColor,
-        side: borderSide,
-        showTopDivider: i > 0,
-        child: _GradeListTile(grade: grades[i]),
-      ),
+      itemBuilder: (context, i) {
+        final grade = grades[i];
+        final isFirst = i == 0;
+        final isLast = i == grades.length - 1;
+        final expanded = expandedKeys.contains(gradeDetailKey(grade));
+        return _LazyCardSegment(
+          isFirst: isFirst,
+          isLast: isLast,
+          color: cardColor,
+          side: borderSide,
+          showTopDivider: i > 0,
+          child: _GradeListTile(
+            grade: grade,
+            isFirst: isFirst,
+            isLast: isLast,
+            expanded: expanded,
+            detailLoading: isDetailLoading(grade),
+            detailError: detailErrorOf(grade),
+            onToggle: () => onToggleGrade(grade),
+            onRetry: () => onRetryGrade(grade),
+            onRefreshTerm: onRefreshTerm,
+          ),
+        );
+      },
     ),
   ];
 }
@@ -1315,61 +1376,131 @@ class _GpaStatsCard extends StatelessWidget {
 }
 
 class _GradeListTile extends StatelessWidget {
-  const _GradeListTile({required this.grade});
+  const _GradeListTile({
+    required this.grade,
+    required this.isFirst,
+    required this.isLast,
+    required this.expanded,
+    required this.detailLoading,
+    required this.detailError,
+    required this.onToggle,
+    required this.onRetry,
+    required this.onRefreshTerm,
+  });
 
   final GradeItem grade;
+  final bool isFirst;
+  final bool isLast;
+  final bool expanded;
+  final bool detailLoading;
+  final String? detailError;
+  final VoidCallback onToggle;
+  final VoidCallback onRetry;
+  final VoidCallback? onRefreshTerm;
+
+  BorderRadius _segmentBorderRadius() {
+    const r = Radius.circular(AppRadius.card);
+    return BorderRadius.vertical(
+      top: isFirst ? r : Radius.zero,
+      bottom: isLast ? r : Radius.zero,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final colors = AppColors.of(context);
+    final scoreColor = _gradeScoreColor(grade.rawScore, scheme, colors);
+    final borderRadius = _segmentBorderRadius();
 
-    final scoreColor = _scoreColor(grade.rawScore, scheme, colors);
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: Row(
+    return Material(
+      type: MaterialType.transparency,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  grade.courseName,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
+          InkWell(
+            onTap: onToggle,
+            borderRadius: expanded
+                ? BorderRadius.vertical(
+                    top: isFirst
+                        ? const Radius.circular(AppRadius.card)
+                        : Radius.zero,
+                  )
+                : borderRadius,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          grade.courseName,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          [
+                            if (grade.courseNature.isNotEmpty)
+                              grade.courseNature,
+                            '${grade.credit} 学分',
+                            if (grade.gradePoint != null)
+                              '绩点 ${grade.gradePoint}',
+                            if (grade.examNature.isNotEmpty &&
+                                grade.examNature != '正常考试')
+                              grade.examNature,
+                          ].join(' · '),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.outline,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  [
-                    if (grade.courseNature.isNotEmpty) grade.courseNature,
-                    '${grade.credit} 学分',
-                    if (grade.gradePoint != null) '绩点 ${grade.gradePoint}',
-                    if (grade.examNature.isNotEmpty &&
-                        grade.examNature != '正常考试')
-                      grade.examNature,
-                  ].join(' · '),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: scheme.outline,
+                  const SizedBox(width: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scoreColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(AppRadius.small),
+                    ),
+                    child: Text(
+                      grade.rawScore,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: scoreColor,
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-          const SizedBox(width: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
-              color: scoreColor.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(AppRadius.small),
-            ),
-            child: Text(
-              grade.rawScore,
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.bold,
-                color: scoreColor,
+          AnimatedCrossFade(
+            duration: const Duration(milliseconds: 220),
+            reverseDuration: const Duration(milliseconds: 180),
+            sizeCurve: Curves.easeOutCubic,
+            firstCurve: Curves.easeOut,
+            secondCurve: Curves.easeOut,
+            crossFadeState: expanded
+                ? CrossFadeState.showSecond
+                : CrossFadeState.showFirst,
+            firstChild: const SizedBox(width: double.infinity),
+            secondChild: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+              child: _GradeComponentsPanel(
+                grade: grade,
+                loading: detailLoading,
+                error: detailError,
+                onRetry: onRetry,
+                onRefreshTerm: onRefreshTerm,
               ),
             ),
           ),
@@ -1377,23 +1508,409 @@ class _GradeListTile extends StatelessWidget {
       ),
     );
   }
+}
 
-  Color _scoreColor(String score, ColorScheme scheme, AppColors colors) {
+Color _gradeScoreColor(String score, ColorScheme scheme, AppColors colors) {
+  final num = double.tryParse(score);
+  if (num != null) {
+    if (num >= 90) return colors.scoreExcellent;
+    if (num >= 60) return scheme.primary;
+    return scheme.error;
+  }
+  final trimmed = score.trim();
+  if (trimmed == '优秀') return colors.scoreExcellent;
+  if (GradeStats.passingScoreLabels.contains(trimmed)) {
+    return scheme.primary;
+  }
+  if (const ['不及格', '不合格', '不通过', 'F', 'f'].contains(trimmed)) {
+    return scheme.error;
+  }
+  return scheme.onSurface;
+}
+
+double? _parseComponentWeightPercent(String weight) {
+  final trimmed = weight.trim();
+  if (!trimmed.endsWith('%')) return null;
+  final value = double.tryParse(trimmed.substring(0, trimmed.length - 1));
+  return (value != null && value > 0) ? value : null;
+}
+
+/// 过滤掉与头部总分完全重复的「总评」行（仅在存在其他分项时去重，保留补考/差异对照）。
+List<GradeComponent> _visibleGradeComponents(GradeItem grade) {
+  final raw = grade.components;
+  if (raw == null || raw.isEmpty) return const <GradeComponent>[];
+  final hasNonTotal = raw.any((c) => c.name != '总评');
+  if (!hasNonTotal) return raw;
+  final headerScore = grade.rawScore.trim();
+  return <GradeComponent>[
+    for (final c in raw)
+      if (!(c.name == '总评' &&
+          (c.score.isEmpty || c.score.trim() == headerScore)))
+        c,
+  ];
+}
+
+class _GradeComponentsPanel extends StatelessWidget {
+  const _GradeComponentsPanel({
+    required this.grade,
+    required this.loading,
+    required this.error,
+    required this.onRetry,
+    required this.onRefreshTerm,
+  });
+
+  final GradeItem grade;
+  final bool loading;
+  final String? error;
+  final VoidCallback onRetry;
+  final VoidCallback? onRefreshTerm;
+
+  static List<Color> _segmentPalette(ColorScheme scheme, AppColors colors) =>
+      <Color>[
+        scheme.primary,
+        colors.scoreExcellent,
+        const Color(0xFFE09F3E),
+        const Color(0xFF7C6AE6),
+        const Color(0xFFE06D53),
+      ];
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final colors = AppColors.of(context);
+    final tileBg = theme.scaffoldBackgroundColor;
+    final tileBorder = scheme.outlineVariant.withValues(alpha: 0.35);
+
+    Widget body;
+    if (loading) {
+      body = _buildLoadingSkeleton(tileBg, tileBorder);
+    } else if (error != null) {
+      body = _buildNoticeBar(
+        context,
+        tileBg: tileBg,
+        tileBorder: tileBorder,
+        needsTermRefresh: grade.classSectionId.isEmpty,
+      );
+    } else {
+      final items = _visibleGradeComponents(grade);
+      if (items.isEmpty) {
+        body = Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: tileBg,
+            borderRadius: BorderRadius.circular(AppRadius.medium),
+            border: Border.all(color: tileBorder),
+          ),
+          child: Text(
+            '教务系统暂未公布该课程分项成绩',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall?.copyWith(color: scheme.outline),
+          ),
+        );
+      } else {
+        body = _buildBreakdownContent(
+          context,
+          items: items,
+          palette: _segmentPalette(scheme, colors),
+          tileBg: tileBg,
+          tileBorder: tileBorder,
+        );
+      }
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.3)),
+        const SizedBox(height: 12),
+        body,
+      ],
+    );
+  }
+
+  Widget _buildLoadingSkeleton(Color tileBg, Color tileBorder) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Container(
+          height: 5,
+          decoration: BoxDecoration(
+            color: tileBg,
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: <Widget>[
+            Expanded(child: _skeletonChip(tileBg, tileBorder)),
+            const SizedBox(width: 8),
+            Expanded(child: _skeletonChip(tileBg, tileBorder)),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _skeletonChip(Color tileBg, Color tileBorder) {
+    return Container(
+      height: 58,
+      decoration: BoxDecoration(
+        color: tileBg,
+        borderRadius: BorderRadius.circular(AppRadius.medium),
+        border: Border.all(color: tileBorder),
+      ),
+    );
+  }
+
+  Widget _buildNoticeBar(
+    BuildContext context, {
+    required Color tileBg,
+    required Color tileBorder,
+    required bool needsTermRefresh,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: tileBg,
+        borderRadius: BorderRadius.circular(AppRadius.medium),
+        border: Border.all(color: tileBorder),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(
+            needsTermRefresh
+                ? Icons.info_outline_rounded
+                : Icons.error_outline_rounded,
+            size: 16,
+            color: needsTermRefresh ? scheme.outline : scheme.error,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              error!,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: needsTermRefresh
+                    ? scheme.onSurfaceVariant
+                    : scheme.error,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          TextButton(
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: needsTermRefresh ? onRefreshTerm : onRetry,
+            child: Text(needsTermRefresh ? '刷新成绩' : '重试'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBreakdownContent(
+    BuildContext context, {
+    required List<GradeComponent> items,
+    required List<Color> palette,
+    required Color tileBg,
+    required Color tileBorder,
+  }) {
+    final weights = <double?>[
+      for (final c in items) _parseComponentWeightPercent(c.weight),
+    ];
+    final hasDistributionBar = weights.whereType<double>().isNotEmpty;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (hasDistributionBar) ...<Widget>[
+          _WeightDistributionBar(weights: weights, palette: palette),
+          const SizedBox(height: 10),
+        ],
+        LayoutBuilder(
+          builder: (context, constraints) {
+            const spacing = 8.0;
+            final maxWidth = constraints.maxWidth;
+            final int columns;
+            if (items.length == 1) {
+              columns = 1;
+            } else if (maxWidth >= 560) {
+              columns = items.length.clamp(2, 4);
+            } else if (items.length == 3 && maxWidth >= 340) {
+              columns = 3;
+            } else {
+              columns = 2;
+            }
+            final itemWidth = (maxWidth - spacing * (columns - 1)) / columns;
+
+            return Wrap(
+              spacing: spacing,
+              runSpacing: spacing,
+              children: <Widget>[
+                for (var i = 0; i < items.length; i++)
+                  SizedBox(
+                    width: itemWidth,
+                    child: _GradeComponentChip(
+                      component: items[i],
+                      dotColor: hasDistributionBar
+                          ? palette[i % palette.length]
+                          : null,
+                      backgroundColor: tileBg,
+                      borderColor: tileBorder,
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
+class _WeightDistributionBar extends StatelessWidget {
+  const _WeightDistributionBar({required this.weights, required this.palette});
+
+  final List<double?> weights;
+  final List<Color> palette;
+
+  @override
+  Widget build(BuildContext context) {
+    final segments = <({int index, double weight})>[
+      for (var i = 0; i < weights.length; i++)
+        if (weights[i] != null) (index: i, weight: weights[i]!),
+    ];
+    if (segments.isEmpty) return const SizedBox.shrink();
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(AppRadius.pill),
+      child: SizedBox(
+        height: 5,
+        child: Row(
+          children: <Widget>[
+            for (var i = 0; i < segments.length; i++) ...<Widget>[
+              if (i > 0) const SizedBox(width: 2),
+              Expanded(
+                flex: (segments[i].weight * 10).round().clamp(1, 1000),
+                child: ColoredBox(
+                  color: palette[segments[i].index % palette.length].withValues(
+                    alpha: 0.78,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _GradeComponentChip extends StatelessWidget {
+  const _GradeComponentChip({
+    required this.component,
+    required this.dotColor,
+    required this.backgroundColor,
+    required this.borderColor,
+  });
+
+  final GradeComponent component;
+  final Color? dotColor;
+  final Color backgroundColor;
+  final Color borderColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final colors = AppColors.of(context);
+    final hasScore = component.score.isNotEmpty;
+    final displayScore = hasScore ? component.score : '—';
+    final scoreColor = !hasScore
+        ? scheme.outline
+        : _componentValueColor(component.score, scheme, colors);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+      decoration: BoxDecoration(
+        color: backgroundColor,
+        borderRadius: BorderRadius.circular(AppRadius.medium),
+        border: Border.all(color: borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              if (dotColor != null) ...<Widget>[
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: dotColor!.withValues(alpha: 0.85),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              Expanded(
+                child: Text(
+                  component.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+              if (component.weight.isNotEmpty) ...<Widget>[
+                const SizedBox(width: 6),
+                Text(
+                  component.weight,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: scheme.outline,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            displayScore,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: scoreColor,
+              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Color _componentValueColor(
+    String score,
+    ColorScheme scheme,
+    AppColors colors,
+  ) {
     final num = double.tryParse(score);
     if (num != null) {
       if (num >= 90) return colors.scoreExcellent;
-      if (num >= 60) return scheme.primary;
+      if (num >= 60) return scheme.onSurface;
       return scheme.error;
     }
-    final trimmed = score.trim();
-    if (trimmed == '优秀') return colors.scoreExcellent;
-    if (GradeStats.passingScoreLabels.contains(trimmed)) {
-      return scheme.primary;
-    }
-    if (const ['不及格', '不合格', '不通过', 'F', 'f'].contains(trimmed)) {
-      return scheme.error;
-    }
-    return scheme.onSurface;
+    return _gradeScoreColor(score, scheme, colors);
   }
 }
 

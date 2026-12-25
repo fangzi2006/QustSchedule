@@ -18,6 +18,12 @@ abstract class ScheduleBackend {
 
   Future<List<GradeItem>> fetchGrades([String? termId]);
 
+  Future<Map<String, List<GradeComponent>>> fetchGradeBreakdowns([
+    String? termId,
+  ]);
+
+  Future<List<GradeComponent>> fetchGradeDetails(GradeItem grade);
+
   Future<AuthState> login(Credentials credentials);
 
   Future<AuthState> submitCaptcha(String code);
@@ -87,6 +93,15 @@ class ZfBackend implements ScheduleBackend {
   @override
   Future<List<GradeItem>> fetchGrades([String? termId]) =>
       _client.fetchGrades(termId);
+
+  @override
+  Future<Map<String, List<GradeComponent>>> fetchGradeBreakdowns([
+    String? termId,
+  ]) => _client.fetchGradeBreakdowns(termId);
+
+  @override
+  Future<List<GradeComponent>> fetchGradeDetails(GradeItem grade) =>
+      _client.fetchGradeDetails(grade);
 
   @override
   Future<AuthState> login(Credentials credentials) =>

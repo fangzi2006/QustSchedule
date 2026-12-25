@@ -47,7 +47,7 @@ void main() {
       expect(items.first.courseName, '大学体育');
     });
 
-    test('GradeItem JSON 往返序列化保真', () {
+    test('GradeItem JSON 往返序列化保真（含分项与向后兼容旧缓存）', () {
       const original = GradeItem(
         courseName: '软件工程',
         courseCode: 'CS301',
@@ -59,12 +59,79 @@ void main() {
         courseCategory: '专业课',
         examNature: '正常考试',
         termId: '2024-2025-2',
+        classSectionId: 'JXB_CS301',
+        studentInternalId: 'XH_001',
+        components: <GradeComponent>[
+          GradeComponent(name: '平时', weight: '30%', score: '95'),
+          GradeComponent(name: '期末', weight: '70%', score: '90.7'),
+          GradeComponent(name: '总评', score: '92'),
+        ],
       );
       final json = original.toJson();
       final restored = GradeItem.fromJson(json);
       expect(restored, equals(original));
       expect(restored.hashCode, equals(original.hashCode));
       expect(restored.toString(), contains('软件工程'));
+
+      // 旧版本缓存无 classSectionId/studentInternalId/components 时安全解析
+      final legacy = GradeItem.fromJson(<String, dynamic>{
+        'courseName': '旧缓存课程',
+        'credit': 2.0,
+        'rawScore': '85',
+      });
+      expect(legacy.classSectionId, isEmpty);
+      expect(legacy.studentInternalId, isEmpty);
+      expect(legacy.components, isNull);
+    });
+
+    test('jsonGradeBreakdowns 解析占比、空值与分组键', () {
+      final map = jsonGradeBreakdowns(<Map<String, dynamic>>[
+        <String, dynamic>{
+          'xnm': '2025',
+          'xqm': '12',
+          'jxb_id': 'JXB_1',
+          'xmblmc': '课堂活动(20%)',
+          'xmcj': '90',
+        },
+        <String, dynamic>{
+          'xnm': '2025',
+          'xqm': '12',
+          'jxb_id': 'JXB_1',
+          'xmblmc': '期末(80%)',
+          'xmcj': null,
+        },
+        <String, dynamic>{
+          'xnm': '2025',
+          'xqm': '12',
+          'jxb_id': 'JXB_1',
+          'xmblmc': '总评',
+          'xmcj': 'null',
+        },
+      ]);
+      final list = map['2025-2026-2|JXB_1'];
+      expect(list, isNotNull);
+      expect(list, const <GradeComponent>[
+        GradeComponent(name: '课堂活动', weight: '20%', score: '90'),
+        GradeComponent(name: '期末', weight: '80%', score: ''),
+        GradeComponent(name: '总评', weight: '', score: ''),
+      ]);
+    });
+
+    test('htmlGradeDetails 解析正常考与补考 HTML 分项表格', () {
+      const html = '''
+      <table>
+        <tr><th>成绩分项</th><th>成绩分项比例</th><th>成绩</th></tr>
+        <tr><td>【 课堂活动 】</td><td>30%&nbsp;</td><td>88&nbsp;</td></tr>
+        <tr><td>【 补考 】</td><td>&nbsp;</td><td>69&nbsp;</td></tr>
+        <tr><td>【 总评 】</td><td>&nbsp;</td><td>46&nbsp;</td></tr>
+      </table>
+      ''';
+      final items = htmlGradeDetails(html);
+      expect(items, const <GradeComponent>[
+        GradeComponent(name: '课堂活动', weight: '30%', score: '88'),
+        GradeComponent(name: '补考', weight: '', score: '69'),
+        GradeComponent(name: '总评', weight: '', score: '46'),
+      ]);
     });
   });
 
@@ -164,6 +231,81 @@ void main() {
         );
         client.dispose();
       });
+    });
+
+    test('fetchGradeBreakdowns 与 fetchGradeDetails 正常请求并解析', () async {
+      await withServer((server) async {
+        final client =
+            vmZhengfangClient(ZfClientConfig(baseUrl: server.baseUrl));
+        await client.login(Credentials(server.username, server.password));
+
+        final grades = await client.fetchGrades('2026-2027-1');
+        expect(grades.first.classSectionId, 'JXB_MATH_1');
+        expect(grades.first.studentInternalId, 'XH_2026000001');
+
+        final breakdowns = await client.fetchGradeBreakdowns('2026-2027-1');
+        expect(breakdowns['2026-2027-1|JXB_MATH_1'], hasLength(3));
+        expect(breakdowns['2026-2027-1|JXB_MATH_1']!.first.weight, '20%');
+
+        final details = await client.fetchGradeDetails(grades.first);
+        expect(details, const <GradeComponent>[
+          GradeComponent(name: '补考', weight: '', score: '69'),
+          GradeComponent(name: '总评', weight: '', score: '46'),
+        ]);
+
+        // 缺少 classSectionId 抛 validationFailed
+        await expectLater(
+          client.fetchGradeDetails(
+            const GradeItem(
+              courseName: '缺ID课',
+              credit: 1.0,
+              rawScore: '80',
+              termId: '2026-2027-1',
+            ),
+          ),
+          throwsA(
+            isA<AcademicError>().having(
+              (e) => e.code,
+              'code',
+              ErrorCode.validationFailed,
+            ),
+          ),
+        );
+        client.dispose();
+      });
+    });
+
+    test('fetchGradeDetails 遇到单科未评教提示抛出 notEvaluated', () async {
+      await withServer(
+        (server) async {
+          final client =
+              vmZhengfangClient(ZfClientConfig(baseUrl: server.baseUrl));
+          await client.login(Credentials(server.username, server.password));
+
+          await expectLater(
+            client.fetchGradeDetails(
+              const GradeItem(
+                courseName: '未评教课',
+                credit: 2.0,
+                rawScore: '85',
+                termId: '2026-2027-1',
+                classSectionId: 'JXB_1',
+              ),
+            ),
+            throwsA(
+              isA<AcademicError>().having(
+                (e) => e.code,
+                'code',
+                ErrorCode.notEvaluated,
+              ),
+            ),
+          );
+          client.dispose();
+        },
+        const SyntheticZfOptions(
+          gradeDetailsBody: '<div>该课程未完成评价，请先评教</div>',
+        ),
+      );
     });
   });
 }

@@ -34,6 +34,7 @@ export 'src/types.dart'
         AuthenticatedState,
         CaptchaState,
         ExamItem,
+        GradeComponent,
         GradeItem,
         RawHttpRequest,
         RawHttpResponse,

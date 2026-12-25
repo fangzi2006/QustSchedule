@@ -204,6 +204,7 @@ class AppModel {
 - `GradeStats`：`averageGpa` (`sum(gradePoint * credit) / sum(credit where gradePoint != null && credit > 0)`)、`totalCredits`、`passedCredits`、`totalCourses`、`passedCourses`。
 - **铁律**：`GradeStats.calculate` 仅用教务原生 `grade.gradePoint` (`jd`)，禁自行按百分制换算。
 - **`isGradePassed(grade)`**（满足其一）：① `numericScore ?? double.tryParse(rawScore) >= 60.0`；② `passingScoreLabels` (`['通过','合格','优秀','良好','中等','及格','免修','免考','P','p']`) 命中 `rawScore.trim()`；③ `gradePoint != null && gradePoint! > 0`。
+- **成绩分项两级拉取**：`fetchGrades` 在主表 (`N305005`) 非空时静默附带拉取一次 `N305007` 批量分项并经 `mergeGradeComponents` 按 `termId|jxb_id` 对齐（特殊总评空值用 `rawScore` 补齐、未变动课程保留旧缓存分项）；展开未命中条目（如补考或无 `N305007` 权限）时由 `AcademicController.loadGradeDetails` 按需调用 `N305005` 单科 `fetchGradeDetails` 并原子回写缓存。
 
 ### 3.3 离线缓存 (`schedule_cache.dart`, `academic_cache.dart`)
 

@@ -4,6 +4,7 @@
 /// 提供弹性时间解析器与数据清洗解析器。
 library;
 
+import 'html.dart' show allTags, innerOf, stripTags;
 import 'types.dart';
 import 'urls.dart' show zfCodeToSemester;
 import 'util.dart';
@@ -14,6 +15,10 @@ final RegExp _examTimeRangeRe = RegExp(
 );
 final RegExp _examSingleTimeRe = RegExp(r'(\d{1,2}):(\d{2})(?::\d{2})?');
 final RegExp _fourDigitYearRe = RegExp(r'^\d{4}$');
+final RegExp _componentWeightRe = RegExp(
+  r'^(.+?)\s*[（(]\s*([^）)]+%)\s*[）)]\s*$',
+);
+final RegExp _bracketedNameRe = RegExp(r'^【\s*(.*?)\s*】$');
 
 /// 弹性考试时间解析器。
 ///
@@ -111,6 +116,19 @@ List<ExamItem> jsonExams(List<Map<String, dynamic>> rows) {
   return result;
 }
 
+String? _parseTermId(String xnm, String xqm) {
+  if (xnm.isEmpty || !_fourDigitYearRe.hasMatch(xnm)) return null;
+  final year = int.parse(xnm);
+  final sem = zfCodeToSemester[xqm] ?? int.tryParse(xqm);
+  return sem == null ? null : '$year-${year + 1}-$sem';
+}
+
+String _normalizeComponentScore(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed.toLowerCase() == 'null') return '';
+  return trimmed;
+}
+
 /// 新正方成绩查询行 (`cjcx/cjcx_cxDgXscj.html`) → [GradeItem]。
 List<GradeItem> jsonGrades(List<Map<String, dynamic>> rows) {
   final result = <GradeItem>[];
@@ -132,17 +150,12 @@ List<GradeItem> jsonGrades(List<Map<String, dynamic>> rows) {
     final courseNature = field(row, const ['kcxzmc', 'KCXZMC']);
     final courseCategory = field(row, const ['kclbmc', 'KCLBMC']);
     final examNature = field(row, const ['ksxz', 'KSXZ']);
+    final classSectionId = field(row, const ['jxb_id', 'JXB_ID']);
+    final studentInternalId = field(row, const ['xh_id', 'XH_ID']);
 
     final xnm = field(row, const ['xnm', 'XNM']);
     final xqm = field(row, const ['xqm', 'XQM']);
-    String? termId;
-    if (xnm.isNotEmpty && _fourDigitYearRe.hasMatch(xnm)) {
-      final year = int.parse(xnm);
-      final sem = zfCodeToSemester[xqm] ?? int.tryParse(xqm);
-      if (sem != null) {
-        termId = '$year-${year + 1}-$sem';
-      }
-    }
+    final termId = _parseTermId(xnm, xqm);
 
     result.add(
       GradeItem(
@@ -156,8 +169,71 @@ List<GradeItem> jsonGrades(List<Map<String, dynamic>> rows) {
         courseCategory: courseCategory,
         examNature: examNature,
         termId: termId,
+        classSectionId: classSectionId,
+        studentInternalId: studentInternalId,
       ),
     );
   }
   return result;
+}
+
+/// 新正方批量成绩分项行 (`cjcx/cjcx_cxXsKccjList.html`, `N305007`) → 按 [GradeItem.breakdownKey] 分组。
+Map<String, List<GradeComponent>> jsonGradeBreakdowns(
+  List<Map<String, dynamic>> rows,
+) {
+  final grouped = <String, List<GradeComponent>>{};
+  for (final row in rows) {
+    final classSectionId = field(row, const ['jxb_id', 'JXB_ID']);
+    final termId = _parseTermId(
+      field(row, const ['xnm', 'XNM']),
+      field(row, const ['xqm', 'XQM']),
+    );
+    final key = GradeItem.buildBreakdownKey(termId, classSectionId);
+    if (key.isEmpty) continue;
+
+    final rawLabel = field(row, const ['xmblmc', 'XMBLMC']);
+    if (rawLabel.isEmpty) continue;
+
+    var name = rawLabel;
+    var weight = '';
+    final match = _componentWeightRe.firstMatch(rawLabel);
+    if (match != null) {
+      name = match.group(1)!.trim();
+      weight = match.group(2)!.trim();
+    }
+    final score = _normalizeComponentScore(field(row, const ['xmcj', 'XMCJ']));
+
+    grouped.putIfAbsent(key, () => <GradeComponent>[]).add(
+          GradeComponent(name: name, weight: weight, score: score),
+        );
+  }
+  return <String, List<GradeComponent>>{
+    for (final entry in grouped.entries)
+      entry.key: List<GradeComponent>.unmodifiable(entry.value),
+  };
+}
+
+/// 新正方单科成绩详情弹窗 HTML (`cjcx/cjcx_cxCjxqGjh.html`, `N305005`) → [GradeComponent] 列表。
+List<GradeComponent> htmlGradeDetails(String html) {
+  final result = <GradeComponent>[];
+  for (final tr in allTags(html).where((t) => t.tag == 'tr')) {
+    final rowHtml = innerOf(html, tr);
+    final cells = <String>[
+      for (final td in allTags(rowHtml).where((t) => t.tag == 'td'))
+        stripTags(innerOf(rowHtml, td)),
+    ];
+    if (cells.length < 3) continue;
+
+    var name = cells[0].trim();
+    final bracketed = _bracketedNameRe.firstMatch(name);
+    if (bracketed != null) {
+      name = bracketed.group(1)!.trim();
+    }
+    if (name.isEmpty || name == '成绩分项') continue;
+
+    final weight = cells[1].trim();
+    final score = _normalizeComponentScore(cells[2]);
+    result.add(GradeComponent(name: name, weight: weight, score: score));
+  }
+  return List<GradeComponent>.unmodifiable(result);
 }

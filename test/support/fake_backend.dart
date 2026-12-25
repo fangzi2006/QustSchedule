@@ -146,6 +146,10 @@ class FakeBackend implements ScheduleBackend {
   Future<Schedule> Function(int call, String? termId)? fetchBehavior;
   Future<List<ExamItem>> Function(int call, String? termId)? examsBehavior;
   Future<List<GradeItem>> Function(int call, String? termId)? gradesBehavior;
+  Future<Map<String, List<GradeComponent>>> Function(int call, String? termId)?
+  gradeBreakdownsBehavior;
+  Future<List<GradeComponent>> Function(int call, GradeItem grade)?
+  gradeDetailsBehavior;
   Future<AuthState> Function(int call, Credentials credentials)? loginBehavior;
   Future<AuthState> Function(int call, String code)? submitBehavior;
   Future<Terms> Function(int call)? termsBehavior;
@@ -158,6 +162,8 @@ class FakeBackend implements ScheduleBackend {
   int fetchCount = 0;
   int examsCount = 0;
   int gradesCount = 0;
+  int gradeBreakdownsCount = 0;
+  int gradeDetailsCount = 0;
   int termsCount = 0;
   int loginCount = 0;
   int submitCount = 0;
@@ -196,6 +202,24 @@ class FakeBackend implements ScheduleBackend {
     final behavior = gradesBehavior;
     if (behavior != null) return behavior(gradesCount, termId);
     return sampleGrades(termId ?? '2026-2027-1');
+  }
+
+  @override
+  Future<Map<String, List<GradeComponent>>> fetchGradeBreakdowns([
+    String? termId,
+  ]) async {
+    gradeBreakdownsCount++;
+    final behavior = gradeBreakdownsBehavior;
+    if (behavior != null) return behavior(gradeBreakdownsCount, termId);
+    return const <String, List<GradeComponent>>{};
+  }
+
+  @override
+  Future<List<GradeComponent>> fetchGradeDetails(GradeItem grade) async {
+    gradeDetailsCount++;
+    final behavior = gradeDetailsBehavior;
+    if (behavior != null) return behavior(gradeDetailsCount, grade);
+    return const <GradeComponent>[];
   }
 
   @override
