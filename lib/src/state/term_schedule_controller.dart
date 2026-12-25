@@ -57,7 +57,7 @@ class TermScheduleController extends ChangeNotifier {
   final Map<int, ResolvedWeekView> _rawWeekViewCache =
       <int, ResolvedWeekView>{};
   int _cachedDataMaxPeriod = 0;
-  int _cachedMaxWeek = defaultMaxWeeks;
+  int _cachedMaxWeek = 1;
 
   @visibleForTesting
   int debugCourseSummaryComputes = 0;
@@ -129,11 +129,11 @@ class TermScheduleController extends ChangeNotifier {
     final s = _schedule;
     if (s == null) {
       _cachedDataMaxPeriod = 0;
-      _cachedMaxWeek = defaultMaxWeeks;
+      _cachedMaxWeek = 1;
       return;
     }
     var maxP = 0;
-    var maxW = s.maxWeeks > defaultMaxWeeks ? s.maxWeeks : defaultMaxWeeks;
+    var maxW = 1;
     for (final entry in s.entries) {
       if (entry.endPeriod > maxP) maxP = entry.endPeriod;
       for (final w in entry.weeks) {

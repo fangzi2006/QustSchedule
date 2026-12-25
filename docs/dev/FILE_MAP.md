@@ -141,7 +141,7 @@
 ## 二、协议子包 (`packages/zf_academic/`，纯 Dart)
 | 文件 | 核心导出 | 职责 |
 |---|---|---|
-| [`packages/zf_academic/lib/zf_academic.dart`](../../packages/zf_academic/lib/zf_academic.dart) | 43 项公开纯 Dart 导出 | 按 8 个 `show` 子句收窄导出模型/客户端/凭据/Cookie/加密/错误/URL |
+| [`packages/zf_academic/lib/zf_academic.dart`](../../packages/zf_academic/lib/zf_academic.dart) | 42 项公开纯 Dart 导出 | 按 8 个 `show` 子句收窄导出模型/客户端/凭据/Cookie/加密/错误/URL |
 | [`packages/zf_academic/lib/zf_academic_io.dart`](../../packages/zf_academic/lib/zf_academic_io.dart) | `FileCookieStorage`, `DartIoTransport`, `vmZhengfangClient()` | `dart:io` 传输、文件 Cookie 存储与客户端工厂 |
 | [`packages/zf_academic/lib/src/zhengfang_client.dart`](../../packages/zf_academic/lib/src/zhengfang_client.dart) | `ZhengfangClient`, `SessionInfo` | 正方登录/验证码/会话检查、课表/考试/成绩请求、`close()`/`dispose()` 幂等释放 |
 | [`packages/zf_academic/lib/src/http_client.dart`](../../packages/zf_academic/lib/src/http_client.dart) | `AcademicHttpClient`, `AcademicHttpOptions`, `HttpRequestOptions`, `HttpResponse`, `ImageResponse`, `sniffMimeType()` | Cookie 管理、HTTP→HTTPS 升级、重定向审计、主机降频、脱敏日志 |
@@ -150,7 +150,7 @@
 | [`packages/zf_academic/lib/src/cookie_storage.dart`](../../packages/zf_academic/lib/src/cookie_storage.dart) | `FileCookieStorage` | Cookie 快照文件持久化存储（含写合并屏障与 Isolate 阈控） |
 | [`packages/zf_academic/lib/src/credential_store.dart`](../../packages/zf_academic/lib/src/credential_store.dart) | `CredentialStore`, `Credentials`, `InMemoryCredentialStore`, `credentialStoreKey()` | 凭据存储抽象 |
 | [`packages/zf_academic/lib/src/crypto.dart`](../../packages/zf_academic/lib/src/crypto.dart) | `zfFormEncryptPassword()`, `zfCasEncryptPassword()`, `rsaEncryptPkcs1()` | 正方 RSA PKCS#1 v1.5 加密 |
-| [`packages/zf_academic/lib/src/schedule.dart`](../../packages/zf_academic/lib/src/schedule.dart) | `jsonSchedule()`, `termsFromHtml()`, `tryParseWeeks()`, `maxWeeksOf()`, `defaultMaxWeeks` (18) | 课表/周次解析与学期过滤 |
+| [`packages/zf_academic/lib/src/schedule.dart`](../../packages/zf_academic/lib/src/schedule.dart) | `jsonSchedule()`, `termsFromHtml()`, `tryParseWeeks()`, `maxWeeksOf()` | 课表/周次解析与学期过滤 |
 | [`packages/zf_academic/lib/src/academic_query.dart`](../../packages/zf_academic/lib/src/academic_query.dart) | `jsonExams()`, `jsonGrades()`, `parseExamTime()` | 考试与成绩 JSON 解析 |
 | [`packages/zf_academic/lib/src/html.dart`](../../packages/zf_academic/lib/src/html.dart) | `loginForm()`, `detectCaptcha()`, `identity()`, `selectOptions()` | 零 DOM 依赖 HTML 提取器 |
 | [`packages/zf_academic/lib/src/respond.dart`](../../packages/zf_academic/lib/src/respond.dart) | `inspectResponse()`, `ResponseDiagnosis`, `ResponseKind`, `listRows()`, `listRowsOrEmpty()`, `requireQueryPage()` | 响应分类诊断（5xx/403/过期/未评教/JSON）与 HTTP 状态码透传 |

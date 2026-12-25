@@ -134,12 +134,20 @@ class _OfficialCourseEditorSheetState
       context,
       initialDate: current,
       termStart: termStart,
-      maxWeek: widget.model.scheduleState.maxWeek,
       title: '选择上课日期',
       hasCourseOnDate: widget.model.scheduleState.hasCourseOnDate,
     );
     if (picked == null || !mounted) return;
+    final isBeforeTerm = dayOnly(picked).isBefore(mondayOf(termStart));
     final newWeek = weekOf(termStart, picked);
+    if (isBeforeTerm || newWeek > maxExtendedWeekCap) {
+      showAppSnackBar(
+        context,
+        message: '请选择本学期第 1–$maxExtendedWeekCap 周内的日期',
+        type: AppSnackBarType.error,
+      );
+      return;
+    }
     _week = newWeek;
     _day = picked.weekday;
     _slotRevision.value++;

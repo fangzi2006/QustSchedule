@@ -160,7 +160,9 @@ class AppModel {
     termSchedule.fetchedTermsNotifier.addListener(
       _syncTermScheduleFetchedTermsToSchedule,
     );
-    prefs.appearanceNotifier.addListener(scheduleState.syncExamWeekBound);
+    prefs.showExamsInScheduleNotifier.addListener(
+      scheduleState.syncExamWeekBound,
+    );
     prefs.prefsNotifier.addListener(_syncUpdateProxyFromPrefs);
 
     session.service.captchaHandler = _handleCaptcha;
@@ -1510,7 +1512,9 @@ class AppModel {
     termSchedule.fetchedTermsNotifier.removeListener(
       _syncTermScheduleFetchedTermsToSchedule,
     );
-    prefs.appearanceNotifier.removeListener(scheduleState.syncExamWeekBound);
+    prefs.showExamsInScheduleNotifier.removeListener(
+      scheduleState.syncExamWeekBound,
+    );
     prefs.prefsNotifier.removeListener(_syncUpdateProxyFromPrefs);
     hints.dispose();
     academic.dispose();

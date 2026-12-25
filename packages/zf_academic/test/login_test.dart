@@ -387,8 +387,22 @@ void main() {
         expect(math.weeks, <int>[1, 3], reason: '1-4周(单) → 1、3 周');
         expect(math.teacher, '合成教师');
         expect(math.location, '东校区 教室A');
-        expect(schedule.maxWeeks, greaterThanOrEqualTo(8));
+        expect(schedule.maxWeeks, 8);
         expect(schedule.remarks, isEmpty, reason: '没有 sjkList 时备注为空');
+        expect(maxWeeksOf(const <ScheduleEntry>[]), 1);
+        expect(
+          maxWeeksOf(const <ScheduleEntry>[
+            ScheduleEntry(
+              id: 'empty_w',
+              name: '无周次',
+              day: 1,
+              startPeriod: 1,
+              endPeriod: 2,
+              weeks: <int>[],
+            ),
+          ]),
+          1,
+        );
 
         final english =
             schedule.entries.firstWhere((item) => item.name == '大学英语');

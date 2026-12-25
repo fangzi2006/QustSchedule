@@ -204,5 +204,47 @@ void main() {
       expect(miss, isNull);
       expect(reader.debugDiskReadCount, 1);
     });
+
+    test(
+      'TermScheduleController.maxWeek 忽略旧缓存 maxWeeks 并按实际课程周次自适应（空表保底 1）',
+      () async {
+        final backend = FakeBackend(
+          fetchBehavior: (call, termId) async {
+            if (termId == '2025-2026-2') {
+              return const Schedule(
+                termId: '2025-2026-2',
+                maxWeeks: 18,
+                entries: <ScheduleEntry>[],
+              );
+            }
+            return _termSchedule(termId ?? '2025-2026-1', '短学期课');
+          },
+        );
+        final model = AppModel(
+          service: ScheduleService(
+            credentials: InMemoryCredentialStore(),
+            cookieStorage: FakeSessionRepository(),
+            backendFactory: (_) => backend,
+            baseUrl: 'https://jw.example.edu.cn/jwglxt',
+          ),
+          preferences: Preferences.inMemory(),
+          termScheduleCache: InMemoryTermScheduleCache(),
+          schoolBaseUrl: 'https://jw.example.edu.cn/jwglxt',
+        );
+        addTearDown(model.dispose);
+
+        // 初始无课表保底 1 周
+        expect(model.termSchedule.maxWeek, 1);
+
+        // _termSchedule 的 maxWeeks 字段为旧值 18，但课程仅 1..3 周 → 自适应为 3 周
+        model.hydrateForTest(schedule: _termSchedule('2025-2026-1', '本学期'));
+        await model.termSchedule.openInitialTerm();
+        expect(model.termSchedule.maxWeek, 3);
+
+        // 切到空课表学期（即便 JSON 残留 maxWeeks: 18）→ 保底 1 周
+        await model.termSchedule.selectTerm('2025-2026-2');
+        expect(model.termSchedule.maxWeek, 1);
+      },
+    );
   });
 }

@@ -317,7 +317,6 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
       context,
       initialDate: current,
       termStart: termStart,
-      maxWeek: widget.model.scheduleState.maxWeek,
       title: title,
       hasCourseOnDate: widget.model.scheduleState.hasCourseOnDate,
     );
@@ -407,6 +406,17 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
 
     if (_mode == DayOverrideMode.moveDate) {
       if (_startDate == _targetDate) return;
+      if (widget.model.scheduleState.termStart != null) {
+        final targetWeek = _weekNumberOf(_targetDate);
+        if (targetWeek < 1 || targetWeek > maxExtendedWeekCap) {
+          showAppSnackBar(
+            context,
+            message: '目标日期需在本学期第 1–$maxExtendedWeekCap 周内',
+            type: AppSnackBarType.error,
+          );
+          return;
+        }
+      }
       final targetIso = formatIsoDate(_targetDate);
       if (init != null) {
         await overlay.updateDayOverride(

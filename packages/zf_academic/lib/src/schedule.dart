@@ -337,11 +337,9 @@ List<ScheduleRemark> jsonScheduleRemarks(List<Map<String, dynamic>> rows) {
   return result;
 }
 
-/// 学期默认最小最大周次：当课表为空或所有课程周次均不超过该值时，默认显示到第 18 周。
-const int defaultMaxWeeks = 18;
-
+/// 计算课表条目覆盖的最大周次；空课表或全部条目均未标注具体周次时保底返回 `1`。
 int maxWeeksOf(List<ScheduleEntry> entries) {
-  var max = defaultMaxWeeks;
+  var max = 1;
   for (final entry in entries) {
     for (final week in entry.weeks) {
       if (week > max) max = week;

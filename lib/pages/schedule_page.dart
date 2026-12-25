@@ -290,9 +290,11 @@ class _TodayFab extends StatelessWidget {
   }
 
   Widget _build(BuildContext context, int shown) {
-    final show =
-        model.status == AppStatus.ready &&
-        shown != model.scheduleState.currentWeekOfToday;
+    final targetTodayWeek = model.scheduleState.currentWeekOfToday.clamp(
+      1,
+      model.scheduleState.maxWeek,
+    );
+    final show = model.status == AppStatus.ready && shown != targetTodayWeek;
     final scheme = Theme.of(context).colorScheme;
     return Positioned(
       right: 16,
