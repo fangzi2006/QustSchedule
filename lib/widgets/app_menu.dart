@@ -467,7 +467,10 @@ Future<void> showAppMenu<T>({
     return;
   }
 
-  final anchor = box.localToGlobal(Offset.zero, ancestor: hostBox) & box.size;
+  final anchor = MatrixUtils.transformRect(
+    box.getTransformTo(hostBox),
+    Offset.zero & box.size,
+  );
   final overlaySize = hostBox.size;
   final layerLink = scope?.layerLink ?? interaction?.layerLink;
 

@@ -4,6 +4,7 @@ library;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
@@ -965,7 +966,8 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
 /// 通用两段胶囊切换器（供课程编辑、放假/调课、外观与他学期课表复用）。
 ///
 /// 传入 [progress]（`0.0` 左段 .. `1.0` 右段）时，白色选中滑块与文字着色直接绑定外部单一运动源
-/// 实现 1:1 帧同步；配合 [onDragStart]/[onDragDelta]/[onDragEnd] 可支持按住胶囊左右跟手拖动。
+/// 实现 1:1 帧同步；配合 [onDragStart]/[onDragProgress]/[onDragEnd] 可按手指绝对水平位置
+/// 实时跟手拖动滑块。
 class SchedulePillSwitch extends StatelessWidget {
   const SchedulePillSwitch({
     super.key,
@@ -977,7 +979,7 @@ class SchedulePillSwitch extends StatelessWidget {
     required this.onChanged,
     this.progress,
     this.onDragStart,
-    this.onDragDelta,
+    this.onDragProgress,
     this.onDragEnd,
   });
 
@@ -989,7 +991,7 @@ class SchedulePillSwitch extends StatelessWidget {
   final ValueChanged<bool> onChanged;
   final ValueListenable<double>? progress;
   final VoidCallback? onDragStart;
-  final ValueChanged<double>? onDragDelta;
+  final ValueChanged<double>? onDragProgress;
   final ValueChanged<double>? onDragEnd;
 
   static const Duration _kSlideDuration = Duration(milliseconds: 200);
@@ -1131,7 +1133,7 @@ class SchedulePillSwitch extends StatelessWidget {
       child: IntrinsicWidth(child: stack),
     );
 
-    if (onDragDelta == null) {
+    if (onDragProgress == null) {
       return basePill;
     }
 
@@ -1145,11 +1147,20 @@ class SchedulePillSwitch extends StatelessWidget {
           return 64.0;
         }
 
+        double progressForLocalX(double localX) {
+          final halfW = resolveHalfWidth();
+          return ((localX - 3.0 - halfW * 0.5) / halfW).clamp(0.0, 1.0);
+        }
+
         return GestureDetector(
           behavior: HitTestBehavior.translucent,
-          onHorizontalDragStart: (_) => onDragStart?.call(),
+          dragStartBehavior: DragStartBehavior.down,
+          onHorizontalDragStart: (details) {
+            onDragStart?.call();
+            onDragProgress?.call(progressForLocalX(details.localPosition.dx));
+          },
           onHorizontalDragUpdate: (details) =>
-              onDragDelta?.call(details.delta.dx / resolveHalfWidth()),
+              onDragProgress?.call(progressForLocalX(details.localPosition.dx)),
           onHorizontalDragEnd: (details) => onDragEnd?.call(
             details.velocity.pixelsPerSecond.dx / resolveHalfWidth(),
           ),

@@ -184,6 +184,11 @@ class _TermSchedulePageState extends State<TermSchedulePage>
     _viewDragging.value = true;
   }
 
+  void _onViewDragProgress(double progress) {
+    if (!_viewDragging.value) return;
+    _viewProgress.value = progress.clamp(0.0, 1.0);
+  }
+
   void _onViewDragDelta(double normalizedDelta) {
     if (!_viewDragging.value) return;
     _viewProgress.value = (_viewProgress.value + normalizedDelta).clamp(
@@ -195,6 +200,7 @@ class _TermSchedulePageState extends State<TermSchedulePage>
   void _onViewDragEnd({
     double normalizedVelocity = 0.0,
     double? pixelVelocityX,
+    bool fromPill = false,
   }) {
     if (!_viewDragging.value) return;
     _viewDragging.value = false;
@@ -210,6 +216,8 @@ class _TermSchedulePageState extends State<TermSchedulePage>
       targetMode = _TermViewMode.courses;
     } else if (normalizedVelocity < -1.8) {
       targetMode = _TermViewMode.week;
+    } else if (fromPill) {
+      targetMode = p >= 0.5 ? _TermViewMode.courses : _TermViewMode.week;
     } else if (_viewMode.value == _TermViewMode.courses) {
       targetMode = p < 0.70 ? _TermViewMode.week : _TermViewMode.courses;
     } else {
@@ -317,8 +325,9 @@ class _TermSchedulePageState extends State<TermSchedulePage>
             shownWeek: _shownWeek,
             onModeChanged: _onModeChanged,
             onPillDragStart: _onViewDragStart,
-            onPillDragDelta: _onViewDragDelta,
-            onPillDragEnd: (v) => _onViewDragEnd(normalizedVelocity: v),
+            onPillDragProgress: _onViewDragProgress,
+            onPillDragEnd: (v) =>
+                _onViewDragEnd(normalizedVelocity: v, fromPill: true),
             onGoToWeek: _requestJumpToWeek,
           ),
           ListenableBuilder(
@@ -866,7 +875,8 @@ class _TermStatusTag extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// 二级控制条：左侧周次控制（课程视图留空），右侧「课表 | 课程」可拖动胶囊切换
+// 二级控制条：左侧周次控制（绑定单一运动源随课表左滑退出/右滑归位），
+// 右侧「课表 | 课程」可拖动胶囊切换。
 // ---------------------------------------------------------------------------
 
 class _ControlBar extends StatelessWidget {
@@ -877,7 +887,7 @@ class _ControlBar extends StatelessWidget {
     required this.shownWeek,
     required this.onModeChanged,
     required this.onPillDragStart,
-    required this.onPillDragDelta,
+    required this.onPillDragProgress,
     required this.onPillDragEnd,
     required this.onGoToWeek,
   });
@@ -888,7 +898,7 @@ class _ControlBar extends StatelessWidget {
   final ValueListenable<int> shownWeek;
   final ValueChanged<_TermViewMode> onModeChanged;
   final VoidCallback onPillDragStart;
-  final ValueChanged<double> onPillDragDelta;
+  final ValueChanged<double> onPillDragProgress;
   final ValueChanged<double> onPillDragEnd;
   final ValueChanged<int> onGoToWeek;
 
@@ -896,35 +906,62 @@ class _ControlBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
-      child: ValueListenableBuilder<_TermViewMode>(
-        valueListenable: viewMode,
-        builder: (context, mode, _) => Row(
-          children: <Widget>[
-            Expanded(
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: ListenableBuilder(
-                  listenable: controller,
-                  builder: (context, _) {
-                    if (!controller.hasScheduleContent ||
-                        mode != _TermViewMode.week) {
-                      return const SizedBox.shrink();
-                    }
-                    final maxWeek = controller.maxWeek;
-                    return ValueListenableBuilder<int>(
-                      valueListenable: shownWeek,
-                      builder: (context, week, _) => _CompactWeekControl(
-                        week: week.clamp(1, maxWeek),
-                        maxWeek: maxWeek,
-                        onGoToWeek: onGoToWeek,
-                      ),
-                    );
-                  },
-                ),
-              ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                // 左移距离覆盖自身槽宽 + 左内边距(12) + 按钮阴影扩散(12)，
+                // 保证滑至课程页前完整移出屏幕左缘，且静止在课表页时零裁剪不切阴影。
+                final slideDistance =
+                    (constraints.maxWidth.isFinite
+                        ? constraints.maxWidth
+                        : 240.0) +
+                    24.0;
+                return Align(
+                  alignment: Alignment.centerLeft,
+                  child: ListenableBuilder(
+                    listenable: controller,
+                    builder: (context, _) {
+                      if (!controller.hasScheduleContent) {
+                        return const SizedBox.shrink();
+                      }
+                      final maxWeek = controller.maxWeek;
+                      final weekControl = ValueListenableBuilder<int>(
+                        valueListenable: shownWeek,
+                        builder: (context, week, _) => _CompactWeekControl(
+                          week: week.clamp(1, maxWeek),
+                          maxWeek: maxWeek,
+                          onGoToWeek: onGoToWeek,
+                        ),
+                      );
+                      return AnimatedBuilder(
+                        animation: viewProgress,
+                        child: weekControl,
+                        builder: (context, child) {
+                          final p = viewProgress.value.clamp(0.0, 1.0);
+                          return Offstage(
+                            offstage: p >= 0.999,
+                            child: IgnorePointer(
+                              ignoring: p > 0.01,
+                              child: Transform.translate(
+                                offset: Offset(-p * slideDistance, 0.0),
+                                child: child,
+                              ),
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
+                );
+              },
             ),
-            const SizedBox(width: 8),
-            SchedulePillSwitch(
+          ),
+          const SizedBox(width: 8),
+          ValueListenableBuilder<_TermViewMode>(
+            valueListenable: viewMode,
+            builder: (context, mode, _) => SchedulePillSwitch(
               key: const ValueKey<String>('term-view-mode-switch'),
               leftLabel: '课表',
               rightLabel: '课程',
@@ -933,14 +970,14 @@ class _ControlBar extends StatelessWidget {
               isRightSelected: mode == _TermViewMode.courses,
               progress: viewProgress,
               onDragStart: onPillDragStart,
-              onDragDelta: onPillDragDelta,
+              onDragProgress: onPillDragProgress,
               onDragEnd: onPillDragEnd,
               onChanged: (isCourses) => onModeChanged(
                 isCourses ? _TermViewMode.courses : _TermViewMode.week,
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

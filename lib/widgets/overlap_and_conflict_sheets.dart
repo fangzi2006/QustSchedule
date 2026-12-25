@@ -233,9 +233,14 @@ class _OverlapCourseRow extends StatelessWidget {
                   ),
                   child: Text(
                     '置顶中',
+                    textHeightBehavior: const TextHeightBehavior(
+                      applyHeightToFirstAscent: false,
+                      applyHeightToLastDescent: false,
+                    ),
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: color.foreground,
                       fontWeight: FontWeight.w600,
+                      leadingDistribution: TextLeadingDistribution.even,
                     ),
                   ),
                 )
@@ -923,7 +928,17 @@ class _MiniTag extends StatelessWidget {
     ),
     child: Text(
       label,
-      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w500, color: color),
+      textHeightBehavior: const TextHeightBehavior(
+        applyHeightToFirstAscent: false,
+        applyHeightToLastDescent: false,
+      ),
+      style: TextStyle(
+        fontSize: 10,
+        height: 1.15,
+        leadingDistribution: TextLeadingDistribution.even,
+        fontWeight: FontWeight.w500,
+        color: color,
+      ),
     ),
   );
 }

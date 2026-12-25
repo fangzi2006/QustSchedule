@@ -8,11 +8,18 @@
 ///    改由细粒度 `ValueNotifier<bool>` 局部更新各页 `Offstage`、`IgnorePointer` 与 `TickerMode`；
 ///  - **静止期离屏页 Offstage 隔离**：静止时非当前页开启 `Offstage` 隔绝布局、语义与合成，
 ///    滑动过渡期仅激活视口内及目标页；已构建页面常驻保活不丢滚动位置与状态；
-///  - **避让按下第 0 帧按需懒建**：首帧仅建课表页，底栏预览提示（`onTargetIndexHint`）
-///    推迟至帧末按需挂载学业/设置页，切页提交（`onIndexSelected`）同步确保目标页立即可用。
+///  - **首帧仅建课表页 + 空闲错峰预建**：首帧仅建课表页零冷启动回归，待首帧落稳且避开课表
+///    邻周预热窗口后，在无活跃帧动画（`transientCallbackCount == 0`）的空闲窗口分两步错峰预建
+///    学业页与设置页至 `Offstage`（零提前发网、零原生权限 IPC、零 `HomeShell` 整树重建）；若用户在
+///    预建完成前先操作底栏，仍由预览提示（`onTargetIndexHint`）与切页提交（`onIndexSelected`）
+///    即时兜底挂载。
 library;
 
+import 'dart:async' show Timer;
+
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 
 import '../src/app_model.dart';
 import '../src/reminder_service.dart';
@@ -51,6 +58,13 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
+  static const Duration _kIdlePremountInitialDelay = Duration(
+    milliseconds: 450,
+  );
+  static const Duration _kIdlePremountStepDelay = Duration(milliseconds: 250);
+  static const Duration _kIdlePremountRetryDelay = Duration(milliseconds: 300);
+  static const int _kMaxIdlePremountRetries = 4;
+
   static const List<FloatingDockItem> _items = <FloatingDockItem>[
     FloatingDockItem(
       icon: Icons.grid_view_outlined,
@@ -86,6 +100,11 @@ class _HomeShellState extends State<HomeShell> {
 
   int? _pendingMountIndex;
   bool _mountScheduled = false;
+  bool _dockPointerActive = false;
+  Timer? _idlePremountTimer;
+  int _idlePremountGen = 0;
+  int _idlePremountRetries = 0;
+  ValueListenable<TickerModeData>? _tickerModeNotifier;
 
   int get _index => _indexNotifier.value;
 
@@ -100,11 +119,16 @@ class _HomeShellState extends State<HomeShell> {
     _lastUpdateReadyEvent = flow.backgroundReadyEvent;
     _lastUpdateErrorEvent = flow.backgroundErrorEvent;
     flow.addListener(_onUpdateFlowChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _scheduleIdlePremount(_kIdlePremountInitialDelay);
+    });
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _tickerModeNotifier = TickerMode.getValuesNotifier(context);
     if (_dockOccupiedHeight.value <= 0) {
       // 首次挂载前按同源安全区高度预置，消除冷启动 Frame 2 课表二次整表重建。
       _dockOccupiedHeight.value = FloatingDock.estimatedOccupiedHeight(context);
@@ -131,6 +155,7 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   void dispose() {
+    _cancelIdlePremount();
     _indexNotifier.dispose();
     _academicBuiltNotifier.dispose();
     _academicActiveNotifier.dispose();
@@ -221,6 +246,58 @@ class _HomeShellState extends State<HomeShell> {
     } else if (index == 2) {
       _ensureSettingsPage();
     }
+    if (_nextUnbuiltIdlePageIndex() == null) {
+      _cancelIdlePremount();
+    }
+  }
+
+  int? _nextUnbuiltIdlePageIndex() {
+    if (_academicPage == null) return 1;
+    if (_settingsPage == null) return 2;
+    return null;
+  }
+
+  void _cancelIdlePremount() {
+    _idlePremountGen++;
+    _idlePremountTimer?.cancel();
+    _idlePremountTimer = null;
+  }
+
+  bool _canRunIdlePremount() {
+    if (!mounted || _dockPointerActive) return false;
+    if (!(_tickerModeNotifier?.value.enabled ?? true)) return false;
+    if (!(peekModalRoute(context)?.isCurrent ?? true)) return false;
+    final pager = _pagerKey.currentState;
+    if (pager != null && pager.isMoving) return false;
+    if (SchedulerBinding.instance.transientCallbackCount > 0) return false;
+    return true;
+  }
+
+  /// 首帧之后分两步错峰预建学业页与设置页至 `Offstage`：
+  /// 严格避开课表首帧与 90ms 邻周预热窗口，仅在无活跃帧动画时每次预建一页，
+  /// 不提前发起学业网络请求，也不触发 Android 设置页原生权限 IPC。
+  void _scheduleIdlePremount(Duration delay) {
+    if (!mounted || _nextUnbuiltIdlePageIndex() == null) return;
+    _idlePremountTimer?.cancel();
+    final gen = ++_idlePremountGen;
+    _idlePremountTimer = Timer(delay, () {
+      _idlePremountTimer = null;
+      if (!mounted || gen != _idlePremountGen) return;
+      final nextIndex = _nextUnbuiltIdlePageIndex();
+      if (nextIndex == null) return;
+      if (!_canRunIdlePremount()) {
+        if (_idlePremountRetries < _kMaxIdlePremountRetries) {
+          _idlePremountRetries++;
+          _scheduleIdlePremount(_kIdlePremountRetryDelay);
+        }
+        return;
+      }
+      _idlePremountRetries = 0;
+      _ensurePageForIndex(nextIndex);
+      if (_nextUnbuiltIdlePageIndex() != null) {
+        _scheduleIdlePremount(_kIdlePremountStepDelay);
+      }
+    });
   }
 
   /// 按下/拖动预览提示：推迟至帧末按需建页，避免与 Dock 按下第 0 帧争抢 UI 预算。
@@ -356,6 +433,7 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _onDockPointerActiveChanged(bool active) {
+    _dockPointerActive = active;
     _pagerKey.currentState?.setInteractionBlocked(active);
   }
 
@@ -474,6 +552,9 @@ class _ShellPagerState extends State<_ShellPager> {
       }
     }
   }
+
+  bool get isMoving =>
+      (_positionNotifier.value - _activeIndex).abs() > _restingDelta;
 
   void setActiveIndex(int index) {
     if (!mounted || _activeIndex == index) return;

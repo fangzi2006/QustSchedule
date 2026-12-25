@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qustschedule/pages/schedule_page.dart';
 import 'package:qustschedule/pages/term_schedule_page.dart';
+import 'package:qustschedule/widgets/app_menu.dart' show RenderMenuMorphBox;
 import 'package:zf_academic/zf_academic_io.dart';
 
 import 'support/fake_backend.dart';
@@ -296,6 +297,111 @@ void main() {
       expect(find.text('课程号 GE102 · 1.5 学分 · 选修'), findsNothing);
       expect(appBarBuilds, baselineAppBarBuilds);
       expect(model.termSchedule.debugCourseSummaryComputes, 1);
+    });
+
+    testWidgets('交互细节回归：滑块跟手绝对定位、周次条随页滑走/滑回、窄屏周次菜单居中对齐、详情行基线对齐', (
+      tester,
+    ) async {
+      // 360dp 窄屏触发周次条 FittedBox 等比缩放，验证展开菜单精确对齐按钮视觉中心。
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final model = buildModel();
+      addTearDown(model.dispose);
+      model.hydrateForTest(
+        schedule: _richSchedule('2025-2026-1'),
+        studentId: '2412345678',
+        terms: const Terms(
+          currentId: '2025-2026-1',
+          items: <Term>[
+            Term(
+              id: '2025-2026-1',
+              name: '2025-2026 第1学期',
+              year: 2025,
+              semester: 1,
+            ),
+          ],
+        ),
+        week: 1,
+      );
+
+      await tester.pumpWidget(wrap(TermSchedulePage(model: model)));
+      await tester.pumpAndSettle();
+
+      // 1. 窄屏 FittedBox 缩放下，周次选择器展开菜单应以缩放后视觉按钮中心水平对齐。
+      final weekBtnFinder = find.byKey(
+        const ValueKey<String>('term-week-picker-button'),
+      );
+      final weekBtnRect = tester.getRect(weekBtnFinder);
+      await tester.tap(weekBtnFinder);
+      await tester.pumpAndSettle();
+
+      final morphRender = tester.allRenderObjects
+          .whereType<RenderMenuMorphBox>()
+          .first;
+      final menuRect =
+          morphRender.localToGlobal(Offset.zero) & morphRender.size;
+      expect((menuRect.center.dx - weekBtnRect.center.dx).abs(), lessThan(2.0));
+      await tester.tapAt(const Offset(350, 790));
+      await tester.pumpAndSettle();
+
+      // 2. 胶囊滑块按手指绝对位置跟手移动，且周次条在拖动过程中即随页面同步左滑。
+      final switchFinder = find.byKey(
+        const ValueKey<String>('term-view-mode-switch'),
+      );
+      final switchRect = tester.getRect(switchFinder);
+      final initialWeekLeft = tester.getRect(weekBtnFinder).left;
+
+      final drag = await tester.startGesture(
+        Offset(switchRect.left + switchRect.width * 0.25, switchRect.center.dy),
+      );
+      await tester.pump();
+      // 拖至胶囊中线处：滑块与周次条应实时跟手位移（未松手前已明显左移）。
+      await drag.moveTo(Offset(switchRect.center.dx, switchRect.center.dy));
+      await tester.pump();
+      final midWeekLeft = tester.getRect(weekBtnFinder).left;
+      expect(midWeekLeft, lessThan(initialWeekLeft - 30.0));
+
+      // 拖到右段（> 0.5）松手：切入课程页且周次条进入 Offstage。
+      await drag.moveTo(
+        Offset(switchRect.left + switchRect.width * 0.85, switchRect.center.dy),
+      );
+      await tester.pump();
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(find.text('课程号 GE102 · 1.5 学分 · 选修'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('term-week-picker-button')),
+        findsNothing,
+      );
+
+      // 反向拖至左侧（< 0.5）松手：周次条在拖动途中即滑回并最终复位。
+      final dragBack = await tester.startGesture(
+        Offset(switchRect.left + switchRect.width * 0.75, switchRect.center.dy),
+      );
+      await tester.pump();
+      await dragBack.moveTo(Offset(switchRect.center.dx, switchRect.center.dy));
+      await tester.pump();
+      expect(weekBtnFinder, findsOneWidget);
+      expect(tester.getRect(weekBtnFinder).left, lessThan(initialWeekLeft));
+      await dragBack.moveTo(
+        Offset(switchRect.left + switchRect.width * 0.15, switchRect.center.dy),
+      );
+      await tester.pump();
+      await dragBack.up();
+      await tester.pumpAndSettle();
+      expect(tester.getRect(weekBtnFinder).left, closeTo(initialWeekLeft, 1.0));
+
+      // 3. 课程详情抽屉字段行采用基线对齐（消除 bodySmall 与 bodyMedium 顶对齐错位）。
+      await tester.tap(find.textContaining('数据结构').first);
+      await tester.pumpAndSettle();
+      final detailRow = tester.widget<Row>(
+        find.ancestor(of: find.text('考核方式'), matching: find.byType(Row)).first,
+      );
+      expect(detailRow.crossAxisAlignment, CrossAxisAlignment.baseline);
+      expect(detailRow.textBaseline, TextBaseline.alphabetic);
     });
   });
 }

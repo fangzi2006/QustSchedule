@@ -292,9 +292,14 @@ class _GroupedCourseDetailSheet extends StatelessWidget {
                     ),
                     child: Text(
                       course.examMethod,
+                      textHeightBehavior: const TextHeightBehavior(
+                        applyHeightToFirstAscent: false,
+                        applyHeightToLastDescent: false,
+                      ),
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: color.foreground,
                         fontWeight: FontWeight.w600,
+                        leadingDistribution: TextLeadingDistribution.even,
                       ),
                     ),
                   ),
@@ -760,15 +765,28 @@ class _CourseDetailHeader extends StatelessWidget {
           Expanded(
             child: Text(
               name,
+              textHeightBehavior: const TextHeightBehavior(
+                applyHeightToFirstAscent: false,
+                applyHeightToLastDescent: false,
+              ),
               style: theme.textTheme.titleMedium?.copyWith(
                 color: color.foreground,
                 fontWeight: FontWeight.w500,
+                leadingDistribution: TextLeadingDistribution.even,
               ),
             ),
           ),
+          const SizedBox(width: 8),
           Text(
             '第 $startPeriod-$endPeriod 节',
-            style: theme.textTheme.bodySmall?.copyWith(color: color.foreground),
+            textHeightBehavior: const TextHeightBehavior(
+              applyHeightToFirstAscent: false,
+              applyHeightToLastDescent: false,
+            ),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: color.foreground,
+              leadingDistribution: TextLeadingDistribution.even,
+            ),
           ),
         ],
       ),
@@ -873,7 +891,8 @@ class _CourseDetailRows extends StatelessWidget {
           Padding(
             padding: EdgeInsets.only(bottom: rowBottomGap),
             child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
               children: <Widget>[
                 SizedBox(
                   width: 68,

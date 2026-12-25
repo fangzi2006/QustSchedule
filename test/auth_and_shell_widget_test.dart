@@ -337,22 +337,37 @@ void main() {
   });
 
   group('两页外壳与设置', () {
-    testWidgets('冷启动首帧仅建课表页，不定时抢帧预建离屏页，按需切换后常挂复用', (tester) async {
+    testWidgets('冷启动首帧仅建课表页，空闲后错峰预建学业与设置页至 Offstage 并常挂复用', (tester) async {
       final model = buildModel();
       model.hydrateForTest(schedule: sparseSchedule(), week: 1);
       await tester.pumpWidget(wrap(HomeShell(model: model)));
 
       // 首帧仅建课表页，不拖慢冷启动。
-      expect(find.byType(SettingsPage), findsNothing);
-      expect(find.byType(AcademicPage), findsNothing);
+      expect(find.byType(SettingsPage, skipOffstage: false), findsNothing);
+      expect(find.byType(AcademicPage, skipOffstage: false), findsNothing);
       expect(shellPagePosition(tester), 0);
 
-      // 冷启动空闲窗口内不定时抢帧预建离屏页。
-      for (var i = 0; i < 8; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
+      // 首帧后约 450ms 空闲窗口先预建学业页至 Offstage（错峰，设置页尚未建）。
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
       }
-      expect(find.byType(SettingsPage), findsNothing);
+      expect(find.byType(AcademicPage, skipOffstage: false), findsOneWidget);
       expect(find.byType(AcademicPage), findsNothing);
+      expect(find.byType(SettingsPage, skipOffstage: false), findsNothing);
+
+      // 再过 250ms 空闲窗口预建设置页至 Offstage，两页均已就绪但保持离屏隔离。
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.byType(SettingsPage, skipOffstage: false), findsOneWidget);
+      expect(find.byType(SettingsPage), findsNothing);
+
+      final premountedAcademicElement = tester.element(
+        find.byType(AcademicPage, skipOffstage: false),
+      );
+      final premountedSettingsElement = tester.element(
+        find.byType(SettingsPage, skipOffstage: false),
+      );
 
       Future<void> tapDock(String label) async {
         await tester.tap(
@@ -368,7 +383,10 @@ void main() {
       expect(find.byType(SettingsPage), findsOneWidget);
       expect(find.text('作息时间表'), findsOneWidget);
       expect(shellPagePosition(tester), 2);
-      final settingsElement = tester.element(find.byType(SettingsPage));
+      expect(
+        tester.element(find.byType(SettingsPage)),
+        same(premountedSettingsElement),
+      );
 
       await tapDock('课表');
       expect(shellPagePosition(tester), 0);
@@ -376,12 +394,19 @@ void main() {
       await tapDock('学业');
       expect(find.byType(AcademicPage), findsOneWidget);
       expect(shellPagePosition(tester), 1);
+      expect(
+        tester.element(find.byType(AcademicPage)),
+        same(premountedAcademicElement),
+      );
 
       await tapDock('设置');
-      expect(tester.element(find.byType(SettingsPage)), same(settingsElement));
+      expect(
+        tester.element(find.byType(SettingsPage)),
+        same(premountedSettingsElement),
+      );
     });
 
-    testWidgets('HomeShell 冷启动不预建离屏学业页且绝不提前发网，切入学业后才加载', (tester) async {
+    testWidgets('HomeShell 空闲错峰预建离屏学业页不重建外壳且绝不提前发网，切入学业后才加载', (tester) async {
       const baseUrl = 'https://jw.example.edu.cn/jwglxt';
       final backend = FakeBackend();
       final repo = FakeSessionRepository(snapshotOf(baseUrl));
@@ -423,24 +448,26 @@ void main() {
       );
 
       // 首帧离屏页未挂载，零额外网络请求。
-      expect(find.byType(SettingsPage), findsNothing);
-      expect(find.byType(AcademicPage), findsNothing);
+      expect(find.byType(SettingsPage, skipOffstage: false), findsNothing);
+      expect(find.byType(AcademicPage, skipOffstage: false), findsNothing);
       expect(backend.examsCount, 0);
       expect(backend.gradesCount, 0);
 
       final baselineBuilds = homeShellBuilds;
-      for (var i = 0; i < 6; i++) {
+      for (var i = 0; i < 8; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
 
-      // 保持按需挂载且不重建外部 HomeShell，未切入学业页绝不提前发网。
-      expect(find.byType(SettingsPage), findsNothing);
+      // 空闲后两页均已错峰预建至 Offstage、不重建外部 HomeShell，且未切入学业页绝不提前发网。
+      expect(find.byType(AcademicPage, skipOffstage: false), findsOneWidget);
+      expect(find.byType(SettingsPage, skipOffstage: false), findsOneWidget);
       expect(find.byType(AcademicPage), findsNothing);
+      expect(find.byType(SettingsPage), findsNothing);
       expect(homeShellBuilds, baselineBuilds);
       expect(backend.examsCount, 0);
       expect(backend.gradesCount, 0);
 
-      // 真正点击 Dock「学业」激活标签页后，按需建页并发起学业网络请求。
+      // 真正点击 Dock「学业」激活标签页后，直接展示预建页并发起学业网络请求。
       await tester.tap(
         find.descendant(
           of: find.byType(FloatingDock),
