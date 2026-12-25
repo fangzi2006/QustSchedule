@@ -12,7 +12,12 @@ import 'package:qustschedule/src/course_text.dart';
 import 'package:qustschedule/src/preferences_repository.dart';
 import 'package:qustschedule/src/reminder_planner.dart';
 import 'package:qustschedule/src/school.dart';
+import 'package:qustschedule/src/stable_hash.dart';
+import 'package:qustschedule/src/term_calendar.dart';
 import 'package:qustschedule/src/timetable.dart';
+import 'package:qustschedule/src/widget_planner.dart';
+import 'package:qustschedule/src/widget_style.dart';
+import 'package:qustschedule/theme/course_palette.dart';
 
 /// 构造一份可控的快捷设置（**不含节数**：节数是全局设置）。
 QuickSetup setup({
@@ -800,6 +805,69 @@ void main() {
       expect(again.reminderLeadMinutes, 20);
       expect(again.reminderStyle, ReminderStyle.fluid);
       await dir.delete(recursive: true);
+    });
+  });
+
+  group('stable_hash 与纯工具边界', () {
+    test('courseColorIndex 与 CoursePalette.indexOf 一致，fnv1a32 输出稳定', () {
+      const samples = <String>[
+        '',
+        '高等数学',
+        '数据结构与算法',
+        '大学英语(1)',
+        'Linear Algebra',
+        '软件工程实践Ⅱ',
+        '电力电子技术',
+      ];
+      expect(coursePaletteColorCount, CoursePalette.colors.length);
+      for (final name in samples) {
+        expect(courseColorIndex(name), CoursePalette.indexOf(name));
+      }
+      expect(courseColorIndex('高等数学', colorCount: 0), 0);
+      expect(courseColorIndex('高等数学', colorCount: -3), 0);
+
+      expect(fnv1a32Hex(''), '811c9dc5');
+      expect(fnv1a32Hex('hello'), '4f9f2cab');
+      expect(
+        reminderEventId(
+          entryId: 'e1',
+          date: DateTime(2026, 9, 7),
+          startPeriod: 1,
+        ),
+        'e_${fnv1a32Hex('e1|20260907|1')}',
+      );
+      final snap = buildSignedOutWidgetSnapshot(
+        DesktopWidgetConfigSet(),
+        now: DateTime(2026, 9, 7, 8),
+      );
+      expect(RegExp(r'^[0-9a-f]{8}$').hasMatch(snap.fingerprint), isTrue);
+    });
+
+    test('sectionOfPeriod 与 dateAtMinutes 边界正确', () {
+      final sections = <SectionTime>[
+        SectionTime(
+          period: 1,
+          startMinutes: 8 * 60,
+          endMinutes: 8 * 60 + 50,
+          group: PeriodGroup.morning,
+        ),
+        SectionTime(
+          period: 2,
+          startMinutes: 9 * 60,
+          endMinutes: 9 * 60 + 50,
+          group: PeriodGroup.morning,
+        ),
+      ];
+      expect(sectionOfPeriod(sections, 1)?.period, 1);
+      expect(sectionOfPeriod(sections, 9), isNull);
+      expect(sectionStartMinutes(sections, 2), 9 * 60);
+      expect(sectionEndMinutes(sections, 2), 9 * 60 + 50);
+      expect(sectionStartMinutes(sections, 99), isNull);
+      expect(sectionEndMinutes(sections, 99), isNull);
+      expect(
+        dateAtMinutes(DateTime(2026, 9, 7, 23, 59), 14 * 60 + 35),
+        DateTime(2026, 9, 7, 14, 35),
+      );
     });
   });
 }

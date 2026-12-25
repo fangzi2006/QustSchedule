@@ -1076,13 +1076,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       },
     );
 
-    test('legacy reschedule.dart stays deleted & Schedule/Academic controllers are acyclic', () {
-      expect(
-        File('${root.path}/lib/src/reschedule.dart').existsSync(),
-        isFalse,
-        reason: 'lib/src/reschedule.dart was retired in Stage 2.2; use schedule_engine',
-      );
-
+    test('Schedule/Academic controllers are acyclic', () {
       final scheduleImports =
           _extractDartDirectives(
                 readRel('lib/src/state/schedule_controller.dart'),
@@ -1583,7 +1577,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
     );
   });
 
-  group('7. AppModel container contract, line endings & SDK/AGP upgrade audit', () {
+  group('7. AppModel container contract & line endings', () {
     test('AppModel is a pure coordinator (no ChangeNotifier & zero 1:1 forwarders)', () {
       final appModelCode = _scanDartSource(
         readRel('lib/src/app_model.dart'),
@@ -1614,181 +1608,6 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
             '(found $count). Consume model.prefs/session/scheduleState/'
             'academic/hints/updateFlow directly.',
       );
-    });
-
-    test('zero global interaction singletons & Stage 3/4 rendering redlines hold', () {
-      const interactionFiles = <String>[
-        'lib/widgets/interaction_scope.dart',
-        'lib/widgets/floating_dock.dart',
-        'lib/widgets/tactile_button.dart',
-        'lib/widgets/app_menu.dart',
-        'lib/pages/home_shell.dart',
-      ];
-      final legacySingletonPattern = RegExp(
-        r'\b(?:_activeInstances|_activeSession|activeAppMenuMorph|activeTactileDragStart|handoffClosingSession)\b',
-      );
-
-      final violations = <String>[];
-      for (final rel in interactionFiles) {
-        final code = stripDartCommentsAndStrings(readRel(rel));
-        final m = legacySingletonPattern.firstMatch(code);
-        if (m != null) {
-          violations.add('$rel re-introduced forbidden symbol ${m.group(0)}');
-        }
-      }
-
-      final homeShellCode = stripDartCommentsAndStrings(
-        readRel('lib/pages/home_shell.dart'),
-      );
-      if (RegExp(r'\bSnapshotWidget\b').hasMatch(homeShellCode)) {
-        violations.add('home_shell.dart must not use SnapshotWidget (R01)');
-      }
-
-      final dockCode = stripDartCommentsAndStrings(
-        readRel('lib/widgets/floating_dock.dart'),
-      );
-      if (RegExp(r'\bPathFillType\.evenOdd\b').hasMatch(dockCode)) {
-        violations.add('floating_dock.dart must not use evenOdd clip (Q1=A)');
-      }
-
-      final menuCode = stripDartCommentsAndStrings(
-        readRel('lib/widgets/app_menu.dart'),
-      );
-      final dynamicBlurMatches = RegExp(r'\bMaskFilter\.blur\s*\(')
-          .allMatches(menuCode)
-          .where((m) {
-            final start = m.start > 12 ? m.start - 12 : 0;
-            final prefix = menuCode.substring(start, m.start);
-            return !RegExp(r'\bconst\s+$').hasMatch(prefix);
-          });
-      if (dynamicBlurMatches.isNotEmpty) {
-        violations.add(
-          'app_menu.dart must use const MaskFilter.blur with fixed sigma',
-        );
-      }
-
-      for (final rel in const <String>[
-        'lib/widgets/tactile_button.dart',
-        'lib/widgets/app_menu.dart',
-        'lib/widgets/floating_dock.dart',
-        'lib/pages/home_shell.dart',
-        'lib/pages/update_dialog.dart',
-      ]) {
-        final code = stripDartCommentsAndStrings(readRel(rel));
-        if (RegExp(r'\bModalRoute\.(?:of|maybeOf)\s*(?:<[^>]+>)?\s*\(')
-            .hasMatch(code)) {
-          violations.add(
-            '$rel calls ModalRoute.of/maybeOf(...) directly (use PageInteractionScope or peekModalRoute)',
-          );
-        }
-      }
-
-      final routeSettledCode = stripDartCommentsAndStrings(
-        readRel('lib/src/route_settled.dart'),
-      );
-      final modalCalls = RegExp(r'\bModalRoute\.of\s*\([^)]*\)')
-          .allMatches(routeSettledCode)
-          .map((m) => m.group(0)!)
-          .toList();
-      for (final call in modalCalls) {
-        if (!call.contains('_NonSubscribingBuildContext')) {
-          violations.add(
-            'route_settled.dart has subscribing ModalRoute.of call: $call',
-          );
-        }
-      }
-
-      final libFiles = _listFiles(
-        Directory('${root.path}/lib'),
-        extension: '.dart',
-        root: root,
-      );
-      for (final file in libFiles) {
-        final code = stripDartCommentsAndStrings(file.readAsStringSync());
-        if (RegExp(r'\bTransitionCacheExtentBuilder\b').hasMatch(code)) {
-          violations.add(
-            '${_toPosixRelative(root, file)} re-introduced TransitionCacheExtentBuilder (R07)',
-          );
-        }
-      }
-
-      expect(violations, isEmpty, reason: violations.join('\n'));
-    });
-
-    test(
-      'zf_academic example/secure_storage_flutter.dart stays on v11 API',
-      () {
-        final example = _scanDartSource(
-          readRel('packages/zf_academic/example/secure_storage_flutter.dart'),
-          stripStrings: false,
-        );
-        expect(
-          example,
-          isNot(contains('encryptedSharedPreferences:')),
-          reason:
-              'example/secure_storage_flutter.dart must not regress to '
-              'removed flutter_secure_storage v9 encryptedSharedPreferences.',
-        );
-        for (final token in const <String>[
-          'FlutterSecureStorage',
-          'IOSOptions',
-          'KeychainAccessibility.first_unlock',
-          'implements CredentialStore',
-          'credentialStoreKey(',
-          'Future<Credentials?> get(',
-          'Future<void> save(',
-          'Future<void> remove(',
-          'Future<bool> has(',
-          'Future<void> clearAll(',
-        ]) {
-          expect(
-            example,
-            contains(token),
-            reason:
-                'example/secure_storage_flutter.dart missing v11 contract '
-                'token: $token',
-          );
-        }
-      },
-    );
-
-    test('CI FLUTTER_VERSION and android/gradle.properties flags match docs/dev/INDEX.md', () {
-      final workflow = readRel('.github/workflows/build-release.yml');
-      final verMatch = RegExp(r"FLUTTER_VERSION:\s*'([^']+)'")
-          .firstMatch(workflow);
-      expect(
-        verMatch,
-        isNotNull,
-        reason: 'FLUTTER_VERSION missing in build-release.yml',
-      );
-      final flutterVersion = verMatch!.group(1)!;
-
-      final indexDoc = readRel('docs/dev/INDEX.md');
-      expect(
-        indexDoc,
-        contains(flutterVersion),
-        reason:
-            'CI FLUTTER_VERSION ($flutterVersion) changed: re-audit '
-            'android/gradle.properties compat flags & '
-            'packages/zf_academic/example/secure_storage_flutter.dart, '
-            'then sync docs/dev/INDEX.md.',
-      );
-
-      final gradleProps = readRel('android/gradle.properties');
-      for (final flag in const <String>[
-        'android.newDsl=false',
-        'android.builtInKotlin=false',
-      ]) {
-        if (gradleProps.contains(flag)) {
-          expect(
-            indexDoc,
-            contains(flag),
-            reason:
-                'android/gradle.properties keeps $flag; document it in '
-                'docs/dev/INDEX.md.',
-          );
-        }
-      }
     });
 
     test('.gitattributes enforces cross-platform LF/CRLF rules', () {

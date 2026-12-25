@@ -13,6 +13,7 @@ import 'package:qustschedule/pages/timetable_edit_page.dart';
 import 'package:qustschedule/pages/update_dialog.dart';
 import 'package:qustschedule/pages/update_proxy_page.dart';
 import 'package:qustschedule/src/app_model.dart';
+import 'package:qustschedule/src/app_version.dart';
 import 'package:qustschedule/src/preferences_repository.dart';
 import 'package:qustschedule/src/updater/app_installer.dart';
 import 'package:qustschedule/src/updater/update_flow_controller.dart';
@@ -26,6 +27,24 @@ import 'support/fake_updater_gateway.dart';
 
 void main() {
   group('版本号比对与加速代理 URL 拼装', () {
+    test('loadAppVersion 读取的版本号严格等于 pubspec.yaml version', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final text = File('pubspec.yaml').readAsStringSync();
+      final expected =
+          RegExp(
+            r'^version:\s*(\S+)',
+            multiLine: true,
+          ).firstMatch(text)?.group(1) ??
+          '';
+      expect(expected, isNotEmpty);
+
+      await loadAppVersion();
+
+      expect(appVersionFull, expected);
+      expect(appVersion, expected.split('+').first);
+      expect(appVersion, isNot('-'));
+    });
+
     test('isVersionNewer 处理语义化版本、v 前缀、构建号与不同长度', () {
       expect(isVersionNewer('1.2.3', '1.2.2'), isTrue);
       expect(isVersionNewer('1.3.0', '1.2.9'), isTrue);
