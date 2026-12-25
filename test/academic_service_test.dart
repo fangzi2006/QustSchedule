@@ -470,6 +470,125 @@ void main() {
       },
     );
   });
+
+  group('summarizeAcademicSyncChanges（学业变动气泡摘要）', () {
+    AcademicSyncSummary? run({
+      List<ExamItem>? oldExams,
+      List<ExamItem>? newExams,
+      List<GradeItem>? oldGrades,
+      List<GradeItem>? newGrades,
+      bool hasOldExams = true,
+      bool hasOldGrades = true,
+    }) => summarizeAcademicSyncChanges(
+      existingExams: oldExams,
+      freshExams: newExams ?? const <ExamItem>[],
+      existingGrades: oldGrades,
+      freshGrades: newGrades ?? const <GradeItem>[],
+      hasOldExams: hasOldExams,
+      hasOldGrades: hasOldGrades,
+      isDebugCleared: false,
+    );
+
+    test('无基准或仅分项变化返回 null；考试与成绩变动只含科目和维度且零数值泄露', () {
+      const e = ExamItem(courseName: '高等数学', classroom: 'A101');
+      const g = GradeItem(courseName: '高等数学', credit: 4, rawScore: '90');
+      expect(
+        run(
+          newExams: const <ExamItem>[e],
+          newGrades: const <GradeItem>[g],
+          hasOldExams: false,
+          hasOldGrades: false,
+        ),
+        isNull,
+      );
+      expect(
+        run(
+          oldExams: const <ExamItem>[e],
+          newExams: const <ExamItem>[e],
+          oldGrades: const <GradeItem>[g],
+          newGrades: <GradeItem>[
+            g.copyWith(
+              components: const <GradeComponent>[
+                GradeComponent(name: '总评', score: '90'),
+              ],
+            ),
+          ],
+        ),
+        isNull,
+      );
+
+      final addedExams = run(
+        oldExams: const <ExamItem>[],
+        newExams: const <ExamItem>[
+          ExamItem(courseName: '高数', classroom: 'A101'),
+          ExamItem(courseName: '线代'),
+          ExamItem(courseName: '大物'),
+          ExamItem(courseName: '英语'),
+        ],
+      )!;
+      expect(addedExams.title, '新增 4 门考试安排');
+      expect(addedExams.details, <String>['高数、线代、大物 等 4 门']);
+
+      final modExams = run(
+        oldExams: <ExamItem>[
+          ExamItem(
+            courseName: '大物',
+            startTime: DateTime(2026, 1, 10, 8, 30),
+            classroom: 'A101',
+          ),
+          const ExamItem(courseName: '概率论', examForm: '闭卷'),
+        ],
+        newExams: <ExamItem>[
+          ExamItem(
+            courseName: '大物',
+            startTime: DateTime(2026, 1, 12, 14, 0),
+            classroom: 'B203',
+          ),
+          const ExamItem(courseName: '概率论', examForm: '开卷'),
+        ],
+      )!;
+      expect(modExams.title, '考试安排有更新');
+      expect(modExams.details, <String>['大物 · 时间、考场变动', '概率论 · 考试信息变动']);
+
+      final addedGrades = run(
+        oldGrades: const <GradeItem>[],
+        newGrades: const <GradeItem>[
+          GradeItem(courseName: '高数', credit: 4, rawScore: '95'),
+          GradeItem(
+            courseName: '大物',
+            credit: 3,
+            rawScore: '68',
+            examNature: '补考',
+          ),
+        ],
+      )!;
+      expect(addedGrades.title, '新增 2 门成绩');
+      expect(addedGrades.details, <String>['高数、大物(补考)']);
+
+      final both = run(
+        oldExams: const <ExamItem>[ExamItem(courseName: '线代', classroom: 'A1')],
+        newExams: const <ExamItem>[
+          ExamItem(courseName: '线代', classroom: 'B2'),
+          ExamItem(courseName: '数据结构'),
+        ],
+        oldGrades: const <GradeItem>[
+          GradeItem(courseName: '大物', credit: 3, rawScore: '58'),
+        ],
+        newGrades: const <GradeItem>[
+          GradeItem(courseName: '大物', credit: 3, rawScore: '65'),
+          GradeItem(courseName: '高数', credit: 4, rawScore: '96'),
+        ],
+      )!;
+      expect(both.title, '学业数据有更新');
+      expect(both.details, <String>[
+        '线代 · 考场变动',
+        '数据结构 · 新增考试',
+        '高数 · 新出成绩',
+        '…等共 4 项',
+      ]);
+      expect(both.details.join(' '), isNot(contains('96')));
+    });
+  });
 }
 
 class _SpyGradesCache extends InMemoryGradesCache {

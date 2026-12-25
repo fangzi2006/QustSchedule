@@ -828,11 +828,17 @@ class AppModel {
 
       scheduleState.setRefreshing(false);
       _setStatus(AppStatus.ready);
-      if (reconcile != null && reconcile.newConflicts.isNotEmpty) {
+      final syncSummary = summarizeScheduleSyncChanges(
+        previous: prevSchedule,
+        fetched: fetched,
+        reconcile: reconcile,
+      );
+      if (syncSummary != null) {
         hints.showHint(
-          '教务有 ${reconcile.newConflicts.length} 项变动与你的修改冲突，点右上角菜单查看',
-          error: true,
-          clearAfter: const Duration(seconds: 4),
+          syncSummary.title,
+          details: syncSummary.details,
+          error: syncSummary.isConflict,
+          clearAfter: syncSummary.suggestedDuration,
           scope: HintScope.schedule,
         );
       } else if (silent || hasData || showUpdatedHint) {

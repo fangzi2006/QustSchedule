@@ -19,6 +19,7 @@ import 'package:qustschedule/pages/settings_page.dart';
 import 'package:qustschedule/pages/timetable_edit_page.dart';
 import 'package:qustschedule/pages/timetable_list_page.dart';
 import 'package:qustschedule/pages/update_proxy_page.dart';
+import 'package:qustschedule/src/app_model.dart';
 import 'package:qustschedule/src/schedule_engine/schedule_overlay.dart';
 import 'package:qustschedule/src/timetable.dart';
 import 'package:qustschedule/theme/app_theme.dart';
@@ -28,6 +29,7 @@ import 'package:qustschedule/widgets/app_menu.dart';
 import 'package:qustschedule/widgets/app_snack_bar.dart';
 import 'package:qustschedule/widgets/course_tile.dart';
 import 'package:qustschedule/widgets/interaction_scope.dart';
+import 'package:qustschedule/widgets/status_popup.dart';
 import 'package:qustschedule/widgets/tactile_button.dart';
 import 'package:qustschedule/widgets/time_wheel_picker.dart';
 import 'package:zf_academic/zf_academic_io.dart';
@@ -171,6 +173,52 @@ void main() {
         buildLightTheme().colorScheme.error.withValues(alpha: 0.40),
       );
       await tester.pump(const Duration(seconds: 3));
+    });
+
+    testWidgets('StatusPopup 支持标题与多行变动明细渲染，带明细放宽至 240 并可点击关闭', (tester) async {
+      final model = buildModel(backend: FakeBackend());
+      addTearDown(model.dispose);
+      model.hydrateForTest(schedule: sampleSchedule('2026-2027-1'));
+      model.hints.showHint(
+        '课表有 2 项变动',
+        details: const <String>['高等数学 · 地点变动', '数据结构 · 新增课程'],
+        scope: HintScope.schedule,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildLightTheme(),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topRight,
+              child: ListenableBuilder(
+                listenable: model.hints,
+                builder: (context, _) =>
+                    StatusPopup(model: model, scope: HintScope.schedule),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('课表有 2 项变动'), findsOneWidget);
+      expect(find.text('高等数学 · 地点变动'), findsOneWidget);
+      expect(find.text('数据结构 · 新增课程'), findsOneWidget);
+      final bubbleContainer = tester.widget<Container>(
+        find
+            .descendant(
+              of: find.byType(StatusPopup),
+              matching: find.byType(Container),
+            )
+            .first,
+      );
+      expect(bubbleContainer.constraints?.maxWidth, 240);
+
+      await tester.tap(find.text('课表有 2 项变动'));
+      await tester.pumpAndSettle();
+      expect(model.hints.scheduleHint, isEmpty);
+      expect(model.hints.scheduleHintDetails, isEmpty);
     });
   });
 

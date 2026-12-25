@@ -367,3 +367,204 @@ class AcademicService {
     return components;
   }
 }
+
+// ---------------------------------------------------------------------------
+// 学业（考试 / 成绩）同步变动摘要（只含科目与变动维度，不含具体分数/考场/时间值）
+// ---------------------------------------------------------------------------
+
+/// 学业同步后的精简变动摘要，供全局气泡展示。
+class AcademicSyncSummary {
+  const AcademicSyncSummary({
+    required this.title,
+    this.details = const <String>[],
+    this.totalChanges = 0,
+  });
+
+  final String title;
+  final List<String> details;
+  final int totalChanges;
+
+  Duration get suggestedDuration => (totalChanges <= 2 && details.length <= 2)
+      ? const Duration(milliseconds: 3500)
+      : const Duration(milliseconds: 4500);
+}
+
+const int _kMaxAcademicLines = 3;
+
+Map<String, T> _indexByKey<T>(List<T> items, String Function(T) keyOf) {
+  final map = <String, T>{};
+  final counts = <String, int>{};
+  for (final item in items) {
+    final base = keyOf(item);
+    final idx = counts[base] ?? 0;
+    counts[base] = idx + 1;
+    map[idx == 0 ? base : '$base#$idx'] = item;
+  }
+  return map;
+}
+
+String _joinSubjects(List<String> names) => names.length <= _kMaxAcademicLines
+    ? names.join('、')
+    : '${names.take(_kMaxAcademicLines).join('、')} 等 ${names.length} 门';
+
+List<String> _capLines(List<String> items) => List<String>.unmodifiable(
+  items.length <= _kMaxAcademicLines
+      ? items
+      : <String>[...items.take(_kMaxAcademicLines), '…等共 ${items.length} 项'],
+);
+
+String? _describeExamDiff(ExamItem prev, ExamItem next) {
+  if (prev == next) return null;
+  final name = next.courseName.trim().isNotEmpty
+      ? next.courseName.trim()
+      : prev.courseName.trim();
+  final dims = <String>[
+    if (prev.startTime != next.startTime ||
+        prev.endTime != next.endTime ||
+        prev.rawTimeStr.trim() != next.rawTimeStr.trim())
+      '时间',
+    if (prev.campus.trim() != next.campus.trim() ||
+        prev.classroom.trim() != next.classroom.trim())
+      '考场',
+    if (prev.seatNumber.trim() != next.seatNumber.trim()) '座位',
+  ];
+  return dims.isEmpty ? '$name · 考试信息变动' : '$name · ${dims.join('、')}变动';
+}
+
+String _gradeLabel(GradeItem g) {
+  final name = g.courseName.trim();
+  final nature = g.examNature.trim();
+  return nature.isNotEmpty && !nature.contains('正常') ? '$name($nature)' : name;
+}
+
+/// 对比新旧考试与成绩清单，生成精简变动摘要；无变动或无对比基准时返回 `null`。
+AcademicSyncSummary? summarizeAcademicSyncChanges({
+  required List<ExamItem>? existingExams,
+  required List<ExamItem>? freshExams,
+  required List<GradeItem>? existingGrades,
+  required List<GradeItem>? freshGrades,
+  required bool hasOldExams,
+  required bool hasOldGrades,
+  required bool isDebugCleared,
+}) {
+  final addedExams = <String>[];
+  final removedExams = <String>[];
+  final modExams = <String>[];
+  if ((hasOldExams || isDebugCleared) && freshExams != null) {
+    final prev = _indexByKey(
+      existingExams ?? const <ExamItem>[],
+      (e) => '${e.courseName.trim()}|${e.examType.trim()}',
+    );
+    final next = _indexByKey(
+      freshExams,
+      (e) => '${e.courseName.trim()}|${e.examType.trim()}',
+    );
+    for (final e in next.entries) {
+      final old = prev[e.key];
+      if (old == null) {
+        addedExams.add(e.value.courseName.trim());
+      } else {
+        final diff = _describeExamDiff(old, e.value);
+        if (diff != null) modExams.add(diff);
+      }
+    }
+    for (final e in prev.entries) {
+      if (!next.containsKey(e.key)) removedExams.add(e.value.courseName.trim());
+    }
+  }
+
+  final addedGrades = <String>[];
+  final removedGrades = <String>[];
+  final modGrades = <String>[];
+  if ((hasOldGrades || isDebugCleared) && freshGrades != null) {
+    final prev = _indexByKey(
+      existingGrades ?? const <GradeItem>[],
+      gradeDetailKey,
+    );
+    final next = _indexByKey(freshGrades, gradeDetailKey);
+    for (final e in next.entries) {
+      final old = prev[e.key];
+      if (old == null) {
+        addedGrades.add(_gradeLabel(e.value));
+      } else if (!isSameCoreGrade(old, e.value)) {
+        final scoreChanged =
+            old.rawScore != e.value.rawScore ||
+            old.numericScore != e.value.numericScore ||
+            old.gradePoint != e.value.gradePoint;
+        modGrades.add(
+          '${_gradeLabel(e.value)} · ${scoreChanged ? '成绩变动' : '课程信息变动'}',
+        );
+      }
+    }
+    for (final e in prev.entries) {
+      if (!next.containsKey(e.key)) removedGrades.add(_gradeLabel(e.value));
+    }
+  }
+
+  final examsChanged =
+      addedExams.isNotEmpty || removedExams.isNotEmpty || modExams.isNotEmpty;
+  final gradesChanged =
+      addedGrades.isNotEmpty ||
+      removedGrades.isNotEmpty ||
+      modGrades.isNotEmpty;
+  if (!examsChanged && !gradesChanged) return null;
+
+  if (examsChanged && gradesChanged) {
+    final mixed = <String>[
+      ...modExams,
+      ...addedExams.map((n) => '$n · 新增考试'),
+      ...addedGrades.map((n) => '$n · 新出成绩'),
+      ...modGrades,
+      ...removedExams.map((n) => '$n · 考试取消'),
+      ...removedGrades.map((n) => '$n · 成绩已撤回'),
+    ];
+    return AcademicSyncSummary(
+      title: '学业数据有更新',
+      details: _capLines(mixed),
+      totalChanges: mixed.length,
+    );
+  }
+  if (examsChanged) {
+    if (removedExams.isEmpty && modExams.isEmpty) {
+      return AcademicSyncSummary(
+        title: '新增 ${addedExams.length} 门考试安排',
+        details: <String>[_joinSubjects(addedExams)],
+        totalChanges: addedExams.length,
+      );
+    }
+    if (addedExams.isEmpty && modExams.isEmpty) {
+      return AcademicSyncSummary(
+        title: '${removedExams.length} 门考试安排已取消',
+        details: <String>[_joinSubjects(removedExams)],
+        totalChanges: removedExams.length,
+      );
+    }
+    final items = <String>[
+      ...modExams,
+      ...addedExams.map((n) => '$n · 新增考试'),
+      ...removedExams.map((n) => '$n · 已取消'),
+    ];
+    return AcademicSyncSummary(
+      title: '考试安排有更新',
+      details: _capLines(items),
+      totalChanges: items.length,
+    );
+  }
+  if (removedGrades.isEmpty && modGrades.isEmpty) {
+    return AcademicSyncSummary(
+      title: '新增 ${addedGrades.length} 门成绩',
+      details: <String>[_joinSubjects(addedGrades)],
+      totalChanges: addedGrades.length,
+    );
+  }
+  final items = <String>[
+    ...addedGrades.map((n) => '$n · 新出成绩'),
+    ...modGrades,
+    ...removedGrades.map((n) => '$n · 成绩已撤回'),
+  ];
+  return AcademicSyncSummary(
+    title: '成绩有更新',
+    details: _capLines(items),
+    totalChanges: items.length,
+  );
+}

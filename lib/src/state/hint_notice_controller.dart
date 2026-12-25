@@ -25,22 +25,28 @@ enum HintScope {
 class HintNoticeController extends ChangeNotifier {
   String _scheduleHint = '';
   String get scheduleHint => _scheduleHint;
+  List<String> _scheduleHintDetails = const <String>[];
+  List<String> get scheduleHintDetails => _scheduleHintDetails;
   bool _scheduleHintIsError = false;
   bool get scheduleHintIsError => _scheduleHintIsError;
   Timer? _scheduleHintTimer;
 
   String _academicHint = '';
   String get academicHint => _academicHint;
+  List<String> _academicHintDetails = const <String>[];
+  List<String> get academicHintDetails => _academicHintDetails;
   bool _academicHintIsError = false;
   bool get academicHintIsError => _academicHintIsError;
   Timer? _academicHintTimer;
 
   String _globalHint = '';
+  List<String> _globalHintDetails = const <String>[];
   bool _globalHintIsError = false;
   Timer? _globalHintTimer;
 
   /// 独立的跨页学业变动喜报槽位（与系统忙碌/重登槽位物理隔离，互不覆写误清）。
   String _academicUpdateHint = '';
+  List<String> _academicUpdateHintDetails = const <String>[];
   Duration _academicUpdateDuration = const Duration(seconds: 3);
   Timer? _academicUpdateTimer;
 
@@ -57,14 +63,19 @@ class HintNoticeController extends ChangeNotifier {
 
   /// 系统全局槽位（如正在重新登录、切校失败等），不含独立学业喜报槽位。
   String get systemGlobalHint => _globalHint;
+  List<String> get systemGlobalHintDetails => _globalHintDetails;
   bool get systemGlobalHintIsError => _globalHintIsError;
 
   /// 独立跨页学业喜报槽位内容。
   String get academicUpdateHint => _academicUpdateHint;
+  List<String> get academicUpdateHintDetails => _academicUpdateHintDetails;
 
   /// 对外兼容视图：优先返回系统全局槽位，系统槽位为空时返回跨页学业喜报。
   String get globalHint =>
       _globalHint.isNotEmpty ? _globalHint : _academicUpdateHint;
+
+  List<String> get globalHintDetails =>
+      _globalHint.isNotEmpty ? _globalHintDetails : _academicUpdateHintDetails;
 
   bool get globalHintIsError =>
       _globalHint.isNotEmpty ? _globalHintIsError : false;
@@ -98,6 +109,14 @@ class HintNoticeController extends ChangeNotifier {
     return '';
   }
 
+  List<String> get hintDetails {
+    if (_globalHint.isNotEmpty) return _globalHintDetails;
+    if (_academicUpdateHint.isNotEmpty) return _academicUpdateHintDetails;
+    if (_scheduleHint.isNotEmpty) return _scheduleHintDetails;
+    if (_academicHint.isNotEmpty) return _academicHintDetails;
+    return const <String>[];
+  }
+
   bool get hintIsError {
     if (_globalHint.isNotEmpty) return _globalHintIsError;
     if (_academicUpdateHint.isNotEmpty) return false;
@@ -122,6 +141,7 @@ class HintNoticeController extends ChangeNotifier {
       _academicUpdateTimer = null;
       if (_disposed || _academicUpdateHint.isEmpty) return;
       _academicUpdateHint = '';
+      _academicUpdateHintDetails = const <String>[];
       notifyListeners();
     });
   }
@@ -135,10 +155,14 @@ class HintNoticeController extends ChangeNotifier {
 
   void showAcademicUpdateHint(
     String message, {
+    List<String> details = const <String>[],
     Duration duration = const Duration(seconds: 3),
   }) {
     if (_disposed) return;
     _academicUpdateHint = message;
+    _academicUpdateHintDetails = details.isEmpty
+        ? const <String>[]
+        : List<String>.unmodifiable(details);
     _academicUpdateDuration = duration;
     _academicUpdateTimer?.cancel();
     _academicUpdateTimer = null;
@@ -148,6 +172,7 @@ class HintNoticeController extends ChangeNotifier {
 
   void showHint(
     String message, {
+    List<String> details = const <String>[],
     bool error = false,
     bool isAcademicUpdate = false,
     Duration? clearAfter,
@@ -157,43 +182,53 @@ class HintNoticeController extends ChangeNotifier {
     if (isAcademicUpdate) {
       showAcademicUpdateHint(
         message,
+        details: details,
         duration: clearAfter ?? const Duration(seconds: 3),
       );
       return;
     }
+    final frozenDetails = details.isEmpty
+        ? const <String>[]
+        : List<String>.unmodifiable(details);
     switch (scope) {
       case HintScope.schedule:
         _scheduleHint = message;
+        _scheduleHintDetails = frozenDetails;
         _scheduleHintIsError = error;
         _scheduleHintTimer?.cancel();
         if (clearAfter != null) {
           _scheduleHintTimer = Timer(clearAfter, () {
             if (_disposed) return;
             _scheduleHint = '';
+            _scheduleHintDetails = const <String>[];
             notifyListeners();
           });
         }
         break;
       case HintScope.academic:
         _academicHint = message;
+        _academicHintDetails = frozenDetails;
         _academicHintIsError = error;
         _academicHintTimer?.cancel();
         if (clearAfter != null) {
           _academicHintTimer = Timer(clearAfter, () {
             if (_disposed) return;
             _academicHint = '';
+            _academicHintDetails = const <String>[];
             notifyListeners();
           });
         }
         break;
       case HintScope.global:
         _globalHint = message;
+        _globalHintDetails = frozenDetails;
         _globalHintIsError = error;
         _globalHintTimer?.cancel();
         if (clearAfter != null) {
           _globalHintTimer = Timer(clearAfter, () {
             if (_disposed) return;
             _globalHint = '';
+            _globalHintDetails = const <String>[];
             _syncAcademicUpdateTimer();
             notifyListeners();
           });
@@ -206,23 +241,28 @@ class HintNoticeController extends ChangeNotifier {
 
   void clearScheduleHint() {
     _scheduleHintTimer?.cancel();
-    if (_scheduleHint.isEmpty) return;
+    if (_scheduleHint.isEmpty && _scheduleHintDetails.isEmpty) return;
     _scheduleHint = '';
+    _scheduleHintDetails = const <String>[];
     notifyListeners();
   }
 
   void clearAcademicHint() {
     _academicHintTimer?.cancel();
-    if (_academicHint.isEmpty) return;
+    if (_academicHint.isEmpty && _academicHintDetails.isEmpty) return;
     _academicHint = '';
+    _academicHintDetails = const <String>[];
     notifyListeners();
   }
 
   void clearAcademicUpdateHint() {
     _academicUpdateTimer?.cancel();
     _academicUpdateTimer = null;
-    if (_academicUpdateHint.isEmpty) return;
+    if (_academicUpdateHint.isEmpty && _academicUpdateHintDetails.isEmpty) {
+      return;
+    }
     _academicUpdateHint = '';
+    _academicUpdateHintDetails = const <String>[];
     notifyListeners();
   }
 
@@ -230,8 +270,9 @@ class HintNoticeController extends ChangeNotifier {
   void clearGlobalHint() {
     _globalHintTimer?.cancel();
     _globalHintTimer = null;
-    if (_globalHint.isEmpty) return;
+    if (_globalHint.isEmpty && _globalHintDetails.isEmpty) return;
     _globalHint = '';
+    _globalHintDetails = const <String>[];
     _syncAcademicUpdateTimer();
     notifyListeners();
   }
@@ -250,9 +291,13 @@ class HintNoticeController extends ChangeNotifier {
           _globalHint.isNotEmpty ||
           _academicUpdateHint.isNotEmpty;
       _scheduleHint = '';
+      _scheduleHintDetails = const <String>[];
       _academicHint = '';
+      _academicHintDetails = const <String>[];
       _globalHint = '';
+      _globalHintDetails = const <String>[];
       _academicUpdateHint = '';
+      _academicUpdateHintDetails = const <String>[];
       if (hasAny) notifyListeners();
     } else {
       switch (scope) {

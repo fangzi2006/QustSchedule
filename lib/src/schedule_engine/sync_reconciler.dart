@@ -913,3 +913,197 @@ ScheduleOverlay resolveShadowDuplicate(
           ],
   );
 }
+
+// ---------------------------------------------------------------------------
+// 教务同步变动摘要（面向提示气泡：只含科目与变动维度，不含具体值）
+// ---------------------------------------------------------------------------
+
+/// 课表同步后的精简变动摘要，供右上角气泡展示。
+class ScheduleSyncSummary {
+  const ScheduleSyncSummary({
+    required this.title,
+    this.details = const <String>[],
+    this.totalChanges = 0,
+    this.isConflict = false,
+  });
+
+  final String title;
+  final List<String> details;
+  final int totalChanges;
+  final bool isConflict;
+
+  Duration get suggestedDuration => isConflict
+      ? const Duration(seconds: 4)
+      : (totalChanges <= 2 && details.length <= 2)
+      ? const Duration(milliseconds: 3500)
+      : const Duration(milliseconds: 4500);
+}
+
+const int _kMaxSummaryLines = 3;
+
+String _sortedJoin(Iterable<String> items) =>
+    (items.toList()..sort()).join('\x00');
+
+String _weeksKey(List<int> weeks) =>
+    weeks.isEmpty ? '' : (weeks.toSet().toList()..sort()).join(',');
+
+String? _describeCourseEntriesDiff(
+  List<ScheduleEntry> prev,
+  List<ScheduleEntry> next,
+) {
+  String fullSig(ScheduleEntry e) =>
+      '${e.day}|${e.startPeriod}|${e.endPeriod}|${_weeksKey(e.weeks)}|'
+      '${e.location?.trim() ?? ''}|${e.teacher?.trim() ?? ''}|${e.name.trim()}';
+  if (_sortedJoin(prev.map(fullSig)) == _sortedJoin(next.map(fullSig))) {
+    return null;
+  }
+
+  bool diffBy(String Function(ScheduleEntry) keyOf, {bool asSet = false}) {
+    final a = asSet ? prev.map(keyOf).toSet() : prev.map(keyOf);
+    final b = asSet ? next.map(keyOf).toSet() : next.map(keyOf);
+    return _sortedJoin(a) != _sortedJoin(b);
+  }
+
+  String slotKey(ScheduleEntry e) => '${e.day}|${e.startPeriod}|${e.endPeriod}';
+  String slotWeekKey(ScheduleEntry e) => '${slotKey(e)}|${_weeksKey(e.weeks)}';
+
+  final nameChanged = diffBy((e) => e.name.trim(), asSet: true);
+  final timeChanged = diffBy(slotKey);
+  final weeksChanged = timeChanged
+      ? _weeksKey(<int>[for (final e in prev) ...e.weeks]) !=
+            _weeksKey(<int>[for (final e in next) ...e.weeks])
+      : diffBy(slotWeekKey);
+  final slotFixed = !timeChanged && !weeksChanged;
+  final locChanged = slotFixed
+      ? diffBy((e) => '${slotWeekKey(e)}|${e.location?.trim() ?? ''}')
+      : diffBy((e) => e.location?.trim() ?? '', asSet: true);
+  final teacherChanged = slotFixed
+      ? diffBy((e) => '${slotWeekKey(e)}|${e.teacher?.trim() ?? ''}')
+      : diffBy((e) => e.teacher?.trim() ?? '', asSet: true);
+
+  final dims = <String>[
+    if (nameChanged) '名称',
+    if (timeChanged) '时间',
+    if (weeksChanged) '周次',
+    if (locChanged) '地点',
+    if (teacherChanged) '教师',
+  ];
+  final name = next.first.name.trim().isNotEmpty
+      ? next.first.name.trim()
+      : prev.first.name.trim();
+  return dims.isEmpty ? '$name · 课程信息变动' : '$name · ${dims.join('、')}变动';
+}
+
+List<String> _diffRemarks(
+  List<ScheduleRemark> prev,
+  List<ScheduleRemark> next,
+) {
+  String sig(ScheduleRemark r) =>
+      '${r.practical}|${r.content.trim()}|${r.courseName?.trim() ?? ''}|'
+      '${r.teacher?.trim() ?? ''}|${r.weeks?.trim() ?? ''}|'
+      '${r.location?.trim() ?? ''}';
+  if (_sortedJoin(prev.map(sig)) == _sortedJoin(next.map(sig))) {
+    return const <String>[];
+  }
+  String keyOf(ScheduleRemark r) {
+    final name = r.courseName?.trim() ?? '';
+    return '${r.practical}|${name.isNotEmpty ? 'n:$name' : 'c:${r.content.trim()}'}';
+  }
+
+  String labelOf(ScheduleRemark r) {
+    final name = r.courseName?.trim() ?? '';
+    if (name.isNotEmpty) return name;
+    final c = r.content.trim();
+    return c.length <= 14 ? c : '${c.substring(0, 14)}…';
+  }
+
+  final prevMap = <String, List<ScheduleRemark>>{};
+  for (final r in prev) {
+    (prevMap[keyOf(r)] ??= <ScheduleRemark>[]).add(r);
+  }
+  final nextMap = <String, List<ScheduleRemark>>{};
+  for (final r in next) {
+    (nextMap[keyOf(r)] ??= <ScheduleRemark>[]).add(r);
+  }
+
+  return <String>[
+    for (final e in nextMap.entries)
+      if (!prevMap.containsKey(e.key))
+        '${labelOf(e.value.first)} · '
+            '${e.value.first.practical ? '新增实践课' : '新增其他课程'}'
+      else if (_sortedJoin(prevMap[e.key]!.map(sig)) !=
+          _sortedJoin(e.value.map(sig)))
+        '${labelOf(e.value.first)} · 信息变动',
+    for (final e in prevMap.entries)
+      if (!nextMap.containsKey(e.key)) '${labelOf(e.value.first)} · 已取消',
+  ];
+}
+
+/// 对比新旧课表与三方合并结果，生成精简变动摘要；无变动或不应对比时返回 `null`。
+ScheduleSyncSummary? summarizeScheduleSyncChanges({
+  required Schedule? previous,
+  required Schedule fetched,
+  SyncReconcileResult? reconcile,
+}) {
+  final conflictCount = reconcile?.newConflicts.length ?? 0;
+  final autoSyncCount =
+      (reconcile?.convergedCount ?? 0) + (reconcile?.autoMergedCount ?? 0);
+
+  final changes = <String>[];
+  if (previous != null && previous.termId == fetched.termId) {
+    final prevByUid = <String, List<ScheduleEntry>>{};
+    for (final e in previous.entries) {
+      (prevByUid[courseUidOf(e, previous.termId)] ??= <ScheduleEntry>[]).add(e);
+    }
+    final nextByUid = <String, List<ScheduleEntry>>{};
+    for (final e in fetched.entries) {
+      (nextByUid[courseUidOf(e, fetched.termId)] ??= <ScheduleEntry>[]).add(e);
+    }
+    for (final e in nextByUid.entries) {
+      final prev = prevByUid[e.key];
+      if (prev == null) {
+        changes.add('${e.value.first.name.trim()} · 新增课程');
+      } else {
+        final diff = _describeCourseEntriesDiff(prev, e.value);
+        if (diff != null) changes.add(diff);
+      }
+    }
+    for (final e in prevByUid.entries) {
+      if (!nextByUid.containsKey(e.key)) {
+        changes.add('${e.value.first.name.trim()} · 已取消');
+      }
+    }
+    changes.addAll(_diffRemarks(previous.remarks, fetched.remarks));
+  }
+
+  final total = changes.length;
+  if (conflictCount > 0) {
+    final extra = total > conflictCount ? total - conflictCount : 0;
+    return ScheduleSyncSummary(
+      title: '教务有 $conflictCount 项变动与你的修改冲突',
+      details: <String>[extra > 0 ? '另有 $extra 项课表已更新，点右上角菜单查看' : '点右上角菜单查看'],
+      totalChanges: total > conflictCount ? total : conflictCount,
+      isConflict: true,
+    );
+  }
+  if (total == 0) {
+    return autoSyncCount > 0
+        ? ScheduleSyncSummary(
+            title: '课表已更新',
+            details: <String>['已自动同步你的 $autoSyncCount 项修改'],
+            totalChanges: autoSyncCount,
+          )
+        : null;
+  }
+
+  final details = <String>[
+    ...changes.take(_kMaxSummaryLines),
+    if (total > _kMaxSummaryLines) '…等共 $total 项',
+    if (autoSyncCount > 0) '已自动同步你的 $autoSyncCount 项修改',
+  ];
+  return ScheduleSyncSummary(
+    title: total == 1 ? '课表有更新' : '课表有 $total 项变动',
+    details: List<String>.unmodifiable(details),
+    totalChanges: total,
+  );
+}
