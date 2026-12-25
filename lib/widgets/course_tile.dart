@@ -139,6 +139,30 @@ class CourseBlockLayoutSnapshot {
              boldText: boldText,
            );
 
+  /// 直接从已解析的 [CourseBlockStyleSpec] 构造布局快照，消除页面层的重复字段转发。
+  factory CourseBlockLayoutSnapshot.fromStyleSpec(
+    CourseBlockStyleSpec styleSpec, {
+    required double dayWidth,
+    required double rowHeight,
+    required int rows,
+    required bool showTeacher,
+    required bool showLocation,
+  }) => CourseBlockLayoutSnapshot(
+    baseTextStyle: styleSpec.baseTextStyle,
+    boldText: styleSpec.boldText,
+    textScaler: styleSpec.textScaler,
+    textDirection: styleSpec.textDirection,
+    locale: styleSpec.locale,
+    dayWidth: dayWidth,
+    rowHeight: rowHeight,
+    rows: rows,
+    showTeacher: showTeacher,
+    showLocation: showLocation,
+    textScale: styleSpec.textScale,
+    titleLayoutStyle: styleSpec.titleLayoutStyle,
+    detailLayoutStyle: styleSpec.detailLayoutStyle,
+  );
+
   static TextStyle _buildNormalizedStyle({
     required TextStyle baseTextStyle,
     required TextStyle template,
@@ -368,14 +392,9 @@ class CourseBlock extends StatelessWidget {
   static const double _paddingY = 3;
   static const double _gap = 2;
 
-  static const CourseColor _examColor = CourseColor(
-    Color(0xFFFFF1E6),
-    Color(0xFF9A3412),
-  );
-
   @override
   Widget build(BuildContext context) {
-    final color = isExam ? _examColor : CoursePalette.of(entry.name);
+    final color = isExam ? CoursePalette.exam : CoursePalette.of(entry.name);
     final spec =
         styleSpec ?? CourseBlockStyleSpec.of(context, textScale: textScale);
     final effectiveTitleStyle = spec.titleBaseStyle.copyWith(

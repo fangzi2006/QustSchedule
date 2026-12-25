@@ -493,7 +493,7 @@ internal object WidgetContentResolver {
         val trackExams = (hasToday && snapshot.styleOf(KIND_TODAY).showExams) ||
             (hasNext && snapshot.styleOf(KIND_NEXT).showExams)
         var earliestBell = Long.MAX_VALUE
-        val threshold = nowMs + 500L
+        val threshold = nowMs
 
         for (day in snapshot.days) {
             for (item in day.items) {

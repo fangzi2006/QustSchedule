@@ -95,15 +95,32 @@ String resolveUrl(String base, String relative) {
       ? relative
       : (pathPart ?? '/').replaceAll(_lastPathSegmentRe, '') + relative;
   final suffix = _queryOrFragmentRe.firstMatch(path)?.group(0) ?? '';
-  final pieces = <String>[];
-  for (final piece in path.replaceAll(_queryOrFragmentRe, '').split('/')) {
+  final rawPath = path.replaceAll(_queryOrFragmentRe, '');
+  final hadTrailingSlash = rawPath.endsWith('/') ||
+      rawPath == '.' ||
+      rawPath == '..' ||
+      rawPath.endsWith('/.') ||
+      rawPath.endsWith('/..');
+  final pieces = <String>[''];
+  for (final piece in rawPath.split('/')) {
     if (piece == '..') {
-      if (pieces.isNotEmpty) pieces.removeLast();
-    } else if (piece != '.') {
+      if (pieces.length > 1) pieces.removeLast();
+    } else if (piece.isNotEmpty && piece != '.') {
       pieces.add(piece);
     }
   }
-  return '$scheme://$host${pieces.join('/')}$suffix';
+  final resolvedPath = pieces.length == 1
+      ? '/'
+      : '${pieces.join('/')}${hadTrailingSlash ? '/' : ''}';
+  return '$scheme://$host$resolvedPath$suffix';
+}
+
+String _safeDecodeQueryComponent(String raw) {
+  try {
+    return Uri.decodeQueryComponent(raw);
+  } on ArgumentError {
+    return raw;
+  }
 }
 
 /// 合并查询参数（保留原参数，同名覆盖）。
@@ -123,9 +140,9 @@ String withQuery(String url, Map<String, String> fields) {
     if (part.isEmpty) continue;
     final index = part.indexOf('=');
     pairs[index < 0
-            ? Uri.decodeComponent(part)
-            : Uri.decodeComponent(part.substring(0, index))] =
-        index < 0 ? '' : Uri.decodeComponent(part.substring(index + 1));
+            ? _safeDecodeQueryComponent(part)
+            : _safeDecodeQueryComponent(part.substring(0, index))] =
+        index < 0 ? '' : _safeDecodeQueryComponent(part.substring(index + 1));
   }
   pairs.addAll(fields);
   final query = pairs.entries

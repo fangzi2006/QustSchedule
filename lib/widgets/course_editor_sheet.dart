@@ -170,120 +170,138 @@ class _OfficialCourseEditorSheetState
     _slotRevision.value++;
   }
 
+  bool _submitting = false;
+
   Future<void> _save() async {
+    if (_submitting) return;
     final it = widget.item;
     final overlay = widget.model.scheduleOverlay;
     final newName = _nameCtrl.text.trim();
     if (newName.isEmpty) return;
-    final newLoc = _locationCtrl.text.trim();
-    final newTeacher = _teacherCtrl.text.trim();
-    final newNote = _noteCtrl.text.trim();
+    _submitting = true;
+    var popped = false;
+    try {
+      final newLoc = _locationCtrl.text.trim();
+      final newTeacher = _teacherCtrl.text.trim();
+      final newNote = _noteCtrl.text.trim();
 
-    final rawBase = resolveOfficialBase(widget.model, it);
+      final rawBase = resolveOfficialBase(widget.model, it);
 
-    if (_wholeCourse) {
-      final existing = overlay.overlay.coursePatches
-          .where((p) => p.courseUid == it.courseUid)
-          .firstOrNull;
-      final courseBase = resolveOfficialCourseBase(widget.model, it);
-      final baseName = existing?.baseName ?? courseBase.name;
-      final baseTeacher = existing?.baseTeacher ?? courseBase.teacher;
-      final baseLocation = existing?.baseLocation ?? courseBase.location;
-      final nameChanged = existing?.name != null
-          ? newName != baseName
-          : newName != rawBase.name;
-      final teacherChanged = existing?.teacher != null
-          ? newTeacher != baseTeacher
-          : newTeacher != rawBase.teacher;
-      final locationChanged = existing?.location != null
-          ? newLoc != baseLocation
-          : newLoc != rawBase.location;
-      final patch = CoursePatch(
-        id: existing?.id ?? overlay.generatePatchId('cp'),
-        courseUid: it.courseUid,
-        name: nameChanged ? newName : null,
-        teacher: teacherChanged ? newTeacher : null,
-        location: locationChanged ? newLoc : null,
-        note: newNote.isEmpty ? null : newNote,
-        baseName: baseName,
-        baseTeacher: baseTeacher,
-        baseLocation: baseLocation,
+      if (_wholeCourse) {
+        final existing = overlay.overlay.coursePatches
+            .where((p) => p.courseUid == it.courseUid)
+            .firstOrNull;
+        final courseBase = resolveOfficialCourseBase(widget.model, it);
+        final baseName = existing?.baseName ?? courseBase.name;
+        final baseTeacher = existing?.baseTeacher ?? courseBase.teacher;
+        final baseLocation = existing?.baseLocation ?? courseBase.location;
+        final nameChanged = existing?.name != null
+            ? newName != baseName
+            : newName != rawBase.name;
+        final teacherChanged = existing?.teacher != null
+            ? newTeacher != baseTeacher
+            : newTeacher != rawBase.teacher;
+        final locationChanged = existing?.location != null
+            ? newLoc != baseLocation
+            : newLoc != rawBase.location;
+        final patch = CoursePatch(
+          id: existing?.id ?? overlay.generatePatchId('cp'),
+          courseUid: it.courseUid,
+          name: nameChanged ? newName : null,
+          teacher: teacherChanged ? newTeacher : null,
+          location: locationChanged ? newLoc : null,
+          note: newNote.isEmpty ? null : newNote,
+          baseName: baseName,
+          baseTeacher: baseTeacher,
+          baseLocation: baseLocation,
+        );
+        await overlay.upsertCoursePatch(patch);
+      } else {
+        final anchor = it.originAnchor;
+        if (anchor == null) return;
+        final existing = overlay.overlay.lessonPatches
+            .where((p) => p.origin.key == anchor.key)
+            .firstOrNull;
+        final base =
+            existing?.baseSnapshot ??
+            LessonSnapshot(
+              week: anchor.week,
+              day: anchor.day,
+              startPeriod: anchor.startPeriod,
+              endPeriod: anchor.endPeriod,
+              name: rawBase.name,
+              teacher: rawBase.teacher,
+              location: rawBase.location,
+            );
+        final cp = overlay.overlay.coursePatches
+            .where((p) => p.courseUid == it.courseUid)
+            .firstOrNull;
+        final dateEdited = _week != it.week || _day != it.day;
+        final patch = LessonPatch(
+          id: existing?.id ?? overlay.generatePatchId('lp'),
+          origin: anchor,
+          targetWeek: dateEdited
+              ? (_week == anchor.week ? null : _week)
+              : existing?.targetWeek,
+          targetDay: dateEdited
+              ? (_day == anchor.day ? null : _day)
+              : existing?.targetDay,
+          targetStartPeriod: _startPeriod != anchor.startPeriod
+              ? _startPeriod
+              : null,
+          targetEndPeriod: _endPeriod != anchor.endPeriod ? _endPeriod : null,
+          name: newName != (cp?.name ?? base.name) ? newName : null,
+          teacher: newTeacher != (cp?.teacher ?? base.teacher)
+              ? newTeacher
+              : null,
+          location: newLoc != (cp?.location ?? base.location) ? newLoc : null,
+          note: newNote != (cp?.note ?? '') && newNote.isNotEmpty
+              ? newNote
+              : null,
+          baseSnapshot: base,
+        );
+        await overlay.upsertLessonPatch(patch);
+      }
+
+      if (!mounted) return;
+      final nav = Navigator.of(context);
+      showAppSnackBar(
+        context,
+        message: _wholeCourse ? '已保存整门课修改' : '已保存第 $_week 周调课',
+        aboveDock: true,
+        action: SnackBarAction(
+          label: '撤销',
+          onPressed: () => overlay.undoLastChange(),
+        ),
       );
-      await overlay.upsertCoursePatch(patch);
-    } else {
-      final anchor = it.originAnchor;
-      if (anchor == null) return;
-      final existing = overlay.overlay.lessonPatches
-          .where((p) => p.origin.key == anchor.key)
-          .firstOrNull;
-      final base =
-          existing?.baseSnapshot ??
-          LessonSnapshot(
-            week: anchor.week,
-            day: anchor.day,
-            startPeriod: anchor.startPeriod,
-            endPeriod: anchor.endPeriod,
-            name: rawBase.name,
-            teacher: rawBase.teacher,
-            location: rawBase.location,
-          );
-      final cp = overlay.overlay.coursePatches
-          .where((p) => p.courseUid == it.courseUid)
-          .firstOrNull;
-      final dateEdited = _week != it.week || _day != it.day;
-      final patch = LessonPatch(
-        id: existing?.id ?? overlay.generatePatchId('lp'),
-        origin: anchor,
-        targetWeek: dateEdited
-            ? (_week == anchor.week ? null : _week)
-            : existing?.targetWeek,
-        targetDay: dateEdited
-            ? (_day == anchor.day ? null : _day)
-            : existing?.targetDay,
-        targetStartPeriod: _startPeriod != anchor.startPeriod
-            ? _startPeriod
-            : null,
-        targetEndPeriod: _endPeriod != anchor.endPeriod ? _endPeriod : null,
-        name: newName != (cp?.name ?? base.name) ? newName : null,
-        teacher: newTeacher != (cp?.teacher ?? base.teacher)
-            ? newTeacher
-            : null,
-        location: newLoc != (cp?.location ?? base.location) ? newLoc : null,
-        note: newNote != (cp?.note ?? '') && newNote.isNotEmpty
-            ? newNote
-            : null,
-        baseSnapshot: base,
-      );
-      await overlay.upsertLessonPatch(patch);
+      popped = true;
+      nav.pop();
+    } finally {
+      if (!popped) _submitting = false;
     }
-
-    if (!mounted) return;
-    final nav = Navigator.of(context);
-    showAppSnackBar(
-      context,
-      message: _wholeCourse ? '已保存整门课修改' : '已保存第 $_week 周调课',
-      aboveDock: true,
-      action: SnackBarAction(
-        label: '撤销',
-        onPressed: () => overlay.undoLastChange(),
-      ),
-    );
-    nav.pop();
   }
 
   Future<void> _restore() async {
-    final it = widget.item;
-    final overlay = widget.model.scheduleOverlay;
-    if (it.lessonPatchId != null) {
-      await overlay.removeLessonPatch(it.lessonPatchId!);
+    if (_submitting) return;
+    _submitting = true;
+    var popped = false;
+    try {
+      final it = widget.item;
+      final overlay = widget.model.scheduleOverlay;
+      if (it.lessonPatchId != null) {
+        await overlay.removeLessonPatch(it.lessonPatchId!);
+      }
+      if (it.coursePatchId != null) {
+        await overlay.removeCoursePatch(it.courseUid);
+      }
+      if (!mounted) return;
+      final nav = Navigator.of(context);
+      showAppSnackBar(context, message: '已还原为教务原样', aboveDock: true);
+      popped = true;
+      nav.pop();
+    } finally {
+      if (!popped) _submitting = false;
     }
-    if (it.coursePatchId != null) {
-      await overlay.removeCoursePatch(it.courseUid);
-    }
-    if (!mounted) return;
-    final nav = Navigator.of(context);
-    showAppSnackBar(context, message: '已还原为教务原样', aboveDock: true);
-    nav.pop();
   }
 
   @override
@@ -727,59 +745,93 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
     );
   }
 
+  bool _submitting = false;
+
   Future<void> _save() async {
+    if (_submitting) return;
     final name = _nameCtrl.text.trim();
     if (name.isEmpty || _weeks.isEmpty || _days.isEmpty) return;
-    final overlay = widget.model.scheduleOverlay;
-    final sortedWeeks = _weeks.toList()..sort();
-    final sortedDays = _days.toList()..sort();
+    _submitting = true;
+    var popped = false;
+    try {
+      final overlay = widget.model.scheduleOverlay;
+      final sortedWeeks = _weeks.toList()..sort();
+      final sortedDays = _days.toList()..sort();
 
-    final teacherText = _followDayOverride ? _teacherCtrl.text.trim() : '';
-    final noteText = _followDayOverride ? '' : _noteCtrl.text.trim();
-    final init = widget.initial;
-    if (init != null) {
-      await overlay.updateCustomCourse(
-        init.copyWith(
+      final teacherText = _followDayOverride ? _teacherCtrl.text.trim() : '';
+      final noteText = _followDayOverride ? '' : _noteCtrl.text.trim();
+      final init = widget.initial;
+      if (init != null) {
+        await overlay.updateCustomCourse(
+          init.copyWith(
+            name: name,
+            teacher: teacherText,
+            location: _locationCtrl.text.trim(),
+            day: sortedDays.first,
+            startPeriod: _startPeriod,
+            endPeriod: _endPeriod,
+            weeks: sortedWeeks,
+            followDayOverride: _followDayOverride,
+            note: noteText,
+          ),
+        );
+      } else {
+        await overlay.addCustomCoursesForDays(
           name: name,
           teacher: teacherText,
           location: _locationCtrl.text.trim(),
-          day: sortedDays.first,
+          days: sortedDays,
           startPeriod: _startPeriod,
           endPeriod: _endPeriod,
           weeks: sortedWeeks,
           followDayOverride: _followDayOverride,
           note: noteText,
+        );
+      }
+      if (!mounted) return;
+      final nav = Navigator.of(context);
+      showAppSnackBar(
+        context,
+        message: init == null
+            ? (sortedDays.length > 1
+                  ? '已添加「$name」（${sortedDays.length} 天）'
+                  : '已添加「$name」')
+            : '已更新「$name」',
+        aboveDock: true,
+        action: SnackBarAction(
+          label: '撤销',
+          onPressed: () => overlay.undoLastChange(),
         ),
       );
-    } else {
-      await overlay.addCustomCoursesForDays(
-        name: name,
-        teacher: teacherText,
-        location: _locationCtrl.text.trim(),
-        days: sortedDays,
-        startPeriod: _startPeriod,
-        endPeriod: _endPeriod,
-        weeks: sortedWeeks,
-        followDayOverride: _followDayOverride,
-        note: noteText,
-      );
+      popped = true;
+      nav.pop();
+    } finally {
+      if (!popped) _submitting = false;
     }
-    if (!mounted) return;
-    final nav = Navigator.of(context);
-    showAppSnackBar(
-      context,
-      message: init == null
-          ? (sortedDays.length > 1
-                ? '已添加「$name」（${sortedDays.length} 天）'
-                : '已添加「$name」')
-          : '已更新「$name」',
-      aboveDock: true,
-      action: SnackBarAction(
-        label: '撤销',
-        onPressed: () => overlay.undoLastChange(),
-      ),
-    );
-    nav.pop();
+  }
+
+  Future<void> _delete() async {
+    if (_submitting) return;
+    _submitting = true;
+    var popped = false;
+    try {
+      await widget.model.scheduleOverlay.removeCustomCourse(widget.initial!.id);
+      if (!mounted) return;
+      final nav = Navigator.of(context);
+      showAppSnackBar(
+        context,
+        message: '已删除「${widget.initial!.name}」',
+        aboveDock: true,
+        action: SnackBarAction(
+          label: '撤销',
+          onPressed: () => widget.model.scheduleOverlay.undoLastChange(),
+        ),
+      );
+      popped = true;
+      nav.pop();
+    } finally {
+      if (!popped) _submitting = false;
+    }
   }
 
   @override
@@ -943,24 +995,7 @@ class _CustomCourseEditorSheetState extends State<_CustomCourseEditorSheet> {
                   _nameCtrl.text.trim().isNotEmpty;
               return ScheduleSheetActions(
                 destructiveLabel: _isEditing ? '删除' : null,
-                onDestructive: () async {
-                  await widget.model.scheduleOverlay.removeCustomCourse(
-                    widget.initial!.id,
-                  );
-                  if (!context.mounted) return;
-                  final nav = Navigator.of(context);
-                  showAppSnackBar(
-                    context,
-                    message: '已删除「${widget.initial!.name}」',
-                    aboveDock: true,
-                    action: SnackBarAction(
-                      label: '撤销',
-                      onPressed: () =>
-                          widget.model.scheduleOverlay.undoLastChange(),
-                    ),
-                  );
-                  nav.pop();
-                },
+                onDestructive: _delete,
                 onSave: canSave ? _save : null,
               );
             },

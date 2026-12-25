@@ -4,10 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import android.widget.Toast
+import com.fangzi.qustschedule.common.BaseMethodBridge
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -22,31 +21,14 @@ import io.flutter.plugin.common.MethodChannel
 class ReminderBridge(
     private val activity: Activity,
     messenger: BinaryMessenger,
-) : MethodChannel.MethodCallHandler {
+) : BaseMethodBridge(activity, messenger, CHANNEL) {
 
-    private val appContext = activity.applicationContext
-    private val channel = MethodChannel(messenger, CHANNEL)
     private val scheduler = ReminderScheduler(activity)
-    private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingNotificationResult: MethodChannel.Result? = null
-    @Volatile
-    private var disposed = false
 
-    fun attach() {
-        disposed = false
-        channel.setMethodCallHandler(this)
-    }
-
-    fun dispose() {
-        disposed = true
-        channel.setMethodCallHandler(null)
+    override fun dispose() {
         pendingNotificationResult = null
-    }
-
-    private fun postReply(block: () -> Unit) {
-        mainHandler.post {
-            if (!disposed) block()
-        }
+        super.dispose()
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -224,7 +206,19 @@ class ReminderBridge(
     }
 
     private fun handleSync(call: MethodCall, result: MethodChannel.Result) {
-        val json = call.arguments as? String
+        val rawArgs = call.arguments
+        val json: String?
+        val forceRearm: Boolean
+        if (rawArgs is String) {
+            json = rawArgs
+            forceRearm = false
+        } else if (rawArgs is Map<*, *>) {
+            json = rawArgs["payload"] as? String
+            forceRearm = (rawArgs["forceRearm"] as? Boolean) ?: false
+        } else {
+            json = null
+            forceRearm = false
+        }
         if (json.isNullOrEmpty()) {
             result.error("BAD_ARGS", "payload json is required", null)
             return
@@ -234,7 +228,12 @@ class ReminderBridge(
             var error: String? = null
             try {
                 val payload = ReminderPayload.parse(json)
-                outcome = scheduler.sync(payload, json, fromFlutter = true)
+                outcome = scheduler.sync(
+                    payload = payload,
+                    rawJson = json,
+                    fromFlutter = true,
+                    forceRearm = forceRearm,
+                )
             } catch (failure: ReminderPayloadException) {
                 // 解析失败绝不动已保存的 payload：旧闹钟继续有效。
                 error = failure.message

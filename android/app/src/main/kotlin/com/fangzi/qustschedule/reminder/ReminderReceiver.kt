@@ -100,6 +100,16 @@ class ReminderReceiver : BroadcastReceiver() {
                 return
             }
         }
+        if (actual >= event.startMs) {
+            if (code != 0) store.removeAlarmCode(code)
+            scheduler.topUpWindowFromStore()
+            Log.i(
+                TAG,
+                "skipped late alarm id=$eventId startMs=${event.startMs} " +
+                    "actual=$actual lateMs=${actual - event.startMs}",
+            )
+            return
+        }
 
         val fluid = payload.style == ReminderPayload.STYLE_FLUID
         var posted = false

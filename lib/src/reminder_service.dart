@@ -12,6 +12,7 @@ import 'dart:async';
 import 'package:zf_academic/zf_academic.dart';
 
 import 'app_model.dart';
+import 'debounced_sync_queue.dart';
 import 'diagnostics/diagnostic_models.dart';
 import 'reminder_gateway.dart';
 import 'reminder_planner.dart';
@@ -27,10 +28,13 @@ class ReminderService {
     DateTime Function()? now,
   }) : _ownsGateway = gateway == null,
        _gateway = gateway ?? const MethodChannelReminderGateway(),
-       // 命名参数不能以下划线开头，只能显式赋值（不是能写成 this._debounce）。
-       // ignore: prefer_initializing_formals
-       _debounce = debounce,
        _now = now ?? DateTime.now {
+    _queue = DebouncedSyncQueue<ReminderSyncResult?>(
+      debounce: debounce,
+      fallbackResult: null,
+      onSync: _syncOnce,
+      onCancel: _gateway.cancel,
+    );
     model.scheduleState.addListener(_onModelChanged);
     model.routeNotifier.addListener(_onModelChanged);
     model.prefs.prefsNotifier.addListener(_onModelChanged);
@@ -40,18 +44,8 @@ class ReminderService {
   final AppModel model;
   final bool _ownsGateway;
   final ReminderGateway _gateway;
-  final Duration _debounce;
   final DateTime Function() _now;
-
-  Timer? _timer;
-  bool _disposed = false;
-  Future<void>? _syncInFlight;
-  Future<void>? _cancelInFlight;
-  Completer<ReminderSyncResult?>? _queuedSyncCompleter;
-  bool _queuedForce = false;
-  Completer<ReminderSyncResult?>? _postCancelSyncCompleter;
-  bool _postCancelForce = false;
-  int _syncEpoch = 0;
+  late final DebouncedSyncQueue<ReminderSyncResult?> _queue;
 
   /// 已经"取消过"一次：课表没了 / 开关关着时不必每次通知都再调一次原生。
   bool _cancelled = false;
@@ -77,11 +71,7 @@ class ReminderService {
   ///
   /// 课表刷新、改作息、改调课、改开关都会走到这里；300ms 足够把
   /// "连续调整提前量"合并成一次下发（与参考实现一致）。
-  void _onModelChanged() {
-    if (_disposed) return;
-    _timer?.cancel();
-    _timer = Timer(_debounce, () => unawaited(syncNow()));
-  }
+  void _onModelChanged() => _queue.schedule();
 
   /// 立即同步一次。
   ///
@@ -92,111 +82,14 @@ class ReminderService {
   /// 参数（如刚刚调好的提前量）必定落地且返回值与状态快照顺序一致。
   ///
   /// 返回 null 表示这次什么都没做（偏好未加载 / 没开提醒 / 没有课表）。
-  Future<ReminderSyncResult?> syncNow({bool force = false}) {
-    if (_disposed) return Future<ReminderSyncResult?>.value(null);
-    _timer?.cancel();
-    _timer = null;
+  Future<ReminderSyncResult?> syncNow({bool force = false}) =>
+      _queue.syncNow(force: force);
 
-    final cancelFlight = _cancelInFlight;
-    if (cancelFlight != null) {
-      final existing = _postCancelSyncCompleter;
-      _postCancelForce = _postCancelForce || force;
-      if (existing != null) return existing.future;
-      final completer = Completer<ReminderSyncResult?>();
-      _postCancelSyncCompleter = completer;
-      unawaited(
-        cancelFlight.whenComplete(() {
-          final pending = _postCancelSyncCompleter;
-          final pendingForce = _postCancelForce;
-          _postCancelSyncCompleter = null;
-          _postCancelForce = false;
-          if (pending == null || pending.isCompleted) return;
-          if (_disposed) {
-            pending.complete(null);
-            return;
-          }
-          syncNow(force: pendingForce)
-              .then(pending.complete, onError: pending.completeError);
-        }),
-      );
-      return completer.future;
-    }
-
-    if (_syncInFlight != null) {
-      _queuedForce = _queuedForce || force;
-      final existing = _queuedSyncCompleter;
-      if (existing != null) return existing.future;
-      final completer = Completer<ReminderSyncResult?>();
-      _queuedSyncCompleter = completer;
-      return completer.future;
-    }
-
-    final completer = Completer<ReminderSyncResult?>();
-    _syncInFlight = _runSyncLoop(
-      initialForce: force,
-      initialCompleter: completer,
-    );
-    return completer.future;
-  }
-
-  Future<void> _runSyncLoop({
-    required bool initialForce,
-    required Completer<ReminderSyncResult?> initialCompleter,
-  }) async {
-    var force = initialForce;
-    var completer = initialCompleter;
-    try {
-      while (true) {
-        if (_disposed) {
-          if (!completer.isCompleted) completer.complete(null);
-          break;
-        }
-        final epochAtStart = _syncEpoch;
-        try {
-          final result = await _syncOnce(force: force);
-          if (!completer.isCompleted) {
-            completer.complete(result);
-          }
-        } catch (error, stackTrace) {
-          if (!completer.isCompleted) {
-            completer.completeError(error, stackTrace);
-          }
-        }
-
-        final nextCompleter = _queuedSyncCompleter;
-        final nextForce = _queuedForce;
-        _queuedSyncCompleter = null;
-        _queuedForce = false;
-
-        if (nextCompleter == null) break;
-        if (_disposed ||
-            _cancelInFlight != null ||
-            epochAtStart != _syncEpoch) {
-          if (!nextCompleter.isCompleted) {
-            nextCompleter.complete(null);
-          }
-          break;
-        }
-        force = nextForce;
-        completer = nextCompleter;
-      }
-    } finally {
-      _syncInFlight = null;
-      final leftover = _queuedSyncCompleter;
-      _queuedSyncCompleter = null;
-      _queuedForce = false;
-      if (leftover != null && !leftover.isCompleted) {
-        leftover.complete(null);
-      }
-    }
-  }
-
-  Future<ReminderSyncResult?> _syncOnce({required bool force}) async {
-    if (_disposed) return null;
+  Future<ReminderSyncResult?> _syncOnce(bool force, int epoch) async {
+    if (_queue.isDisposed) return null;
     // 冷启动保护：偏好还没读到，默认的 false 不代表用户关掉了提醒。
     if (!model.prefs.preferencesLoaded) return null;
 
-    final epoch = _syncEpoch;
     final input = _capturePlanInput();
     if (input == null) {
       await _cancelIfNeeded();
@@ -213,7 +106,7 @@ class ReminderService {
           prevFingerprint: prevFingerprint,
         ),
       );
-      if (_disposed || epoch != _syncEpoch) return null;
+      if (_queue.isDisposed || epoch != _queue.epoch) return null;
     } else {
       computed = _buildReminderPayload(
         input.compute(),
@@ -225,8 +118,8 @@ class ReminderService {
     final payloadJson = computed.payloadJson;
     if (payloadJson == null) return _lastResult;
     final plan = computed.plan;
-    final result = await _gateway.sync(payloadJson);
-    if (_disposed || epoch != _syncEpoch) return result;
+    final result = await _gateway.sync(payloadJson, forceRearm: force);
+    if (_queue.isDisposed || epoch != _queue.epoch) return result;
     _cancelled = false;
     _lastResult = result;
     _lastPlan = plan;
@@ -286,56 +179,19 @@ class ReminderService {
   }
 
   /// 强制取消（退出登录、换账号时用）：无论指纹如何都清一遍。
-  Future<void> cancelAll() {
-    if (_disposed) return Future<void>.value();
-    final existingCancel = _cancelInFlight;
-    if (existingCancel != null) {
-      final postCancel = _postCancelSyncCompleter;
-      _postCancelSyncCompleter = null;
-      _postCancelForce = false;
-      if (postCancel != null && !postCancel.isCompleted) {
-        postCancel.complete(null);
-      }
-      return existingCancel;
-    }
-
-    _syncEpoch++;
-    _timer?.cancel();
-    _timer = null;
-    _cancelled = true;
-    _lastFingerprint = null;
-    _lastPlan = null;
-    _lastResult = null;
-    final preCancelQueued = _queuedSyncCompleter;
-    _queuedSyncCompleter = null;
-    _queuedForce = false;
-    if (preCancelQueued != null && !preCancelQueued.isCompleted) {
-      preCancelQueued.complete(null);
-    }
-
-    final flight = _runCancelAll();
-    _cancelInFlight = flight;
-    return flight;
-  }
-
-  Future<void> _runCancelAll() async {
-    try {
-      while (_syncInFlight != null) {
-        try {
-          await _syncInFlight;
-        } catch (_) {}
-      }
-      if (_disposed) return;
-      await _gateway.cancel();
-    } finally {
-      _cancelInFlight = null;
-    }
-  }
+  Future<void> cancelAll() => _queue.cancelAll(
+    onResetState: () {
+      _cancelled = true;
+      _lastFingerprint = null;
+      _lastPlan = null;
+      _lastResult = null;
+    },
+  );
 
   /// 查一次原生状态（诊断/权限卡片打开时调用，不进 build 热路径）。
   Future<ReminderRuntimeStatus> refreshStatus() async {
     final status = await _gateway.status();
-    if (_disposed) return status;
+    if (_queue.isDisposed) return status;
     _lastStatus = status;
     return status;
   }
@@ -402,26 +258,11 @@ class ReminderService {
       _gateway.showToast(message, longDuration: longDuration);
 
   void dispose() {
-    _disposed = true;
-    _syncEpoch++;
-    _timer?.cancel();
-    _timer = null;
+    _queue.dispose();
     model.scheduleState.removeListener(_onModelChanged);
     model.routeNotifier.removeListener(_onModelChanged);
     model.prefs.prefsNotifier.removeListener(_onModelChanged);
     model.scheduleOverlay.removeListener(_onModelChanged);
-    final queued = _queuedSyncCompleter;
-    _queuedSyncCompleter = null;
-    _queuedForce = false;
-    if (queued != null && !queued.isCompleted) {
-      queued.complete(null);
-    }
-    final postCancel = _postCancelSyncCompleter;
-    _postCancelSyncCompleter = null;
-    _postCancelForce = false;
-    if (postCancel != null && !postCancel.isCompleted) {
-      postCancel.complete(null);
-    }
   }
 }
 

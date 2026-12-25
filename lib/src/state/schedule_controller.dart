@@ -80,6 +80,14 @@ class ScheduleController extends ChangeNotifier {
     final nextMax = _computeEffectiveMaxWeek(_schedule);
     final maxChanged = nextMax != _maxWeek;
     if (!maxChanged && !examInputChanged) return;
+    if (_suppressOverlayNotifications) {
+      // 批处理期间延后至 runOverlayBatch 收尾统一重算 _maxWeek 与对齐本周，
+      // 避免提前改写 _maxWeek 破坏 resetToTodayOnCommit 的 _maxWeek > prevMaxWeek 判定。
+      if (maxChanged || examInputChanged) {
+        _pendingBatchNotify = true;
+      }
+      return;
+    }
     if (maxChanged) {
       _maxWeek = nextMax;
       if (_week > _maxWeek) _setWeek(_maxWeek);
@@ -87,10 +95,8 @@ class ScheduleController extends ChangeNotifier {
     _cachedShowExams = showExams;
     _cachedViewExams = exams;
     _invalidateWeekCaches();
-    if (maxChanged && !_suppressOverlayNotifications) {
+    if (maxChanged) {
       notifyListeners();
-    } else if (maxChanged) {
-      _pendingBatchNotify = true;
     }
   }
 
@@ -173,9 +179,13 @@ class ScheduleController extends ChangeNotifier {
 
   /// 批量合并「课表写入 + overlay 分桶激活 + 三方合并」的多次变更，
   /// 待全部依赖状态就绪后仅发送一次 [notifyListeners]，杜绝半成品中间帧与连环重建。
+  ///
+  /// [resetToTodayOnCommit] 为 true 时，若批内合入 overlay/考试使最大周次增长，
+  /// 会重新按今天对齐周次（避免冷启动/首登在考试周被过早钳制在基础周次）。
   Future<T> runOverlayBatch<T>(
     Future<T> Function() action, {
     bool Function()? shouldCommit,
+    bool resetToTodayOnCommit = false,
   }) async {
     _overlayBatchDepth++;
     try {
@@ -187,8 +197,15 @@ class ScheduleController extends ChangeNotifier {
             _pendingBatchNotify && !_disposed && (shouldCommit?.call() ?? true);
         _pendingBatchNotify = false;
         if (shouldNotify) {
+          final prevMaxWeek = _maxWeek;
           _maxWeek = _computeEffectiveMaxWeek(_schedule);
-          if (_week > _maxWeek) _setWeek(_maxWeek);
+          if (resetToTodayOnCommit &&
+              _termStart != null &&
+              _maxWeek > prevMaxWeek) {
+            _setWeek(weekOf(_termStart!, DateTime.now()).clamp(1, _maxWeek));
+          } else if (_week > _maxWeek) {
+            _setWeek(_maxWeek);
+          }
           _invalidateWeekCaches();
           notifyListeners();
         }
@@ -435,14 +452,7 @@ class ScheduleController extends ChangeNotifier {
         courseNames: const <String>[],
       );
     }
-    final startMonday = mondayOf(termStart);
-    final startUtc = DateTime.utc(
-      startMonday.year,
-      startMonday.month,
-      startMonday.day,
-    );
-    final diff = dateUtc.difference(startUtc).inDays;
-    final w = diff < 0 ? 0 : diff ~/ 7 + 1;
+    final w = strictWeekOf(termStart, dateUtc) ?? 0;
     if (w < 1 || w > _maxWeek) {
       return DayPreviewSummary(
         dateIso: formatIsoDate(dateUtc),
@@ -459,18 +469,9 @@ class ScheduleController extends ChangeNotifier {
     final schedule = _schedule;
     final termStart = _termStart;
     if (schedule == null || termStart == null) return false;
-    final dateUtc = DateTime.utc(date.year, date.month, date.day);
-    final startMonday = mondayOf(termStart);
-    final startUtc = DateTime.utc(
-      startMonday.year,
-      startMonday.month,
-      startMonday.day,
-    );
-    final diff = dateUtc.difference(startUtc).inDays;
-    if (diff < 0) return false;
-    final w = diff ~/ 7 + 1;
-    if (w < 1 || w > _maxWeek) return false;
-    final weekday = dateUtc.weekday;
+    final w = strictWeekOf(termStart, date, maxWeek: _maxWeek);
+    if (w == null) return false;
+    final weekday = date.weekday;
     return resolvedWeekFor(w).items
         .any((it) => it.day == weekday && !it.isExam);
   }

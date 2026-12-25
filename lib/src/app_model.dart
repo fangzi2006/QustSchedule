@@ -230,6 +230,7 @@ class AppModel {
 
   String? _lastSyncedUpdateProxy;
   List<String>? _lastSyncedUpdateBackups;
+  String? _lastAuthenticatedAccount;
   bool _disposed = false;
 
   AppStatus _status = AppStatus.booting;
@@ -480,6 +481,7 @@ class AppModel {
       if (_disposed) return;
 
       if (cached != null && sameSchool(cached.baseUrl, session.schoolBaseUrl)) {
+        final bootEpoch = session.authEpoch;
         final bool dueForSilentSync =
             prefs.autoRefresh &&
             scheduleState.shouldSilentRefresh(cached.fetchedAt);
@@ -489,7 +491,7 @@ class AppModel {
         // 命中本地缓存后并行恢复课表、调课覆盖与离线学业考试缓存，一次性进入 ready，
         // 避免首帧出图后再异步触发考试通知导致课表页二次整页重建。
         await _restoreCachedSchedule(cached);
-        if (_disposed) return;
+        if (_disposed || bootEpoch != session.authEpoch) return;
 
         if (supportDir != null) {
           unawaited(diagnostics.bindDirectory(supportDir));
@@ -499,10 +501,22 @@ class AppModel {
           final saved = await session.service.readSavedCredentials(
             username: session.username,
           );
-          if (_disposed) return;
+          if (_disposed || bootEpoch != session.authEpoch) return;
           if (saved != null) {
             if (session.username.isEmpty) {
               session.username = saved.username;
+              if (_lastAuthenticatedAccount == null &&
+                  saved.username.isNotEmpty) {
+                _lastAuthenticatedAccount = saved.username;
+              }
+              if (scheduleState.termId.isNotEmpty) {
+                unawaited(
+                  _syncOverlayBucket(
+                    scheduleState.termId,
+                    preserveIfModified: true,
+                  ),
+                );
+              }
             }
             willSilentSync = true;
           }
@@ -519,7 +533,7 @@ class AppModel {
         );
         if (snapshot != null &&
             (session.studentName.isEmpty || session.studentId.isEmpty)) {
-          unawaited(session.syncIdentityQuietly());
+          unawaited(_syncIdentityAndOverlayQuietly());
         }
         if (willSilentSync) {
           unawaited(syncSilently());
@@ -550,16 +564,29 @@ class AppModel {
   }
 
   Future<void> _restoreCachedSchedule(CachedSchedule cached) async {
+    final restoredAccount = session.studentId.isNotEmpty
+        ? session.studentId
+        : session.username;
+    if (restoredAccount.isNotEmpty) {
+      _lastAuthenticatedAccount = restoredAccount;
+    }
     final termId = cached.schedule.termId;
-    await scheduleState.runOverlayBatch(() async {
-      scheduleState.applyCachedSchedule(cached, notify: false);
-      academic.syncScheduleContext(termId: termId, terms: scheduleState.terms);
-      await Future.wait<void>(<Future<void>>[
-        _syncOverlayBucket(termId),
-        if (termId.isNotEmpty)
-          academic.restoreCachedData(termId, includeGrades: false),
-      ]);
-    }, shouldCommit: () => !_disposed);
+    await scheduleState.runOverlayBatch(
+      () async {
+        scheduleState.applyCachedSchedule(cached, notify: false);
+        academic.syncScheduleContext(
+          termId: termId,
+          terms: scheduleState.terms,
+        );
+        await Future.wait<void>(<Future<void>>[
+          _syncOverlayBucket(termId),
+          if (termId.isNotEmpty)
+            academic.restoreCachedData(termId, includeGrades: false),
+        ]);
+      },
+      shouldCommit: () => !_disposed,
+      resetToTodayOnCommit: true,
+    );
     if (_disposed) return;
     _setStatus(AppStatus.ready);
     if (termId.isNotEmpty) {
@@ -567,11 +594,38 @@ class AppModel {
     }
   }
 
-  Future<void> _syncOverlayBucket(String termId) async {
+  Future<void> _syncIdentityAndOverlayQuietly() async {
+    final epoch = session.authEpoch;
+    final keyBefore = session.accountKey();
+    await session.syncIdentityQuietly();
+    if (_disposed || epoch != session.authEpoch) return;
+    if (_lastAuthenticatedAccount == null) {
+      final resolvedAccount = session.studentId.isNotEmpty
+          ? session.studentId
+          : session.username;
+      if (resolvedAccount.isNotEmpty) {
+        _lastAuthenticatedAccount = resolvedAccount;
+      }
+    }
+    final termId = scheduleState.termId;
+    final keyAfter = session.accountKey();
+    if (termId.isNotEmpty &&
+        keyBefore.endsWith('|') &&
+        !keyAfter.endsWith('|') &&
+        scheduleOverlay.overlay.totalModificationCount == 0) {
+      await _syncOverlayBucket(termId, preserveIfModified: true);
+    }
+  }
+
+  Future<void> _syncOverlayBucket(
+    String termId, {
+    bool preserveIfModified = false,
+  }) async {
     if (termId.isEmpty || _disposed) return;
     await scheduleOverlay.activateBucket(
       accountKey: session.accountKey(),
       termId: termId,
+      preserveIfModified: preserveIfModified,
     );
     if (_disposed) return;
     // 一次性迁移旧 Preferences.legacyReschedules 到新分桶变更层，迁完清空旧列表避免重复生效。
@@ -639,39 +693,60 @@ class AppModel {
   Future<void> refresh() =>
       _loadSchedule(background: true, silentAutoSync: false);
 
-  /// 用户在脏同步熔断后显式确认「强制应用本次同步」。
-  Future<void> applyBlockedSync() async {
-    final blocked = scheduleState.blockedSyncSchedule;
-    if (_disposed || blocked == null) return;
-    final epoch = session.authEpoch;
-    final prevSchedule = scheduleState.schedule;
+  /// 统一将已获取的教务课表合入主课表、学业上下文与变更层（供正常同步与脏同步强应用共用）。
+  Future<({bool committed, SyncReconcileResult? reconcile})>
+  _commitFetchedSchedule({
+    required Schedule fetched,
+    required Schedule? previous,
+    required bool resetToToday,
+    required bool Function() isStillValid,
+    bool resetToTodayOnCommit = false,
+  }) async {
+    SyncReconcileResult? reconcile;
     var committed = false;
     await scheduleState.runOverlayBatch(
       () async {
         scheduleState.clearBlockedSync(notify: false);
         scheduleState.applyFetchedSchedule(
-          blocked,
+          fetched,
           baseUrl: session.schoolBaseUrl,
-          resetToTodayIfNeeded: scheduleState.termId != blocked.termId,
+          resetToTodayIfNeeded: resetToToday,
           notify: false,
         );
         academic.syncScheduleContext(
-          termId: blocked.termId,
+          termId: fetched.termId,
           terms: scheduleState.terms,
         );
-        await _syncOverlayBucket(blocked.termId);
-        if (_disposed || epoch != session.authEpoch) return;
-        await scheduleOverlay.reconcileSync(
-          previous: prevSchedule,
-          fetched: blocked,
+        await _syncOverlayBucket(fetched.termId);
+        if (!isStillValid()) return;
+        reconcile = await scheduleOverlay.reconcileSync(
+          previous: previous,
+          fetched: fetched,
           maxWeek: scheduleState.maxWeek,
         );
-        if (_disposed || epoch != session.authEpoch) return;
+        if (!isStillValid()) return;
         committed = true;
       },
-      shouldCommit: () => committed && !_disposed && epoch == session.authEpoch,
+      shouldCommit: () => committed && isStillValid(),
+      resetToTodayOnCommit: resetToTodayOnCommit,
     );
-    if (!committed || _disposed || epoch != session.authEpoch) return;
+    return (committed: committed && isStillValid(), reconcile: reconcile);
+  }
+
+  /// 用户在脏同步熔断后显式确认「强制应用本次同步」。
+  Future<void> applyBlockedSync() async {
+    final blocked = scheduleState.blockedSyncSchedule;
+    if (_disposed || blocked == null) return;
+    final epoch = session.authEpoch;
+    final resetToToday = scheduleState.termId != blocked.termId;
+    final result = await _commitFetchedSchedule(
+      fetched: blocked,
+      previous: scheduleState.schedule,
+      resetToToday: resetToToday,
+      resetToTodayOnCommit: resetToToday,
+      isStillValid: () => !_disposed && epoch == session.authEpoch,
+    );
+    if (!result.committed) return;
     hints.showHint(
       '已强制应用教务课表',
       clearAfter: const Duration(milliseconds: 1800),
@@ -685,6 +760,7 @@ class AppModel {
     bool silentAutoSync = false,
     bool forceForeground = false,
     bool skipDirtySyncCheck = false,
+    bool showUpdatedHint = false,
   }) async {
     if (_disposed) return false;
     final hasData = scheduleState.schedule != null;
@@ -734,63 +810,32 @@ class AppModel {
         return true;
       }
 
-      SyncReconcileResult? reconcile;
-      var committed = false;
-      await scheduleState.runOverlayBatch(
-        () async {
-          scheduleState.clearBlockedSync(notify: false);
-          scheduleState.applyFetchedSchedule(
-            fetched,
-            baseUrl: session.schoolBaseUrl,
-            resetToTodayIfNeeded:
-                !hasData || scheduleState.termId != fetched.termId,
-            notify: false,
-          );
-          academic.syncScheduleContext(
-            termId: fetched.termId,
-            terms: scheduleState.terms,
-          );
-          await _syncOverlayBucket(fetched.termId);
-          if (_disposed ||
-              epoch != session.authEpoch ||
-              scheduleState.scheduleLoad != loadFuture) {
-            return;
-          }
-          reconcile = await scheduleOverlay.reconcileSync(
-            previous: prevSchedule,
-            fetched: fetched,
-            maxWeek: scheduleState.maxWeek,
-          );
-          if (_disposed ||
-              epoch != session.authEpoch ||
-              scheduleState.scheduleLoad != loadFuture) {
-            return;
-          }
-          committed = true;
-        },
-        shouldCommit: () =>
-            committed &&
+      final resetToToday = !hasData || scheduleState.termId != fetched.termId;
+      final commitResult = await _commitFetchedSchedule(
+        fetched: fetched,
+        previous: prevSchedule,
+        resetToToday: resetToToday,
+        resetToTodayOnCommit: resetToToday,
+        isStillValid: () =>
             !_disposed &&
             epoch == session.authEpoch &&
             scheduleState.scheduleLoad == loadFuture,
       );
-      if (!committed ||
-          _disposed ||
-          epoch != session.authEpoch ||
-          scheduleState.scheduleLoad != loadFuture) {
+      if (!commitResult.committed) {
         return false;
       }
+      final reconcile = commitResult.reconcile;
 
       scheduleState.setRefreshing(false);
       _setStatus(AppStatus.ready);
-      if (reconcile != null && reconcile!.newConflicts.isNotEmpty) {
+      if (reconcile != null && reconcile.newConflicts.isNotEmpty) {
         hints.showHint(
-          '教务有 ${reconcile!.newConflicts.length} 项变动与你的修改冲突，点右上角菜单查看',
+          '教务有 ${reconcile.newConflicts.length} 项变动与你的修改冲突，点右上角菜单查看',
           error: true,
           clearAfter: const Duration(seconds: 4),
           scope: HintScope.schedule,
         );
-      } else if (silent || hasData) {
+      } else if (silent || hasData || showUpdatedHint) {
         hints.showHint(
           '已更新',
           clearAfter: const Duration(milliseconds: 1500),
@@ -805,7 +850,7 @@ class AppModel {
       } else {
         unawaited(_loadTermsQuietly());
       }
-      unawaited(session.syncIdentityQuietly());
+      unawaited(_syncIdentityAndOverlayQuietly());
       return true;
     } on AcademicError catch (error) {
       if (_disposed || scheduleState.scheduleLoad != loadFuture) return false;
@@ -823,9 +868,9 @@ class AppModel {
       if (canceledFromSilent) {
         return false;
       }
-      final bool isAuthRecoveryFailure =
-          error.code == ErrorCode.sessionExpired ||
-          error.code == ErrorCode.invalidCredentials;
+      final bool isAuthRecoveryFailure = HintNoticeController.isReloginRequired(
+        error,
+      );
       if (!silent ||
           _status == AppStatus.signingIn ||
           _status == AppStatus.needCaptcha ||
@@ -855,7 +900,7 @@ class AppModel {
         _fail(error);
       } else {
         hints.showHint(
-          '更新失败：$error',
+          '更新失败：${HintNoticeController.describeError(error)}',
           error: true,
           clearAfter: const Duration(seconds: 3),
           scope: HintScope.schedule,
@@ -1049,16 +1094,36 @@ class AppModel {
         session.setPendingSchoolSwitchUrl(null);
         session.setCaptchaSchoolSwitch(null);
         session.setCaptcha(null);
-        if (switchedSchool) {
+        final nextAccount = state.studentId.isNotEmpty
+            ? state.studentId
+            : session.username;
+        final prevAccount = _lastAuthenticatedAccount;
+        final accountChanged =
+            prevAccount != null &&
+            prevAccount.isNotEmpty &&
+            nextAccount.isNotEmpty &&
+            prevAccount != nextAccount;
+        final shouldResetContext = switchedSchool || accountChanged;
+        final hadScheduleBeforeReset = scheduleState.schedule != null;
+        if (shouldResetContext) {
           academic.resetOnSignOut();
           termSchedule.clearForSchoolReset();
-          unawaited(scheduleState.scheduleCache.clear());
+          scheduleState.clearForSchoolReset();
+          scheduleOverlay.resetMemoryOnly();
+          session.setIdentity(
+            studentId: state.studentId,
+            studentName: state.studentName,
+          );
+        } else {
+          if (state.studentName.isNotEmpty) {
+            session.setIdentity(studentName: state.studentName);
+          }
+          if (state.studentId.isNotEmpty) {
+            session.setIdentity(studentId: state.studentId);
+          }
         }
-        if (state.studentName.isNotEmpty) {
-          session.setIdentity(studentName: state.studentName);
-        }
-        if (state.studentId.isNotEmpty) {
-          session.setIdentity(studentId: state.studentId);
+        if (nextAccount.isNotEmpty) {
+          _lastAuthenticatedAccount = nextAccount;
         }
         await prefs.raw.setCurrentSchool(session.schoolBaseUrl);
         if (_disposed || epoch != session.authEpoch) return;
@@ -1071,7 +1136,8 @@ class AppModel {
         if (_disposed || epoch != session.authEpoch) return;
         await _loadSchedule(
           forceForeground: true,
-          skipDirtySyncCheck: switchedSchool,
+          skipDirtySyncCheck: shouldResetContext,
+          showUpdatedHint: switchedSchool && hadScheduleBeforeReset,
         );
       case CaptchaState():
         session.setCaptcha(state);
@@ -1323,7 +1389,11 @@ class AppModel {
     if (_errorCode == ErrorCode.webLoginRequired.wire) {
       return;
     }
-    await _loadSchedule(background: false, forceForeground: true);
+    await _loadSchedule(
+      background: false,
+      forceForeground: true,
+      showUpdatedHint: true,
+    );
   }
 
   void retryAfterSessionLoss() {
@@ -1345,6 +1415,7 @@ class AppModel {
 
   Future<void> signOut() async {
     _resetAuthFlight();
+    _lastAuthenticatedAccount = null;
     hints.clearHint();
     academic.resetOnSignOut();
     termSchedule.resetOnSignOut();
@@ -1395,6 +1466,9 @@ class AppModel {
       accountKey: session.accountKey(),
       termId: schedule.termId,
     );
+    if (studentId.isNotEmpty) {
+      _lastAuthenticatedAccount = studentId;
+    }
     _status = AppStatus.ready;
     academic.setSessionBlocked(false);
     hints.setSystemStatusBusy(false);

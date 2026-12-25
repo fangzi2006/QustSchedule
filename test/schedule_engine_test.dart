@@ -427,6 +427,62 @@ void main() {
         isTrue,
       );
     });
+
+    test('previous == null 时取消第 1 周课程不误把单次补丁迁移到第 2 周', () {
+      final entry = _entry(
+        id: 'm1',
+        jxbId: 'JXB_M',
+        name: '高等数学',
+        day: 1,
+        start: 1,
+        end: 2,
+        weeks: const <int>[2, 3],
+      );
+      final uid = courseUidOf(entry, termId);
+      final origin = OriginAnchor(
+        courseUid: uid,
+        week: 1,
+        day: 1,
+        startPeriod: 1,
+        endPeriod: 2,
+      );
+      final overlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: termId,
+        lessonPatches: <LessonPatch>[
+          LessonPatch(
+            id: 'lp_w1',
+            origin: origin,
+            location: '改地点',
+            baseSnapshot: const LessonSnapshot(
+              week: 1,
+              day: 1,
+              startPeriod: 1,
+              endPeriod: 2,
+              name: '高等数学',
+              teacher: '张老师',
+              location: 'A101',
+            ),
+          ),
+        ],
+      );
+
+      final res = reconcileScheduleSync(
+        previous: null,
+        fetched: Schedule(
+          termId: termId,
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[entry],
+        ),
+        overlay: overlay,
+        maxWeek: 18,
+      );
+      expect(res.overlay.lessonPatches.single.origin.week, 1);
+      expect(
+        res.newConflicts.any((c) => c.kind == SyncConflictKind.remoteDeleted),
+        isTrue,
+      );
+    });
   });
 
   group('ProjectionEngine（叠卡聚类 + 节前调休 + 放假 + 多维度叠加）', () {
@@ -1841,6 +1897,157 @@ void main() {
           ),
         ], termStart),
         maxExtendedWeekCap,
+      );
+    });
+
+    test('仅修改整天调课后某节课的节次时，仍跟随调课目标日且受放假规则约束', () {
+      // termStart = 2026-08-31 (W1 Mon); W1 Wed = 2026-09-02, W1 Sun = 2026-09-06
+      final entry = _entry(
+        id: 'e1',
+        jxbId: 'J1',
+        name: '高数',
+        day: 3,
+        start: 1,
+        end: 2,
+        weeks: const <int>[1, 2],
+      );
+      final uid = courseUidOf(entry, termId);
+      final anchorW1 = OriginAnchor(
+        courseUid: uid,
+        week: 1,
+        day: 3,
+        startPeriod: 1,
+        endPeriod: 2,
+      );
+      final anchorW2 = OriginAnchor(
+        courseUid: uid,
+        week: 2,
+        day: 3,
+        startPeriod: 1,
+        endPeriod: 2,
+      );
+      final overlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: termId,
+        dayOverrides: const <DayOverrideRule>[
+          DayOverrideRule(
+            id: 'm1',
+            mode: DayOverrideMode.moveDate,
+            startDateIso: '2026-09-02', // W1 Wed
+            targetDateIso: '2026-09-06', // W1 Sun
+          ),
+          DayOverrideRule(
+            id: 'h1',
+            mode: DayOverrideMode.holiday,
+            startDateIso: '2026-09-09', // W2 Wed 放假
+          ),
+        ],
+        lessonPatches: <LessonPatch>[
+          LessonPatch(
+            id: 'lp_w1',
+            origin: anchorW1,
+            targetStartPeriod: 3,
+            targetEndPeriod: 4,
+            baseSnapshot: const LessonSnapshot(
+              week: 1,
+              day: 3,
+              startPeriod: 1,
+              endPeriod: 2,
+              name: '高数',
+              teacher: '张老师',
+              location: 'A101',
+            ),
+          ),
+          LessonPatch(
+            id: 'lp_w2',
+            origin: anchorW2,
+            targetStartPeriod: 5,
+            targetEndPeriod: 6,
+            baseSnapshot: const LessonSnapshot(
+              week: 2,
+              day: 3,
+              startPeriod: 1,
+              endPeriod: 2,
+              name: '高数',
+              teacher: '张老师',
+              location: 'A101',
+            ),
+          ),
+        ],
+      );
+
+      final schedule = Schedule(
+        termId: termId,
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[entry],
+      );
+      final w1 = projectScheduleWeek(
+        schedule: schedule,
+        overlay: overlay,
+        termStart: termStart,
+        week: 1,
+        maxWeek: 18,
+      );
+      expect(w1.items, hasLength(1));
+      expect(w1.items.single.day, 7); // 留在调入的周日，不得瞬移回周三
+      expect(w1.items.single.startPeriod, 3);
+      expect(w1.items.single.endPeriod, 4);
+
+      final w2 = projectScheduleWeek(
+        schedule: schedule,
+        overlay: overlay,
+        termStart: termStart,
+        week: 2,
+        maxWeek: 18,
+      );
+      expect(w2.items, isEmpty); // W2 周三放假，仅改节次的课仍应放假停课
+    });
+
+    test('已隐藏的教务课不触发 shadowDuplicate 冲突', () {
+      final entry = _entry(
+        id: 'e1',
+        jxbId: 'J1',
+        name: '高数',
+        day: 1,
+        start: 1,
+        end: 2,
+        weeks: const <int>[1, 2],
+      );
+      final uid = courseUidOf(entry, termId);
+      final hiddenOverlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: termId,
+        coursePatches: <CoursePatch>[
+          CoursePatch(id: 'cp1', courseUid: uid, hidden: true, baseName: '高数'),
+        ],
+        customCourses: const <CustomCourse>[
+          CustomCourse(
+            id: 'cc1',
+            name: '高数',
+            day: 1,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[1, 2],
+          ),
+        ],
+      );
+
+      final schedule = Schedule(
+        termId: termId,
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[entry],
+      );
+      final res = reconcileScheduleSync(
+        previous: schedule,
+        fetched: schedule,
+        overlay: hiddenOverlay,
+        maxWeek: 18,
+      );
+      expect(
+        res.overlay.syncConflicts.where(
+          (c) => c.kind == SyncConflictKind.shadowDuplicate,
+        ),
+        isEmpty,
       );
     });
   });

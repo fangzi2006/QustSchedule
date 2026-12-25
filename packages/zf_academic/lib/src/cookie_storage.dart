@@ -28,13 +28,19 @@ class FileCookieStorage {
 
   const FileCookieStorage(this.path);
 
+  static final RegExp _multiBackslash = RegExp(r'\\+');
   static final Map<String, Future<void>> _queues = <String, Future<void>>{};
   static final Map<String, _PendingCookieSave> _pendingSaves =
       <String, _PendingCookieSave>{};
 
   String get _lockKey {
     final abs = File(path).absolute.path;
-    return Platform.isWindows ? abs.replaceAll('/', '\\').toLowerCase() : abs;
+    if (!Platform.isWindows) return abs;
+    var normalized = abs.replaceAll('/', '\\');
+    final isUnc = normalized.startsWith(r'\\');
+    normalized = normalized.replaceAll(_multiBackslash, '\\');
+    if (isUnc) normalized = '\\$normalized';
+    return normalized.toLowerCase();
   }
 
   Future<T> _synchronized<T>(Future<T> Function() action) {
@@ -123,6 +129,11 @@ class FileCookieStorage {
         jsonEncode(snapshot.toJson()),
         flush: true,
       );
+      if (!Platform.isWindows && !Platform.isAndroid) {
+        try {
+          await Process.run('chmod', ['600', tmpFile.path]);
+        } catch (_) {}
+      }
       await tmpFile.rename(path);
     } finally {
       if (await tmpFile.exists()) {
@@ -130,11 +141,6 @@ class FileCookieStorage {
           await tmpFile.delete();
         } catch (_) {}
       }
-    }
-    if (!Platform.isWindows && !Platform.isAndroid) {
-      try {
-        await Process.run('chmod', ['600', path]);
-      } catch (_) {}
     }
   }
 

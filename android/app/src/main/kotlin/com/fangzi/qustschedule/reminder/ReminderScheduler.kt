@@ -67,11 +67,15 @@ class ReminderScheduler(context: Context) {
         val now = System.currentTimeMillis()
         val manager = appContext.getSystemService(AlarmManager::class.java)
         var exactAllowed = ReminderPermissions.canScheduleExactAlarms(appContext)
-        val previousPayload = store.loadPayload()
         val previousCodes = store.alarmCodes().toSet()
         val previousExact = store.lastExactAllowed()
         val wasDirty = store.isDirty()
         val cleanLegacyDismiss = !store.isLegacyDismissCleaned()
+        val canDiffReuse = !forceRearm &&
+            !wasDirty &&
+            previousExact == exactAllowed &&
+            store.fingerprint() == payload.fingerprint
+        val previousPayload = if (canDiffReuse) store.loadPayload() else null
 
         val plan = computeSyncPlan(
             payload = payload,
@@ -565,7 +569,7 @@ class ReminderScheduler(context: Context) {
         /** 剩余不足一秒的事件直接跳过，避免刚排上就触发。 */
         private const val MIN_LEAD_MS = 1000L
 
-        /** 0..9999 保留给固定 requestCode（2001/2002/2003/3001/4402/4403/4501）。 */
+        /** 0..9999 保留给固定 requestCode（2001/2002/2003/3001/4402/4501）。 */
         internal const val MIN_EVENT_REQUEST_CODE = 10_000
 
         /** 稳定 requestCode：同一事件永远落在同一槽位，重排即覆盖（保留 0..9999 给固定槽位）。 */

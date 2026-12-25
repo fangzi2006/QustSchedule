@@ -97,11 +97,13 @@ class ReleaseInfo {
   /// 清洗后的更新说明（去除 GitHub CI 自动拼接的下载表格、Shield 徽章与比对链接）。
   String get cleanBody => cleanReleaseBody(body);
 
+  static final RegExp _releaseLineBreakRe = RegExp(r'\r?\n');
+
   /// 过滤 GitHub Actions 自动化拼接模板内容。
   static String cleanReleaseBody(String rawBody) {
     if (rawBody.trim().isEmpty) return '';
 
-    final lines = rawBody.split(RegExp(r'\r?\n'));
+    final lines = rawBody.split(_releaseLineBreakRe);
     final resultLines = <String>[];
 
     for (final line in lines) {
@@ -280,14 +282,29 @@ final List<String> presetUpdateProxies = List<String>.unmodifiable(
   kPresetUpdateProxyEntries.map((entry) => entry.url),
 );
 
+final RegExp _proxyHttpSchemeRe = RegExp(r'^https?://', caseSensitive: false);
+
+/// 归一化加速代理地址：去除首尾空白与尾部斜杠，缺失协议头时默认补 `https://`；
+/// 空串（直连）原样返回 `''`。
+String normalizeUpdateProxyUrl(String raw) {
+  var normalized = raw.trim();
+  if (normalized.isEmpty) return '';
+  if (!_proxyHttpSchemeRe.hasMatch(normalized)) {
+    normalized = 'https://$normalized';
+  }
+  while (normalized.endsWith('/')) {
+    normalized = normalized.substring(0, normalized.length - 1);
+  }
+  final lower = normalized.toLowerCase();
+  if (lower == 'http:' || lower == 'https:') return '';
+  return normalized;
+}
+
 /// 辅助函数：按规范 HTTPS 根地址精确匹配预设节点名称，非规范节点回退展示原始地址。
 String displayProxyName(String proxyUrl) {
   final trimmed = proxyUrl.trim();
   if (trimmed.isEmpty) return '直连';
-  final normalized =
-      RegExp(r'^https?://', caseSensitive: false).hasMatch(trimmed)
-      ? trimmed
-      : 'https://$trimmed';
+  final normalized = normalizeUpdateProxyUrl(trimmed);
   final uri = Uri.tryParse(normalized);
   if (uri != null &&
       uri.scheme.toLowerCase() == 'https' &&

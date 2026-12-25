@@ -185,12 +185,15 @@ goto _wait_exit''';
   }
 
   /// 生成通过 `wscript.exe` 隐藏窗口调度 `.cmd` 的纯 ASCII VBS 启动器内容。
+  ///
+  /// `cmd.exe /c` 在命令行首尾含引号时会剥离最外层引号；使用双层引号 `""...""`
+  /// 确保安装目录包含 `&`/`^`/空格等合法字符时仍保持完整路径引用。
   @visibleForTesting
   static String buildHiddenVbsLauncher(String cmdFileName) {
     final safeCmd = _escapeVbsString(cmdFileName);
-    return 'CreateObject("WScript.Shell").Run "cmd.exe /c """ & '
+    return 'CreateObject("WScript.Shell").Run "cmd.exe /c """"" & '
         'CreateObject("Scripting.FileSystemObject").GetParentFolderName(WScript.ScriptFullName) & '
-        '"\\$safeCmd""", 0, False';
+        '"\\$safeCmd""""", 0, False';
   }
 
   /// 生成 Windows 安装版静默升级并自动重启的纯 ASCII 调度脚本。
@@ -333,12 +336,18 @@ del /f /q "%~f0" >nul 2>nul
     await stagingDir.create(recursive: true);
 
     // 3. 在 Dart 主进程仍在运行时，将 zip 解压至隔离的 .update_staging 目录
-    final extractResult = await Process.run('tar.exe', <String>[
-      '-xf',
-      zipFile.path,
-      '-C',
-      stagingDir.path,
-    ]);
+    final ProcessResult extractResult;
+    try {
+      extractResult = await Process.run('tar.exe', <String>[
+        '-xf',
+        zipFile.path,
+        '-C',
+        stagingDir.path,
+      ]);
+    } catch (_) {
+      await _deleteDirIfExistsAsync(stagingDir);
+      rethrow;
+    }
 
     if (extractResult.exitCode != 0) {
       await _deleteDirIfExistsAsync(stagingDir);

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../src/app_model.dart';
 import '../src/schedule_engine/schedule_overlay.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_bottom_sheet.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/course_detail_sheet.dart' show compressWeeks, kDayLabels;
 import '../widgets/course_editor_sheet.dart';
@@ -105,28 +106,13 @@ class _ReschedulePageState extends State<ReschedulePage> {
                     icon: const Icon(Icons.restore_rounded),
                     tooltip: '清空全部修改',
                     onPressed: () async {
-                      final ok = await showDialog<bool>(
+                      final ok = await showAppConfirmDialog(
                         context: context,
-                        builder: (ctx) => AlertDialog(
-                          title: const Text('还原全部修改？'),
-                          content: const Text(
-                            '将清空本学期的放假、调课、单课修改与自建课程，恢复教务原始课表。',
-                          ),
-                          actions: <Widget>[
-                            TactileActionButton(
-                              variant: TactileActionVariant.text,
-                              onPressed: () => Navigator.of(ctx).pop(false),
-                              label: const Text('取消'),
-                            ),
-                            TactileActionButton(
-                              variant: TactileActionVariant.filled,
-                              onPressed: () => Navigator.of(ctx).pop(true),
-                              label: const Text('还原'),
-                            ),
-                          ],
-                        ),
+                        title: '还原全部修改？',
+                        content: '将清空本学期的放假、调课、单课修改与自建课程，恢复教务原始课表。',
+                        confirmLabel: '还原',
                       );
-                      if (ok != true || !context.mounted) return;
+                      if (!ok || !context.mounted) return;
                       await model.scheduleOverlay.clearAllModifications();
                       if (!context.mounted) return;
                       showAppSnackBar(

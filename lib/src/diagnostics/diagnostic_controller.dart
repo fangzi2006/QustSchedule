@@ -376,13 +376,19 @@ class DiagnosticController extends ChangeNotifier {
     try {
       final existing = <File>[
         await for (final e in outDir.list(followLinks: false))
-          if (e is File && e.path.endsWith('.json')) e,
+          if (e is File && _isDiagnosticExportFile(e.path)) e,
       ]..sort((a, b) => a.path.compareTo(b.path));
       for (var i = 0; i < existing.length - maxExportFiles; i++) {
         await existing[i].delete();
       }
     } catch (_) {}
     return file.path;
+  }
+
+  static bool _isDiagnosticExportFile(String path) {
+    final normalized = path.replaceAll('\\', '/');
+    final name = normalized.substring(normalized.lastIndexOf('/') + 1);
+    return name.startsWith('qustschedule-diag-') && name.endsWith('.json');
   }
 
   @override

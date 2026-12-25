@@ -1288,6 +1288,81 @@ void main() {
       await identityFuture;
       expect(firstBackend.checkSessionCount, 0);
     });
+
+    test('signIn 跨 await 遭遇切校时抛 cancelled，不把旧校凭据写入新校', () async {
+      final loginGate = Completer<AuthState>();
+      final firstBackend = FakeBackend()
+        ..loginBehavior = (_, _) => loginGate.future;
+      final creds = InMemoryCredentialStore();
+      var calls = 0;
+      final service = ScheduleService(
+        credentials: creds,
+        cookieStorage: FakeSessionRepository(),
+        baseUrl: _baseUrl,
+        backendFactory: (_) => calls++ == 0 ? firstBackend : FakeBackend(),
+      );
+      addTearDown(service.dispose);
+
+      final signInFuture = service.signIn('20240001', 'pw');
+      await Future<void>.delayed(Duration.zero);
+
+      const otherUrl = 'https://jw-other.example.edu.cn/jwglxt';
+      service.switchSchool(otherUrl);
+      loginGate.complete(
+        const AuthenticatedState(studentId: '20240001', studentName: '旧校生'),
+      );
+
+      await expectLater(
+        signInFuture,
+        throwsA(
+          isA<AcademicError>().having(
+            (e) => e.code,
+            'code',
+            ErrorCode.cancelled,
+          ),
+        ),
+      );
+      expect(await creds.get('$otherUrl|20240001'), isNull);
+      expect(service.accountHint, isNull);
+    });
+
+    test('在途自动重登失败遇切校时不污染新校熔断器，并触发 stageReloginFinished', () async {
+      final loginGate = Completer<AuthState>();
+      final stages = <String>[];
+      final firstBackend = FakeBackend()
+        ..fetchBehavior = (call, _) async {
+          if (call == 1) throw expired();
+          return sampleSchedule();
+        }
+        ..loginBehavior = (_, _) => loginGate.future;
+      final creds = InMemoryCredentialStore();
+      await creds.save(
+        _Harness.accountKey,
+        const Credentials('20240001', 'bad-pw'),
+      );
+      var calls = 0;
+      final service = ScheduleService(
+        credentials: creds,
+        cookieStorage: FakeSessionRepository(snapshotOf(_baseUrl)),
+        baseUrl: _baseUrl,
+        backendFactory: (_) => calls++ == 0 ? firstBackend : FakeBackend(),
+      )..onStage = stages.add;
+      addTearDown(service.dispose);
+      service.accountHint = '20240001';
+
+      final fetchFuture = service.getSchedule();
+      await Future<void>.delayed(Duration.zero);
+
+      service.switchSchool('https://jw-other.example.edu.cn/jwglxt');
+      expect(stages, contains(ScheduleService.stageReloginFinished));
+
+      loginGate.completeError(
+        const AcademicError(ErrorCode.invalidCredentials, '密码错误'),
+      );
+      await expectLater(fetchFuture, throwsA(isA<AcademicError>()));
+      expect(service.breakerOpen, isFalse);
+      expect(service.autoLoginFailuresForDebug, isEmpty);
+    });
   });
 }
 

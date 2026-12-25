@@ -23,6 +23,7 @@ import 'package:flutter/gestures.dart'
         DragStartBehavior,
         DragStartDetails,
         DragUpdateDetails,
+        GestureBinding,
         HorizontalDragGestureRecognizer,
         PointerDeviceKind,
         PointerScrollEvent,
@@ -892,17 +893,24 @@ class _WeekPagerState extends State<WeekPager>
     );
     _gestureOriginPage = null;
 
-    // 若手指在跨多周飞掠中途接管，轨道两端可能是非连续采样周（如 [4, 7]），
-    // 直接按当前可见双槽位就近/按速度吸附，避免算出中间未挂载页导致轨道乱序。
+    // 若手指在跨多周飞掠或连点箭头形成的非连续轨道（如 [4, 7] 或 [0, 1, 3]）中途接管，
+    // 直接按当前可见相邻双槽位就近/按速度吸附，避免插入未挂载中间页导致单帧跳变。
+    final clampedPos = _trackPos.value.clamp(
+      0.0,
+      (_track.length - 1).toDouble(),
+    );
+    final lowIdx = clampedPos.floor();
+    final highIdx = clampedPos.ceil();
     final isNonContiguousPair =
-        _track.length == 2 && (_track[1].page - _track[0].page).abs() > 1;
+        highIdx != lowIdx &&
+        (_track[highIdx].page - _track[lowIdx].page).abs() > 1;
     final int targetPage;
     if (isNonContiguousPair) {
       final int pickIdx;
       if (velocityPxPerSec.abs() >= kMinFlingVelocity) {
-        pickIdx = velocityPxPerSec < 0 ? 1 : 0;
+        pickIdx = velocityPxPerSec < 0 ? highIdx : lowIdx;
       } else {
-        pickIdx = _trackPos.value >= 0.5 ? 1 : 0;
+        pickIdx = (clampedPos - lowIdx) >= 0.5 ? highIdx : lowIdx;
       }
       targetPage = _track[pickIdx].page.clamp(0, _lastPage);
     } else if (velocityPxPerSec.abs() < kMinFlingVelocity) {
@@ -959,16 +967,23 @@ class _WeekPagerState extends State<WeekPager>
   }
 
   void _onPointerSignal(PointerSignalEvent event) {
-    if (event is! PointerScrollEvent || _dragging || widget.itemCount <= 1) {
+    if (event is! PointerScrollEvent ||
+        _dragging ||
+        _isAnimating ||
+        widget.itemCount <= 1) {
       return;
     }
     final dx = event.scrollDelta.dx;
     if (dx.abs() < 24.0 || dx.abs() <= event.scrollDelta.dy.abs()) return;
-    final base = _animatingToPage ?? _headingToPage ?? _settledPage;
-    final next = (base + (dx > 0 ? 1 : -1)).clamp(0, _lastPage);
-    if (next != base) {
-      _animateToPage(next);
-    }
+    final next = (_settledPage + (dx > 0 ? 1 : -1)).clamp(0, _lastPage);
+    if (next == _settledPage) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      if (!mounted || _dragging || _isAnimating) return;
+      final target = (_settledPage + (dx > 0 ? 1 : -1)).clamp(0, _lastPage);
+      if (target != _settledPage) {
+        _animateToPage(target);
+      }
+    });
   }
 
   void _reportViewportHeight(double height) {

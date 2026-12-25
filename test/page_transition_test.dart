@@ -1477,7 +1477,6 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
         expect(widgetGateway.pinnedQueryCount, 0);
-        expect(find.byType(PreviewSettingsTransitionPlaceholder), findsNothing);
         expect(find.byType(DesktopWidgetPreview), findsOneWidget);
 
         await tester.pumpAndSettle();
@@ -1666,7 +1665,6 @@ void main() {
       for (final placeholder in const <Widget>[
         CardListTransitionPlaceholder(),
         DocumentTransitionPlaceholder(),
-        PreviewSettingsTransitionPlaceholder(),
       ]) {
         await tester.pumpWidget(
           buildTestApp(home: Scaffold(body: placeholder)),

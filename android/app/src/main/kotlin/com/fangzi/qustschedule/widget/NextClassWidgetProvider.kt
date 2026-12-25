@@ -20,8 +20,7 @@ class NextClassWidgetProvider : AppWidgetProvider() {
     ) {
         WidgetWorker.runBroadcastAsync(this, TAG) {
             updateWidgets(context, appWidgetManager, appWidgetIds)
-            WidgetCoordinator.syncAlarmState(context)
-            WidgetCoordinator.notifyPinnedCountsChanged(context)
+            WidgetCoordinator.onWidgetTopologyChanged(context)
         }
     }
 
@@ -39,15 +38,13 @@ class NextClassWidgetProvider : AppWidgetProvider() {
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         WidgetWorker.runBroadcastAsync(this, TAG) {
-            WidgetCoordinator.syncAlarmState(context)
-            WidgetCoordinator.notifyPinnedCountsChanged(context)
+            WidgetCoordinator.onWidgetTopologyChanged(context)
         }
     }
 
     override fun onDisabled(context: Context) {
         WidgetWorker.runBroadcastAsync(this, TAG) {
-            WidgetCoordinator.syncAlarmState(context)
-            WidgetCoordinator.notifyPinnedCountsChanged(context)
+            WidgetCoordinator.onWidgetTopologyChanged(context)
         }
     }
 

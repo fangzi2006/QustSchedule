@@ -4,60 +4,30 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import com.fangzi.qustschedule.common.BaseMethodBridge
+import com.fangzi.qustschedule.common.SingleThreadWorker
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 
 internal object UpdaterWorker {
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "qust-updater-worker")
-    }
+    private val worker = SingleThreadWorker("qust-updater-worker", "UpdaterWorker")
 
     fun execute(task: Runnable) {
-        executor.execute(task)
+        worker.execute(task)
     }
 }
 
 class AppUpdaterBridge(
     context: Context,
-    private val messenger: BinaryMessenger,
-) : MethodChannel.MethodCallHandler {
+    messenger: BinaryMessenger,
+) : BaseMethodBridge(context, messenger, CHANNEL_NAME) {
 
     companion object {
         const val CHANNEL_NAME = "com.fangzi.qustschedule/updater"
-    }
-
-    private val appContext = context.applicationContext
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var channel: MethodChannel? = null
-
-    @Volatile
-    private var disposed = false
-
-    fun attach() {
-        disposed = false
-        channel = MethodChannel(messenger, CHANNEL_NAME).also {
-            it.setMethodCallHandler(this)
-        }
-    }
-
-    fun dispose() {
-        disposed = true
-        channel?.setMethodCallHandler(null)
-        channel = null
-    }
-
-    private fun postReply(block: () -> Unit) {
-        mainHandler.post {
-            if (!disposed) block()
-        }
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {

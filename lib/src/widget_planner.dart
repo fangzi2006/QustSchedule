@@ -365,40 +365,15 @@ WidgetSnapshot buildWidgetSnapshot({
     entries: entries,
     maxWeeks: safeMaxWeek,
   );
-
-  final resolvedViews = <int, ResolvedWeekView>{};
-  final weekItemsByDay = <int, Map<int, List<ResolvedCourseItem>>>{};
-  final sectionCache = <String, List<SectionTime>>{};
+  final projector = ScheduleDayProjector(
+    schedule: schedule,
+    overlay: effectiveOverlay,
+    termStart: termStart,
+    timetables: timetables,
+    sectionCounts: sectionCounts,
+    maxWeek: safeMaxWeek,
+  );
   final dayPlans = <WidgetDayPlan>[];
-
-  ResolvedWeekView resolvedForWeek(int week) =>
-      resolvedViews[week] ??= projectScheduleWeek(
-        schedule: schedule,
-        overlay: effectiveOverlay,
-        termStart: termStart,
-        week: week,
-        maxWeek: safeMaxWeek,
-      );
-
-  Map<int, List<ResolvedCourseItem>> itemsByDayForWeek(int week) =>
-      weekItemsByDay[week] ??= () {
-        final grouped = <int, List<ResolvedCourseItem>>{};
-        for (final item in resolvedForWeek(week).pinnedItems) {
-          (grouped[item.day] ??= <ResolvedCourseItem>[]).add(item);
-        }
-        return grouped;
-      }();
-
-  List<SectionTime> sectionsForDate(DateTime date) {
-    final table = activeTimetableAt(timetables, date);
-    if (table == null) {
-      return reconcileSections(const <SectionTime>[], sectionCounts);
-    }
-    return sectionCache[table.id] ??= reconcileSections(
-      table.sections,
-      sectionCounts,
-    );
-  }
 
   // 按日期预分组考试，避免 14 天循环重复扫描全量考试列表。
   final examsByDayKey = <int, List<ExamItem>>{};
@@ -416,72 +391,39 @@ WidgetSnapshot buildWidgetSnapshot({
       todayUtc.day + offset,
     );
     final dateIso = formatIsoDate(dateUtc);
-    final inTerm = !dateUtc.isBefore(mondayStartUtc);
-    final week = inTerm ? weekOf(mondayStartUtc, dateUtc) : 0;
+    final week = strictWeekOf(mondayStartUtc, dateUtc) ?? 0;
     final items = <WidgetTimelineItem>[];
 
-    if (inTerm && week >= 1 && week <= safeMaxWeek) {
-      final dayItems = itemsByDayForWeek(week)[dateUtc.weekday];
-      if (dayItems != null && dayItems.isNotEmpty) {
-        final sections = sectionsForDate(dateUtc);
-        final dayStartLocal = DateTime(
-          dateUtc.year,
-          dateUtc.month,
-          dateUtc.day,
-        );
-        final nextDayStartLocal = DateTime(
-          dateUtc.year,
-          dateUtc.month,
-          dateUtc.day + 1,
-        );
-        final dayStartMs = dayStartLocal.millisecondsSinceEpoch;
-        final isStandardDay =
-            nextDayStartLocal.millisecondsSinceEpoch - dayStartMs == 86400000;
-        for (final item in dayItems) {
-          final startMinutes = sectionStartMinutes(sections, item.startPeriod);
-          if (startMinutes == null) continue;
-          final rawEndMinutes = sectionEndMinutes(sections, item.endPeriod);
-          final endMinutes =
-              rawEndMinutes == null || rawEndMinutes < startMinutes
-              ? startMinutes
-              : rawEndMinutes;
-          final startMs = isStandardDay
-              ? dayStartMs + startMinutes * 60000
-              : dateAtMinutes(
-                  dayStartLocal,
-                  startMinutes,
-                ).millisecondsSinceEpoch;
-          final endMs = isStandardDay
-              ? dayStartMs + endMinutes * 60000
-              : dateAtMinutes(dayStartLocal, endMinutes).millisecondsSinceEpoch;
-          final normalizedName = item.name.trim();
-          items.add(
-            WidgetTimelineItem(
-              kind: 'course',
-              id: _stableCourseIdFromIso(
-                item.instanceId,
-                dateIso,
-                item.startPeriod,
-              ),
-              title: normalizedName,
-              location: roomOnly(item.location),
-              teacher: item.teacher.trim(),
-              seatNumber: '',
-              examForm: '',
-              startPeriod: item.startPeriod,
-              endPeriod: item.endPeriod < item.startPeriod
-                  ? item.startPeriod
-                  : item.endPeriod,
-              startLabel: formatClock(startMinutes),
-              endLabel: formatClock(endMinutes),
-              startMs: startMs,
-              endMs: endMs,
-              colorIndex: courseColorIndex(normalizedName),
-              rescheduled: item.isRescheduled,
-            ),
-          );
-        }
-      }
+    final dayProjection = projector.projectDay(
+      dateUtc,
+      fallbackToReconciledEmpty: true,
+    );
+    for (final course in dayProjection.courses) {
+      final item = course.item;
+      final normalizedName = item.name.trim();
+      items.add(
+        WidgetTimelineItem(
+          kind: 'course',
+          id: _stableCourseIdFromIso(
+            item.instanceId,
+            dateIso,
+            course.startPeriod,
+          ),
+          title: normalizedName,
+          location: roomOnly(item.location),
+          teacher: item.teacher.trim(),
+          seatNumber: '',
+          examForm: '',
+          startPeriod: course.startPeriod,
+          endPeriod: course.endPeriod,
+          startLabel: formatClock(course.startMinutes),
+          endLabel: formatClock(course.endMinutes),
+          startMs: course.startMs,
+          endMs: course.endMs,
+          colorIndex: courseColorIndex(normalizedName),
+          rescheduled: item.isRescheduled,
+        ),
+      );
     }
 
     // 混排当天的考试条目。
@@ -597,8 +539,11 @@ WidgetSnapshot buildWidgetSnapshot({
       mondayStartUtc.month,
       mondayStartUtc.day + (w - 1) * 7,
     );
-    final pinnedItems = resolvedForWeek(w).pinnedItems;
-    final sections = sectionsForDate(mondayUtc);
+    final pinnedItems = projector.resolvedForWeek(w).pinnedItems;
+    final sections = projector.sectionsForDate(
+      mondayUtc,
+      fallbackToReconciledEmpty: true,
+    )!;
 
     var maxEntryPeriod = sections.length;
     for (final item in pinnedItems) {

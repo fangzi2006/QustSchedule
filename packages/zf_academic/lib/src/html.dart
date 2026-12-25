@@ -7,6 +7,8 @@
 /// 只做"读"：绝不执行学校页面的 JavaScript。
 library;
 
+import 'util.dart' show firstOf;
+
 /// 一个起始标签的扫描结果。
 class TagMatch {
   /// 小写标签名。
@@ -50,18 +52,6 @@ const Set<String> _voidTags = <String>{
   'wbr',
 };
 
-/// 取第一个元素，空则 null（dart:core 没有 firstOrNull）。
-T? _firstOrNull<T>(Iterable<T> items) {
-  for (final item in items) {
-    return item;
-  }
-  return null;
-}
-
-// `\x22` 是双引号：Dart raw string 里不能写 `\"`（raw string 不转义分隔符）。
-final RegExp _tagPattern = RegExp(
-  r"<([a-zA-Z][a-zA-Z0-9-]*)((?:\x22[^\x22]*\x22|'[^']*'|[^>\x22'])*)>",
-);
 final RegExp _attrPattern = RegExp(
   r"([^\s\x22'<>/=]+)(?:\s*=\s*(?:\x22([^\x22]*)\x22|'([^']*)'|([^\s\x22'<>`=]+)))?",
 );
@@ -77,17 +67,27 @@ Map<String, String> _parseAttributes(String attrRaw) {
   return attrs;
 }
 
-/// 按文档顺序列出所有起始标签。
+final RegExp _nestingTokenPattern = RegExp(
+  r'<!--[\s\S]*?-->'
+  r"|<script(?=\s|>)(?:\x22[^\x22]*\x22|'[^']*'|[^>\x22'])*>[\s\S]*?</script\s*>"
+  r"|<style(?=\s|>)(?:\x22[^\x22]*\x22|'[^']*'|[^>\x22'])*>[\s\S]*?</style\s*>"
+  r'|</([a-zA-Z][a-zA-Z0-9-]*)\s*>'
+  r"|<([a-zA-Z][a-zA-Z0-9-]*)((?:\x22[^\x22]*\x22|'[^']*'|[^>\x22'])*)>",
+  caseSensitive: false,
+);
+
+/// 按文档顺序列出所有起始标签（自动跳过 HTML 注释、`<script>` 与 `<style>` 内部内容）。
 List<TagMatch> allTags(String html) {
   final result = <TagMatch>[];
-  for (final match in _tagPattern.allMatches(html)) {
+  for (final match in _nestingTokenPattern.allMatches(html)) {
+    final rawTag = match.group(2);
+    if (rawTag == null) continue;
+    final tag = rawTag.toLowerCase();
     final raw = match.group(0) ?? '';
-    final tag = (match.group(1) ?? '').toLowerCase();
-    if (raw.startsWith('</') || tag == '!doctype') continue;
     final start = match.start;
     result.add(TagMatch(
       tag: tag,
-      attrs: _parseAttributes(match.group(2) ?? ''),
+      attrs: _parseAttributes(match.group(3) ?? ''),
       raw: raw,
       start: start,
       endOfStartTag: start + raw.length,
@@ -98,23 +98,17 @@ List<TagMatch> allTags(String html) {
 
 bool isVoid(String tag) => _voidTags.contains(tag);
 
-final RegExp _nestingTokenPattern = RegExp(
-  r'<!--[\s\S]*?-->'
-  r"|<script(?=\s|>)(?:\x22[^\x22]*\x22|'[^']*'|[^>\x22'])*>[\s\S]*?</script\s*>"
-  r"|<style(?=\s|>)(?:\x22[^\x22]*\x22|'[^']*'|[^>\x22'])*>[\s\S]*?</style\s*>"
-  r'|</([a-zA-Z][a-zA-Z0-9-]*)\s*>'
-  r"|<([a-zA-Z][a-zA-Z0-9-]*)((?:\x22[^\x22]*\x22|'[^']*'|[^>\x22'])*)>",
-  caseSensitive: false,
-);
+final RegExp _scriptCloseRe = RegExp(r'</script\s*>', caseSensitive: false);
+final RegExp _styleCloseRe = RegExp(r'</style\s*>', caseSensitive: false);
 
 /// 元素的结束标签下标；自闭合或未闭合时返回 -1（支持同名标签多层嵌套）。
 int closingIndex(String html, TagMatch element) {
   final target = element.tag;
   if (isVoid(target) || element.raw.endsWith('/>')) return -1;
   if (target == 'script' || target == 'style') {
-    final pattern = RegExp('</$target\\s*>', caseSensitive: false);
-    final found = pattern.firstMatch(html.substring(element.endOfStartTag));
-    return found == null ? -1 : element.endOfStartTag + found.start;
+    final pattern = target == 'script' ? _scriptCloseRe : _styleCloseRe;
+    final found = firstOf(pattern.allMatches(html, element.endOfStartTag));
+    return found == null ? -1 : found.start;
   }
 
   var depth = 1;
@@ -264,7 +258,7 @@ Map<String, String> formValues(String scope) {
       final inner = innerOf(scope, element);
       final options =
           allTags(inner).where((node) => node.tag == 'option').toList();
-      final chosen = _firstOrNull(
+      final chosen = firstOf(
               options.where((node) => node.attrs.containsKey('selected'))) ??
           (options.isNotEmpty ? options.first : null);
       if (chosen != null) {
@@ -294,7 +288,7 @@ Map<String, String> hiddenFields(String html, {List<TagMatch>? tags}) {
 
 TagMatch? findById(String html, String id) {
   final lower = id.toLowerCase();
-  return _firstOrNull(allTags(html)
+  return firstOf(allTags(html)
       .where((element) => (element.attrs['id'] ?? '').toLowerCase() == lower));
 }
 
@@ -321,11 +315,7 @@ bool hasPasswordInput(String html) => _hasPasswordInputInTags(allTags(html));
 bool _isLoginPageWithTags(String html, List<TagMatch> tags) {
   if (_hasPasswordInputInTags(tags)) return true;
   if (_loginLocationRe.hasMatch(html)) return true;
-  final stripped = html
-      .replaceAll(_scriptBlockRe, ' ')
-      .replaceAll(_styleBlockRe, ' ')
-      .replaceAll(_commentBlockRe, ' ');
-  if (stripTags(stripped) != '') return false;
+  if (stripTags(html).isNotEmpty) return false;
   for (final match in _scriptCaptureRe.allMatches(html)) {
     final code = match.group(1) ?? '';
     if (_casRedirectRe.hasMatch(code)) {
@@ -351,15 +341,23 @@ LoginForm? loginForm(String html, {List<TagMatch>? tags}) {
       .where((element) => element.tag == 'form')
       .toList();
   if (forms.isEmpty) return null;
-  bool containsPassword(TagMatch form) => hasPasswordInput(innerOf(html, form));
-  bool containsExecution(TagMatch form) =>
-      allTags(innerOf(html, form)).any((element) =>
-          element.tag == 'input' && element.attrs['name'] == 'execution');
-  final chosen = _firstOrNull(forms.where(
-          (form) => containsExecution(form) && containsPassword(form))) ??
-      _firstOrNull(forms.where(containsPassword)) ??
-      forms.first;
-  return LoginForm(attrs: chosen.attrs, inner: innerOf(html, chosen));
+  final parsed = <({TagMatch form, String inner, List<TagMatch> innerTags})>[
+    for (final form in forms)
+      () {
+        final inner = innerOf(html, form);
+        return (form: form, inner: inner, innerTags: allTags(inner));
+      }(),
+  ];
+  bool containsPassword(List<TagMatch> innerTags) =>
+      _hasPasswordInputInTags(innerTags);
+  bool containsExecution(List<TagMatch> innerTags) => innerTags.any((element) =>
+      element.tag == 'input' && element.attrs['name'] == 'execution');
+  final chosen = firstOf(parsed.where((entry) =>
+          containsExecution(entry.innerTags) &&
+          containsPassword(entry.innerTags))) ??
+      firstOf(parsed.where((entry) => containsPassword(entry.innerTags))) ??
+      parsed.first;
+  return LoginForm(attrs: chosen.form.attrs, inner: chosen.inner);
 }
 
 class CaptchaControl {
@@ -391,13 +389,13 @@ CaptchaScan detectCaptcha(
   final scope = form == null ? html : form.inner;
   final wanted = fieldNames.map((name) => name.toLowerCase()).toSet();
   final scopeTags = form == null && tags != null ? tags : allTags(scope);
-  final field = _firstOrNull(scopeTags.where((element) {
+  final field = firstOf(scopeTags.where((element) {
     final name = element.attrs['name'] ?? '';
     return element.tag == 'input' &&
         wanted.contains(name.toLowerCase()) &&
         !element.attrs.containsKey('disabled');
   }));
-  final image = _firstOrNull(scopeTags.where((element) {
+  final image = firstOf(scopeTags.where((element) {
     final id = element.attrs['id'] ?? '';
     final src = element.attrs['src'] ?? '';
     return element.tag == 'img' &&
@@ -497,7 +495,7 @@ Identity identity(String html, {List<TagMatch>? tags}) {
   ];
   var studentName = '';
   for (final predicate in nameSelectors) {
-    final found = _firstOrNull(resolvedTags.where(predicate));
+    final found = firstOf(resolvedTags.where(predicate));
     if (found == null) continue;
     // input 的 value 是纯姓名，不做角色后缀剥离；文本节点可能带"学生/教师"标签。
     studentName =
@@ -514,7 +512,7 @@ Identity identity(String html, {List<TagMatch>? tags}) {
   ];
   var studentId = '';
   for (final predicate in idSelectors) {
-    final found = _firstOrNull(resolvedTags.where(predicate));
+    final found = firstOf(resolvedTags.where(predicate));
     if (found == null) continue;
     studentId = elementText(html, found).trim();
     if (studentId.isNotEmpty) break;
@@ -533,14 +531,15 @@ TagMatch? _nextSiblingElement(String html, TagMatch element) {
       startFrom = closeEnd + 1;
     }
   }
-  for (final match in _tagPattern.allMatches(html, startFrom)) {
+  for (final match in _nestingTokenPattern.allMatches(html, startFrom)) {
+    final rawTag = match.group(2);
+    if (rawTag == null) continue;
+    final tag = rawTag.toLowerCase();
     final raw = match.group(0) ?? '';
-    final tag = (match.group(1) ?? '').toLowerCase();
-    if (raw.startsWith('</') || tag == '!doctype') continue;
     final start = match.start;
     return TagMatch(
       tag: tag,
-      attrs: _parseAttributes(match.group(2) ?? ''),
+      attrs: _parseAttributes(match.group(3) ?? ''),
       raw: raw,
       start: start,
       endOfStartTag: start + raw.length,

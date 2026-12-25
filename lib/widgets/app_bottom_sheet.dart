@@ -1,10 +1,42 @@
-/// 应用底部弹窗公共容器与呼出封装。
+/// 应用底部弹窗与标准确认对话框公共容器封装。
 ///
-/// 统一样式细节与手势句柄（[showDragHandle]），并为长内容弹窗提供带安全区、
-/// 80% 屏高上限及内边距的可滚动外框 [ScrollableBottomSheetFrame]。
+/// 统一底部弹窗手势句柄（[showDragHandle]）、可滚动安全区外框
+/// [ScrollableBottomSheetFrame]，以及二次确认对话框 [showAppConfirmDialog]。
 library;
 
 import 'package:flutter/material.dart';
+
+import 'tactile_button.dart' show TactileActionButton, TactileActionVariant;
+
+/// 按全应用默认视觉规格呼出二次确认对话框，用户点确认时返回 `true`。
+Future<bool> showAppConfirmDialog({
+  required BuildContext context,
+  required String title,
+  required String content,
+  String cancelLabel = '取消',
+  String confirmLabel = '确认',
+}) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text(title),
+      content: Text(content),
+      actions: <Widget>[
+        TactileActionButton(
+          variant: TactileActionVariant.text,
+          onPressed: () => Navigator.of(ctx).pop(false),
+          label: Text(cancelLabel),
+        ),
+        TactileActionButton(
+          variant: TactileActionVariant.filled,
+          onPressed: () => Navigator.of(ctx).pop(true),
+          label: Text(confirmLabel),
+        ),
+      ],
+    ),
+  );
+  return confirmed == true;
+}
 
 /// 按全应用默认视觉规格呼出底部弹窗。
 Future<T?> showAppModalBottomSheet<T>({

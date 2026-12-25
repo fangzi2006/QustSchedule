@@ -14,9 +14,11 @@ import '../stable_hash.dart';
 
 const int scheduleOverlaySchemaVersion = 1;
 
+final RegExp _multiWhitespaceRe = RegExp(r'\s+');
+
 /// 课程名归一化（去空白、小写），用于跨周次/同名兜底匹配。
 String normalizeCourseName(String name) =>
-    name.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+    name.trim().replaceAll(_multiWhitespaceRe, ' ').toLowerCase();
 
 /// 为教务课程生成跨周次裂变稳定的课程级标识。
 ///
@@ -522,11 +524,10 @@ class LessonPatch {
   /// 用户已确认「教务已删课但保留我的调整」时置 `true`。
   final bool remoteDeletedAcknowledged;
 
+  bool get hasDateChange => targetWeek != null || targetDay != null;
+
   bool get hasTimeChange =>
-      targetWeek != null ||
-      targetDay != null ||
-      targetStartPeriod != null ||
-      targetEndPeriod != null;
+      hasDateChange || targetStartPeriod != null || targetEndPeriod != null;
 
   bool get isEmpty =>
       !hasTimeChange &&

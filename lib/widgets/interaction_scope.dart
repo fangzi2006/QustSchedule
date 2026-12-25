@@ -16,7 +16,11 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart';
 
 import '../src/route_settled.dart'
-    show RouteActivitySubscription, isRouteInteractive, peekModalRoute;
+    show
+        RouteActivitySubscription,
+        isRouteCovered,
+        isRouteInteractive,
+        peekModalRoute;
 
 // ───────────────────────── 1. Dock 命中区域注册表 ─────────────────────────
 
@@ -366,19 +370,7 @@ class _PageInteractionScopeState extends State<PageInteractionScope> {
   bool _computeRouteCovered() {
     if (_disposed || !mounted) return false;
     if (_parent?.isRouteCovered == true) return true;
-    final route = _modalRoute;
-    if (route == null) return false;
-    final animStatus = route.animation?.status;
-    if (animStatus == AnimationStatus.reverse ||
-        animStatus == AnimationStatus.dismissed) {
-      return false;
-    }
-    final secondaryStatus = route.secondaryAnimation?.status;
-    if (secondaryStatus == AnimationStatus.forward ||
-        secondaryStatus == AnimationStatus.completed) {
-      return true;
-    }
-    return !route.isCurrent && route.isActive;
+    return isRouteCovered(_modalRoute);
   }
 
   void _syncEffectiveActive() {

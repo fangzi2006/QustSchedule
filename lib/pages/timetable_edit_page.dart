@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 
 import '../src/app_model.dart';
 import '../src/timetable.dart';
+import '../widgets/app_bottom_sheet.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/tactile_button.dart';
 import '../widgets/time_wheel_picker.dart';
@@ -106,40 +107,52 @@ class _TimetableEditPageState extends State<TimetableEditPage> {
     });
   }
 
+  bool _submitting = false;
+  bool _confirmingLeave = false;
+
   Future<void> _save() async {
+    if (_submitting || _confirmingLeave) return;
     final draft = _draft;
     if (draft == null) return;
-    await model.prefs.upsertTimetable(
-      draft.copyWith(
-        sections: reconcileSections(draft.sections, model.prefs.sectionCounts),
-      ),
-    );
-    if (!mounted) return;
-    setState(() => _dirty = false);
-    Navigator.of(context).pop();
+    _submitting = true;
+    var popped = false;
+    try {
+      await model.prefs.upsertTimetable(
+        draft.copyWith(
+          sections: reconcileSections(
+            draft.sections,
+            model.prefs.sectionCounts,
+          ),
+        ),
+      );
+      if (!mounted) return;
+      setState(() => _dirty = false);
+      popped = true;
+      Navigator.of(context).pop();
+    } finally {
+      if (!popped) _submitting = false;
+    }
   }
 
   Future<void> _confirmLeave() async {
-    final leave = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('放弃修改？'),
-        content: Text(_isNew ? '这张作息表还没保存，离开后不会创建。' : '这张作息表有未保存的改动，离开后会丢失。'),
-        actions: <Widget>[
-          TactileActionButton(
-            variant: TactileActionVariant.text,
-            onPressed: () => Navigator.of(context).pop(false),
-            label: const Text('继续编辑'),
-          ),
-          TactileActionButton(
-            variant: TactileActionVariant.filled,
-            onPressed: () => Navigator.of(context).pop(true),
-            label: const Text('放弃'),
-          ),
-        ],
-      ),
-    );
-    if (leave == true && mounted) Navigator.of(context).pop();
+    if (_confirmingLeave || _submitting) return;
+    _confirmingLeave = true;
+    var popped = false;
+    try {
+      final leave = await showAppConfirmDialog(
+        context: context,
+        title: '放弃修改？',
+        content: _isNew ? '这张作息表还没保存，离开后不会创建。' : '这张作息表有未保存的改动，离开后会丢失。',
+        cancelLabel: '继续编辑',
+        confirmLabel: '放弃',
+      );
+      if (leave && mounted) {
+        popped = true;
+        Navigator.of(context).pop();
+      }
+    } finally {
+      if (!popped) _confirmingLeave = false;
+    }
   }
 
   @override
@@ -541,31 +554,25 @@ class _TimetableEditPageState extends State<TimetableEditPage> {
 
   Future<void> _delete() async {
     final draft = _draft;
-    if (draft == null || _isNew) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('删除作息表'),
-        content: Text('「${draft.name}」将被删除。'),
-        actions: <Widget>[
-          TactileActionButton(
-            variant: TactileActionVariant.text,
-            onPressed: () => Navigator.of(context).pop(false),
-            label: const Text('取消'),
-          ),
-          TactileActionButton(
-            variant: TactileActionVariant.filled,
-            onPressed: () => Navigator.of(context).pop(true),
-            label: const Text('删除'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || confirmed != true) return;
-    await model.prefs.deleteTimetable(draft.id);
-    if (mounted) {
-      setState(() => _dirty = false);
-      Navigator.of(context).pop();
+    if (draft == null || _isNew || _submitting || _confirmingLeave) return;
+    _submitting = true;
+    var popped = false;
+    try {
+      final confirmed = await showAppConfirmDialog(
+        context: context,
+        title: '删除作息表',
+        content: '「${draft.name}」将被删除。',
+        confirmLabel: '删除',
+      );
+      if (!mounted || !confirmed) return;
+      await model.prefs.deleteTimetable(draft.id);
+      if (mounted) {
+        popped = true;
+        setState(() => _dirty = false);
+        Navigator.of(context).pop();
+      }
+    } finally {
+      if (!popped) _submitting = false;
     }
   }
 

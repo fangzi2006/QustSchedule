@@ -79,6 +79,9 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
   double? _opacityDraft;
   double? _radiusDraft;
   double? _fontScaleDraft;
+  int _opacityDraftEpoch = 0;
+  int _radiusDraftEpoch = 0;
+  int _fontScaleDraftEpoch = 0;
 
   bool _pinning = false;
   int _pinnedEpoch = 0;
@@ -315,6 +318,9 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
 
   void _selectKind(DesktopWidgetKind kind) {
     if (_selectedKind == kind) return;
+    _opacityDraftEpoch++;
+    _radiusDraftEpoch++;
+    _fontScaleDraftEpoch++;
     setState(() {
       _selectedKind = kind;
       _opacityDraft = null;
@@ -342,14 +348,30 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
         wasAtDefault: wasAtDefault,
       );
 
-  Future<void> _commitStyle(DesktopWidgetStyle next) async {
-    await widget.model.prefs.setWidgetStyle(_selectedKind, next);
-    if (mounted) {
-      setState(() {
-        _opacityDraft = null;
-        _radiusDraft = null;
-        _fontScaleDraft = null;
-      });
+  Future<void> _commitStyle(
+    DesktopWidgetStyle next, {
+    bool clearOpacityDraft = false,
+    bool clearRadiusDraft = false,
+    bool clearFontScaleDraft = false,
+  }) async {
+    final kind = _selectedKind;
+    final opacityEpoch = _opacityDraftEpoch;
+    final radiusEpoch = _radiusDraftEpoch;
+    final fontScaleEpoch = _fontScaleDraftEpoch;
+    await widget.model.prefs.setWidgetStyle(kind, next);
+    if (mounted && _selectedKind == kind) {
+      final clearOpacity =
+          clearOpacityDraft && opacityEpoch == _opacityDraftEpoch;
+      final clearRadius = clearRadiusDraft && radiusEpoch == _radiusDraftEpoch;
+      final clearFontScale =
+          clearFontScaleDraft && fontScaleEpoch == _fontScaleDraftEpoch;
+      if (clearOpacity || clearRadius || clearFontScale) {
+        setState(() {
+          if (clearOpacity) _opacityDraft = null;
+          if (clearRadius) _radiusDraft = null;
+          if (clearFontScale) _fontScaleDraft = null;
+        });
+      }
     }
     // 落盘后立刻跳过 300ms 防抖推送给原生桌面，避免用户滑回桌面时外观尚未生效。
     unawaited(widget.widgetService.syncNow());
@@ -597,8 +619,13 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
           const SectionTitle('精选预设'),
           _PresetStrip(
             currentPreset: style.preset,
-            onSelect: (preset) =>
-                unawaited(_commitStyle(style.applyPreset(preset))),
+            onSelect: (preset) => unawaited(
+              _commitStyle(
+                style.applyPreset(preset),
+                clearOpacityDraft: true,
+                clearRadiusDraft: true,
+              ),
+            ),
           ),
         ],
       ),
@@ -645,6 +672,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
                         (style.backgroundOpacity - 1.0).abs() < 0.01;
                     final atDef = (v - 1.0).abs() < 0.01;
                     _maybeHaptic(atDef, prevAtDef);
+                    _opacityDraftEpoch++;
                     setState(() => _opacityDraft = v);
                   },
                   onChangeEnd: (v) => unawaited(
@@ -652,6 +680,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
                       widget.model.prefs
                           .widgetStyleOf(_selectedKind)
                           .copyWith(backgroundOpacity: v),
+                      clearOpacityDraft: true,
                     ),
                   ),
                 ),
@@ -670,6 +699,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
                       final prevAtDef = (style.cornerRadius - 20.0).abs() < 0.5;
                       final atDef = (v - 20.0).abs() < 0.5;
                       _maybeHaptic(atDef, prevAtDef);
+                      _radiusDraftEpoch++;
                       setState(() => _radiusDraft = v);
                     },
                     onChangeEnd: (v) => unawaited(
@@ -677,6 +707,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
                         widget.model.prefs
                             .widgetStyleOf(_selectedKind)
                             .copyWith(cornerRadius: v),
+                        clearRadiusDraft: true,
                       ),
                     ),
                   ),
@@ -716,6 +747,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
                     final prevAtDef = (style.fontScale - 1.0).abs() < 0.02;
                     final atDef = (v - 1.0).abs() < 0.02;
                     _maybeHaptic(atDef, prevAtDef);
+                    _fontScaleDraftEpoch++;
                     setState(() => _fontScaleDraft = v);
                   },
                   onChangeEnd: (v) => unawaited(
@@ -723,6 +755,7 @@ class _WidgetSettingsPageState extends State<WidgetSettingsPage>
                       widget.model.prefs
                           .widgetStyleOf(_selectedKind)
                           .copyWith(fontScale: v),
+                      clearFontScaleDraft: true,
                     ),
                   ),
                 ),
@@ -1532,26 +1565,18 @@ class _LabeledSliderTile extends StatelessWidget {
             ],
           ),
           SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: 10,
-              tickMarkShape: SliderTickMarkShape.noTickMark,
-              thumbShape: const RoundSliderThumbShape(
-                enabledThumbRadius: 10,
-                elevation: 2,
-                pressedElevation: 4,
-              ),
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 20),
-              trackShape: TickedSliderTrackShape(
-                divisions: divisions,
-                tickFraction: fraction,
-                activeTrackColor: scheme.primary,
-                idleTrackColor: scheme.secondaryContainer,
-                activeTickColor: activeTick,
-                idleTickColor: idleTick,
-                activeDefaultColor: activeDef,
-                idleDefaultColor: idleDef,
-                tickRadius: 1.4,
-              ),
+            data: buildTickedSliderTheme(
+              context,
+              divisions: divisions,
+              tickFraction: fraction,
+              activeTrackColor: scheme.primary,
+              idleTrackColor: scheme.secondaryContainer,
+              activeTickColor: activeTick,
+              idleTickColor: idleTick,
+              activeDefaultColor: activeDef,
+              idleDefaultColor: idleDef,
+              overlayRadius: 20,
+              tickRadius: 1.4,
             ),
             child: Slider(
               value: value.clamp(min, max),

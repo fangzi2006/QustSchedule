@@ -86,21 +86,18 @@ Map<String, _AtomicOfficial> _expandOfficial(Schedule schedule, int maxWeek) {
   return map;
 }
 
-/// 在同 `courseUid` 的“新增原子”中推断教务是移动（同周优先，其次相邻周）还是删除。
+/// 在同 `courseUid` 的“新增原子”索引中推断教务是移动（同周优先，其次相邻周）还是删除。
 _AtomicOfficial? _inferMovedAtom({
   required OriginAnchor origin,
-  required Map<String, _AtomicOfficial> prevAtoms,
-  required Map<String, _AtomicOfficial> nextAtoms,
+  required Map<String, List<_AtomicOfficial>> addedAtomsByUid,
   required Set<String> claimedKeys,
 }) {
+  final candidates = addedAtomsByUid[origin.courseUid];
+  if (candidates == null || candidates.isEmpty) return null;
   final sameWeek = <_AtomicOfficial>[];
   final adjWeek = <_AtomicOfficial>[];
-  for (final entry in nextAtoms.entries) {
-    if (prevAtoms.containsKey(entry.key) || claimedKeys.contains(entry.key)) {
-      continue;
-    }
-    final atom = entry.value;
-    if (atom.anchor.courseUid != origin.courseUid) continue;
+  for (final atom in candidates) {
+    if (claimedKeys.contains(atom.anchor.key)) continue;
     final weekDiff = (atom.anchor.week - origin.week).abs();
     if (weekDiff == 0) {
       sameWeek.add(atom);
@@ -356,13 +353,23 @@ SyncReconcileResult reconcileScheduleSync({
   }
 
   // 1) 逐条比对单次课补丁（LessonPatch）
+  // 仅当存在 previous 基线时才可识别「新增原子」并推断教务移动，避免 previous==null 时误匹配相邻周无关课。
+  final addedAtomsByUid = <String, List<_AtomicOfficial>>{};
+  if (previous != null && overlay.lessonPatches.isNotEmpty) {
+    for (final entry in nextAtoms.entries) {
+      if (prevAtoms.containsKey(entry.key)) continue;
+      final atom = entry.value;
+      (addedAtomsByUid[atom.anchor.courseUid] ??= <_AtomicOfficial>[]).add(
+        atom,
+      );
+    }
+  }
   for (final patch in overlay.lessonPatches) {
     var remote = nextAtoms[patch.origin.key];
-    if (remote == null) {
+    if (remote == null && previous != null) {
       remote = _inferMovedAtom(
         origin: patch.origin,
-        prevAtoms: prevAtoms,
-        nextAtoms: nextAtoms,
+        addedAtomsByUid: addedAtomsByUid,
         claimedKeys: claimedMovedKeys,
       );
       if (remote != null) claimedMovedKeys.add(remote.anchor.key);
@@ -462,13 +469,19 @@ SyncReconcileResult reconcileScheduleSync({
 
   // 2) 检测“隐藏原课 + 自建同名课”后教务同格排入同名课的去重建议
   final hiddenNames = <String>{};
-  for (final cp in overlay.coursePatches) {
-    if (cp.hidden && cp.baseName != null) {
-      hiddenNames.add(normalizeCourseName(cp.baseName!));
+  final hiddenCourseUids = <String>{};
+  final hiddenOriginKeys = <String>{};
+  for (final cp in nextCoursePatches) {
+    if (cp.hidden) {
+      hiddenCourseUids.add(cp.courseUid);
+      if (cp.baseName != null) {
+        hiddenNames.add(normalizeCourseName(cp.baseName!));
+      }
     }
   }
   for (final lp in nextLessonPatches) {
     if (lp.hidden) {
+      hiddenOriginKeys.add(lp.origin.key);
       hiddenNames.add(normalizeCourseName(lp.baseSnapshot.name));
     }
   }
@@ -479,18 +492,70 @@ SyncReconcileResult reconcileScheduleSync({
       for (final c in overlay.syncConflicts)
         if (c.resolved && c.kind == SyncConflictKind.shadowDuplicate) c.id,
     };
+    final remoteEntriesWithName =
+        <({ScheduleEntry entry, String uid, String normName})>[
+          for (final entry in fetched.entries)
+            if (!hiddenCourseUids.contains(courseUidOf(entry, fetched.termId)))
+              (
+                entry: entry,
+                uid: courseUidOf(entry, fetched.termId),
+                normName: normalizeCourseName(entry.name),
+              ),
+        ];
     for (final custom in overlay.customCourses) {
       final normCustom = normalizeCourseName(custom.name);
       if (!hiddenNames.contains(normCustom)) continue;
+      final customWeekSet = custom.weeks.toSet();
       LessonSnapshot? matchedRemote;
-      for (final atom in nextAtoms.values) {
-        final s = atom.snapshot;
-        if (s.day == custom.day &&
-            s.startPeriod == custom.startPeriod &&
-            s.endPeriod == custom.endPeriod &&
-            custom.weeks.contains(s.week) &&
-            normalizeCourseName(s.name) == normCustom) {
-          matchedRemote = s;
+      for (final item in remoteEntriesWithName) {
+        final e = item.entry;
+        if (e.day != custom.day ||
+            e.startPeriod != custom.startPeriod ||
+            e.endPeriod != custom.endPeriod ||
+            item.normName != normCustom) {
+          continue;
+        }
+        bool isLessonHidden(int week) {
+          if (hiddenOriginKeys.isEmpty) return false;
+          final anchor = OriginAnchor(
+            courseUid: item.uid,
+            week: week,
+            day: e.day,
+            startPeriod: e.startPeriod,
+            endPeriod: e.endPeriod,
+          );
+          return hiddenOriginKeys.contains(anchor.key);
+        }
+
+        int? matchedWeek;
+        if (e.weeks.isEmpty) {
+          for (var w = 1; w <= maxWeek; w++) {
+            if (customWeekSet.contains(w) && !isLessonHidden(w)) {
+              matchedWeek = w;
+              break;
+            }
+          }
+        } else {
+          for (final w in e.weeks) {
+            if (w >= 1 &&
+                w <= maxWeek &&
+                customWeekSet.contains(w) &&
+                !isLessonHidden(w)) {
+              matchedWeek = w;
+              break;
+            }
+          }
+        }
+        if (matchedWeek != null) {
+          matchedRemote = LessonSnapshot(
+            week: matchedWeek,
+            day: e.day,
+            startPeriod: e.startPeriod,
+            endPeriod: e.endPeriod,
+            name: e.name,
+            teacher: e.teacher?.trim() ?? '',
+            location: e.location?.trim() ?? '',
+          );
           break;
         }
       }

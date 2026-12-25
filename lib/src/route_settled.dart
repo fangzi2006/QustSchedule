@@ -478,6 +478,22 @@ bool isRouteInteractive(ModalRoute<dynamic>? route) {
   return true;
 }
 
+/// 判断 [route] 是否已被上层新路由或弹窗覆盖（自身退场 pop 不视为被覆盖）。
+bool isRouteCovered(ModalRoute<dynamic>? route) {
+  if (route == null) return false;
+  final animStatus = route.animation?.status;
+  if (animStatus == AnimationStatus.reverse ||
+      animStatus == AnimationStatus.dismissed) {
+    return false;
+  }
+  final secondaryStatus = route.secondaryAnimation?.status;
+  if (secondaryStatus == AnimationStatus.forward ||
+      secondaryStatus == AnimationStatus.completed) {
+    return true;
+  }
+  return !route.isCurrent && route.isActive;
+}
+
 /// 当前是否正处于框架构建/持久回调阶段（避免在 build 期同步修改 Overlay 或状态）。
 ///
 /// debug 与 release 统一基于 [SchedulerPhase.persistentCallbacks] 判断，

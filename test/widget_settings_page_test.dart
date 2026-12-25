@@ -25,7 +25,6 @@ import 'package:qustschedule/src/widget_service.dart';
 import 'package:qustschedule/src/widget_style.dart';
 import 'package:qustschedule/theme/app_theme.dart';
 import 'package:qustschedule/widgets/desktop_widget_preview.dart';
-import 'package:qustschedule/widgets/page_skeleton.dart';
 import 'package:zf_academic/zf_academic_io.dart';
 
 import 'support/fake_backend.dart';
@@ -1640,7 +1639,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 60));
 
       // 首帧即直出预览舞台（零骨架、零主线程同步 buildSnapshot），并在后台启动 1 次快照计算。
-      expect(find.byType(PreviewSettingsTransitionPlaceholder), findsNothing);
+      expect(find.byType(DesktopWidgetPreview), findsOneWidget);
       expect(widgetService.syncBuildCalls, 0);
       expect(widgetService.captureInputCalls, 1);
 

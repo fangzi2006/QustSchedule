@@ -158,6 +158,9 @@ class TermScheduleController extends ChangeNotifier {
     if (_disposed) return;
     final schoolChanged =
         _schoolBaseUrl.isNotEmpty && !sameSchool(_schoolBaseUrl, schoolBaseUrl);
+    if (schoolChanged) {
+      clearForSchoolReset();
+    }
     _schoolBaseUrl = schoolBaseUrl;
     _currentScheduleTermId = currentTermId;
     _currentSchedule = currentSchedule;
@@ -165,7 +168,6 @@ class TermScheduleController extends ChangeNotifier {
       _knownTerms = terms;
     }
     if (schoolChanged) {
-      clearForSchoolReset();
       return;
     }
     // 若页面正停在主课表当前学期且之前尚未有数据，顺带同步内存主课表。
@@ -176,6 +178,7 @@ class TermScheduleController extends ChangeNotifier {
         !_loading) {
       _loadedTermId = currentTermId;
       _schedule = currentSchedule;
+      _fetchedAt = null;
       _error = null;
       _needsRelogin = false;
       notifyListeners();
@@ -200,6 +203,7 @@ class TermScheduleController extends ChangeNotifier {
       _selectedTermId = target;
       _loadedTermId = target;
       _schedule = mainSchedule;
+      _fetchedAt = null;
       _loading = false;
       _error = null;
       _needsRelogin = false;
@@ -286,6 +290,7 @@ class TermScheduleController extends ChangeNotifier {
       if (mainSchedule != null && mainSchedule.termId == termId) {
         _loadedTermId = termId;
         _schedule = mainSchedule;
+        _fetchedAt = null;
         _loading = false;
         notifyListeners();
         return;
@@ -360,19 +365,11 @@ class TermScheduleController extends ChangeNotifier {
         fetchedTermsNotifier.value = cachedTerms;
       }
       notifyListeners();
-    } on AcademicError catch (err) {
-      if (_disposed || epoch != _resetEpoch || seq != _loadSeq) return;
-      _loading = false;
-      _needsRelogin =
-          err.code == ErrorCode.sessionExpired ||
-          err.code == ErrorCode.invalidCredentials;
-      _error = HintNoticeController.humanizeError(err);
-      notifyListeners();
     } catch (err) {
       if (_disposed || epoch != _resetEpoch || seq != _loadSeq) return;
       _loading = false;
-      _needsRelogin = false;
-      _error = '$err';
+      _needsRelogin = HintNoticeController.isReloginRequired(err);
+      _error = HintNoticeController.describeError(err);
       notifyListeners();
     }
   }
@@ -391,6 +388,7 @@ class TermScheduleController extends ChangeNotifier {
     _resetEpoch++;
     _loadSeq++;
     _termsFlight = null;
+    _schoolBaseUrl = '';
     _selectedTermId = '';
     _loadedTermId = '';
     _schedule = null;

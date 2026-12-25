@@ -16,12 +16,11 @@ import 'package:zf_academic/zf_academic.dart';
 import '../src/academic_service.dart';
 import '../src/app_model.dart';
 import '../src/term_calendar.dart';
-import '../src/term_selector_helper.dart';
 import '../theme/app_theme.dart';
-import '../widgets/app_menu.dart';
 import '../widgets/floating_dock.dart';
 import '../widgets/status_popup.dart';
 import '../widgets/tactile_button.dart';
+import '../widgets/term_selector_button.dart';
 
 class AcademicPage extends StatefulWidget {
   const AcademicPage({
@@ -66,6 +65,7 @@ class _AcademicPageState extends State<AcademicPage> {
   bool get _isEffectivelyActive => _isTabActive && _tickersEnabled;
 
   late Listenable _pageListenable;
+  late Listenable _popupListenable;
 
   @override
   void initState() {
@@ -73,6 +73,11 @@ class _AcademicPageState extends State<AcademicPage> {
     _pageListenable = Listenable.merge(<Listenable>[
       model.academic,
       model.scheduleState,
+    ]);
+    _popupListenable = Listenable.merge(<Listenable>[
+      model.hints,
+      model.routeNotifier,
+      model.academic,
     ]);
     _lifecycle = AppLifecycleListener(
       onShow: _onAppForeground,
@@ -105,6 +110,11 @@ class _AcademicPageState extends State<AcademicPage> {
       _pageListenable = Listenable.merge(<Listenable>[
         model.academic,
         model.scheduleState,
+      ]);
+      _popupListenable = Listenable.merge(<Listenable>[
+        model.hints,
+        model.routeNotifier,
+        model.academic,
       ]);
     }
     if (oldWidget.isActiveListenable != widget.isActiveListenable) {
@@ -233,7 +243,7 @@ class _AcademicPageState extends State<AcademicPage> {
           appBar: TactileAppBar(
             title: const Text('学业概览'),
             actions: <Widget>[
-              _TermSelectorButton(
+              TermSelectorButton(
                 currentTermId: currentTermId,
                 terms: terms,
                 studentId: model.session.studentId,
@@ -320,11 +330,7 @@ class _AcademicPageState extends State<AcademicPage> {
                 top: 6,
                 right: 10,
                 child: ListenableBuilder(
-                  listenable: Listenable.merge(<Listenable>[
-                    model.hints,
-                    model.routeNotifier,
-                    model.academic,
-                  ]),
+                  listenable: _popupListenable,
                   builder: (context, _) =>
                       StatusPopup(model: model, scope: HintScope.academic),
                 ),
@@ -365,140 +371,6 @@ class _SectionHeader extends StatelessWidget {
           ),
         ],
       ],
-    );
-  }
-}
-
-class _TermSelectorButton extends StatelessWidget {
-  const _TermSelectorButton({
-    required this.currentTermId,
-    required this.terms,
-    required this.studentId,
-    this.serverCurrentTermId,
-    required this.onSelected,
-  });
-
-  final String currentTermId;
-  final List<Term> terms;
-  final String studentId;
-  final String? serverCurrentTermId;
-  final ValueChanged<String> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-
-    final enrollmentYear = parseEnrollmentYear(studentId);
-    final displayLabel = _displayLabelOf(currentTermId, enrollmentYear);
-
-    return TactileSurfaceButton(
-      minSize: const Size(0, 36),
-      borderRadius: BorderRadius.circular(18),
-      padding: const EdgeInsetsDirectional.fromSTEB(14, 0, 8, 0),
-      onMenuOpen: (anchorContext, dragPointer) =>
-          _openMenu(anchorContext, enrollmentYear, dragPointer: dragPointer),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Text(
-            displayLabel,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              fontWeight: FontWeight.w600,
-              color: scheme.primary,
-            ),
-          ),
-          const SizedBox(width: 2),
-          Icon(Icons.arrow_drop_down_rounded, size: 20, color: scheme.primary),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _openMenu(
-    BuildContext anchorContext,
-    int? enrollmentYear, {
-    int? dragPointer,
-  }) async {
-    final theme = Theme.of(anchorContext);
-    final scheme = theme.colorScheme;
-
-    final filtered = filterTerms(
-      terms: terms,
-      studentId: studentId,
-      enrollmentYear: enrollmentYear,
-      currentTermId: currentTermId,
-      serverCurrentTermId: serverCurrentTermId,
-    );
-
-    if (filtered.isEmpty) {
-      await showAppMenu<String>(
-        context: anchorContext,
-        anchorRadius: 18,
-        dragPointer: dragPointer,
-        items: const <AppMenuItem<String>>[
-          AppMenuItem<String>(value: '', label: '暂无可选项', enabled: false),
-        ],
-        onSelected: (_) {},
-      );
-      return;
-    }
-
-    final menuItems = <AppMenuItem<String>>[
-      for (final term in filtered)
-        AppMenuItem<String>(
-          value: term.id,
-          label: formatTermPrimaryLabel(
-            term: term,
-            enrollmentYear: enrollmentYear,
-          ),
-          selected: term.id == currentTermId,
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Text(
-                term.id,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: term.id == currentTermId
-                      ? scheme.primary
-                      : theme.hintColor,
-                  fontWeight: term.id == currentTermId
-                      ? FontWeight.w600
-                      : FontWeight.normal,
-                ),
-              ),
-              const SizedBox(width: 8),
-              if (term.id == currentTermId)
-                Icon(Icons.check_rounded, size: 16, color: scheme.primary)
-              else
-                const SizedBox(width: 16),
-            ],
-          ),
-        ),
-    ];
-
-    await showAppMenu<String>(
-      context: anchorContext,
-      maxHeight: 260,
-      anchorRadius: 18,
-      dragPointer: dragPointer,
-      items: menuItems,
-      onSelected: onSelected,
-    );
-  }
-
-  String _displayLabelOf(String termId, int? enrollmentYear) {
-    if (termId.isEmpty) return '选择学期';
-    for (final t in terms) {
-      if (t.id == termId) {
-        return formatTermPrimaryLabel(term: t, enrollmentYear: enrollmentYear);
-      }
-    }
-    return formatTermPrimaryLabelById(
-      termId: termId,
-      studentId: studentId,
-      enrollmentYear: enrollmentYear,
     );
   }
 }
@@ -1325,6 +1197,18 @@ class _CardSegmentShape extends OutlinedBorder {
     radius: radius * t,
     side: side.scale(t),
   );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _CardSegmentShape &&
+          other.isFirst == isFirst &&
+          other.isLast == isLast &&
+          other.radius == radius &&
+          other.side == side;
+
+  @override
+  int get hashCode => Object.hash(isFirst, isLast, radius, side);
 }
 
 class _GpaStatsCard extends StatelessWidget {

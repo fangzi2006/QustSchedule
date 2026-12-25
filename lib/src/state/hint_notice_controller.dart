@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io' show SocketException;
 
 import 'package:flutter/foundation.dart';
 import 'package:zf_academic/zf_academic.dart';
@@ -270,6 +271,35 @@ class HintNoticeController extends ChangeNotifier {
           break;
       }
     }
+  }
+
+  /// 判断异常是否属于需要用户重新登录的认证失效错误。
+  static bool isReloginRequired(Object error) =>
+      error is AcademicError &&
+      (error.code == ErrorCode.sessionExpired ||
+          error.code == ErrorCode.invalidCredentials);
+
+  /// 将任意异常（[AcademicError] 或底层网络/超时异常）转换为可读提示文案。
+  static String describeError(Object error, {String? fallback}) {
+    if (error is AcademicError) {
+      return humanizeError(error);
+    }
+    if (error is TimeoutException) {
+      return '网络请求超时，请检查网络后重试';
+    }
+    if (error is SocketException) {
+      return '无法连接教务网，请检查网络或连接校园网后重试';
+    }
+    final errStr = error.toString();
+    if (errStr.contains('SocketException') ||
+        errStr.contains('Connection refused') ||
+        errStr.contains('Network is unreachable')) {
+      return '无法连接教务网，请检查网络或连接校园网后重试';
+    }
+    if (errStr.contains('TimeoutException') || errStr.contains('timed out')) {
+      return '网络请求超时，请检查网络后重试';
+    }
+    return fallback ?? errStr;
   }
 
   /// 错误码 → 用户能懂的话。新增错误码时必须在这里补分支。

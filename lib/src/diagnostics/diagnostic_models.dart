@@ -101,7 +101,7 @@ final class HealthCheckItem {
 // ---------------------------------------------------------------------------
 
 final RegExp _sensitivePairRegex = RegExp(
-  r'(password|passwd|pwd|mm|jsessionid|csrftoken|token|secret|cookie|set-cookie)\s*([:=])\s*["\x27]?([^"\x27\s;&,}\]]+)',
+  r'(?<![A-Za-z0-9_:])(password|passwd|pwd|mm|jsessionid|csrftoken|token|secret|cookie|set-cookie)(["\x27]?)\s*([:=])\s*(["\x27]?)([^"\x27\s;&,}\]]+)',
   caseSensitive: false,
 );
 
@@ -136,7 +136,88 @@ String redactSensitiveText(String text) {
   if (text.isEmpty) return text;
   return text.replaceAllMapped(
     _sensitivePairRegex,
-    (m) => '${m.group(1) ?? ''}${m.group(2) ?? '='}[REDACTED]',
+    (m) =>
+        '${m.group(1) ?? ''}${m.group(2) ?? ''}${m.group(3) ?? '='}${m.group(4) ?? ''}[REDACTED]',
+  );
+}
+
+List<String> _prepareIdentifiers(Iterable<String> raw, int minLength) {
+  final result =
+      raw
+          .map((e) => e.trim())
+          .where((e) => e.length >= minLength)
+          .toSet()
+          .toList()
+        ..sort((a, b) => b.length.compareTo(a.length));
+  return result;
+}
+
+String _redactPreparedPersonalIdentifiers(
+  String text,
+  List<String> sortedIds,
+  List<String> sortedNames,
+) {
+  var result = redactSensitiveText(text);
+  if (result.isEmpty) return result;
+  for (final id in sortedIds) {
+    result = result.replaceAll(id, redactStudentId(id));
+  }
+  for (final name in sortedNames) {
+    result = result.replaceAll(name, redactStudentName(name));
+  }
+  return result;
+}
+
+/// 在 [redactSensitiveText] 基础上进一步将已知学号与真实姓名替换为脱敏掩码。
+String redactPersonalIdentifiers(
+  String text, {
+  Iterable<String> studentIds = const <String>[],
+  Iterable<String> studentNames = const <String>[],
+}) {
+  return _redactPreparedPersonalIdentifiers(
+    text,
+    _prepareIdentifiers(studentIds, 3),
+    _prepareIdentifiers(studentNames, 2),
+  );
+}
+
+Object? _redactPersonalInJsonPrepared(
+  Object? value,
+  List<String> sortedIds,
+  List<String> sortedNames,
+) {
+  if (value is String) {
+    return _redactPreparedPersonalIdentifiers(value, sortedIds, sortedNames);
+  }
+  if (value is Map) {
+    return <String, Object?>{
+      for (final e in value.entries)
+        '${e.key}': _redactPersonalInJsonPrepared(
+          e.value,
+          sortedIds,
+          sortedNames,
+        ),
+    };
+  }
+  if (value is List) {
+    return <Object?>[
+      for (final item in value)
+        _redactPersonalInJsonPrepared(item, sortedIds, sortedNames),
+    ];
+  }
+  return value;
+}
+
+/// 递归对 JSON 结构中的字符串值应用个人学号/姓名与敏感凭据脱敏。
+Object? redactPersonalInJson(
+  Object? value, {
+  Iterable<String> studentIds = const <String>[],
+  Iterable<String> studentNames = const <String>[],
+}) {
+  return _redactPersonalInJsonPrepared(
+    value,
+    _prepareIdentifiers(studentIds, 3),
+    _prepareIdentifiers(studentNames, 2),
   );
 }
 

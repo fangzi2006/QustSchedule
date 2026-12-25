@@ -593,6 +593,19 @@ class UpdateFlowController extends ChangeNotifier {
         _requestCloseEvent++;
       }
       return true;
+    } on FileSystemException catch (e) {
+      if (_disposed || epoch != _downloadEpoch) return false;
+      // 仅当异常指向已下载安装包本身（或测试桩未携带 path）时才判定为安装包被系统清理；
+      // Windows 便携版写入权限不足 / 解压完整性失败的 FileSystemException 保留原始报错且不清空已下载包。
+      final missingPackage = e.path == null || e.path == file.path;
+      if (missingPackage) {
+        _downloadedFile = null;
+        _stage = UpdateFlowStage.error;
+        _errorMessage = '安装包文件已被系统清理，请重新下载';
+      } else {
+        _errorMessage = e.message.isNotEmpty ? e.message : '唤起系统安装器失败: $e';
+      }
+      return false;
     } catch (e) {
       if (_disposed || epoch != _downloadEpoch) return false;
       _errorMessage = '唤起系统安装器失败: $e';

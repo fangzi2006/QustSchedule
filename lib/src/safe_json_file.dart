@@ -348,3 +348,183 @@ class SafeJsonFile {
     } catch (_) {}
   }
 }
+
+/// 按学期分桶持久化 JSON 的共享读穿缓存存储（带 epoch 防清空复活与单飞读盘去重）。
+///
+/// 供 `FileExamCache`、`FileGradesCache` 与 `FileTermScheduleCache` 共用：
+/// - 同会话内多次按学期读取最多 1 次读盘 + `jsonDecode`；
+/// - 并发 `load()` 共享同一次 `_loadFlight`；
+/// - `clear()` 递增 `_cacheEpoch`，阻断在途 `load()`/`updateRawTerm()` 回填已删数据；
+/// - 可选按 [scopeField] + [scopeMatcher] 校验学校归属。
+class TermJsonFileStore {
+  TermJsonFileStore(File file, {this.scopeField, this.scopeMatcher})
+    : _store = SafeJsonFile(file);
+
+  final SafeJsonFile _store;
+  final String? scopeField;
+  final bool Function(String savedScope, String requestedScope)? scopeMatcher;
+
+  int _cacheEpoch = 0;
+  int _writeSeq = 0;
+  bool _loadedRoot = false;
+  Future<void>? _loadFlight;
+  String _cachedScope = '';
+  Map<String, Map<String, dynamic>> _cachedRawTerms =
+      <String, Map<String, dynamic>>{};
+
+  /// 仅供测试观测真实磁盘读取次数。
+  int debugDiskReadCount = 0;
+
+  bool _isValidRoot(Object? decoded) {
+    if (decoded is! Map<String, dynamic>) return false;
+    if (decoded['terms'] is! Map<String, dynamic>) return false;
+    final field = scopeField;
+    if (field != null && decoded[field] is! String) return false;
+    return true;
+  }
+
+  bool _scopeMatches(String saved, String requested) {
+    if (saved.isEmpty || requested.isEmpty) return false;
+    return scopeMatcher?.call(saved, requested) ?? saved == requested;
+  }
+
+  Future<void> _ensureRootLoaded() {
+    if (_loadedRoot) return Future<void>.value();
+    final active = _loadFlight;
+    if (active != null) return active;
+    final epoch = _cacheEpoch;
+    debugDiskReadCount++;
+    late final Future<void> flight;
+    flight = _loadRoot(epoch).whenComplete(() {
+      if (identical(_loadFlight, flight)) {
+        _loadFlight = null;
+      }
+    });
+    _loadFlight = flight;
+    return flight;
+  }
+
+  Future<void> _loadRoot(int epoch) async {
+    final writeSeqAtStart = _writeSeq;
+    final res = await _store.readJson(isValid: _isValidRoot);
+    if (epoch != _cacheEpoch) return;
+    final decoded = res.data;
+    if (decoded is! Map<String, dynamic>) {
+      if (res.hadUnrecoverableCorruption) {
+        if (writeSeqAtStart != _writeSeq) return;
+        await clear();
+      } else if (!_loadedRoot && writeSeqAtStart == _writeSeq) {
+        _cachedScope = '';
+        _cachedRawTerms = <String, Map<String, dynamic>>{};
+        _loadedRoot = true;
+      }
+      return;
+    }
+    if (_loadedRoot) return;
+    final field = scopeField;
+    final savedScope = field == null ? '' : ((decoded[field] as String?) ?? '');
+    final rawTerms = decoded['terms'];
+    final nextTerms = <String, Map<String, dynamic>>{};
+    if (rawTerms is Map<String, dynamic>) {
+      rawTerms.forEach((key, value) {
+        if (value is Map<String, dynamic>) {
+          nextTerms[key] = value;
+        }
+      });
+    }
+    _cachedScope = savedScope;
+    _cachedRawTerms = nextTerms;
+    _loadedRoot = true;
+  }
+
+  Future<({String scope, Map<String, dynamic>? raw})> loadRaw(
+    String termId, {
+    String? scope,
+  }) async {
+    if (termId.isEmpty) return (scope: '', raw: null);
+    try {
+      await _ensureRootLoaded();
+      if (scope != null && !_scopeMatches(_cachedScope, scope)) {
+        return (scope: '', raw: null);
+      }
+      return (scope: _cachedScope, raw: _cachedRawTerms[termId]);
+    } catch (_) {
+      return (scope: '', raw: null);
+    }
+  }
+
+  Future<Map<String, Map<String, dynamic>>> loadAllRaw({String? scope}) async {
+    try {
+      await _ensureRootLoaded();
+      if (scope != null && !_scopeMatches(_cachedScope, scope)) {
+        return const <String, Map<String, dynamic>>{};
+      }
+      return Map<String, Map<String, dynamic>>.of(_cachedRawTerms);
+    } catch (_) {
+      return const <String, Map<String, dynamic>>{};
+    }
+  }
+
+  Future<void> updateRawTerm(
+    String termId,
+    Map<String, dynamic> Function(Map<String, dynamic>? existing) buildNext, {
+    String? scope,
+  }) async {
+    if (termId.isEmpty) return;
+    final epoch = _cacheEpoch;
+    // 在进入磁盘队列前即推进 _writeSeq，阻止并行的损坏读盘分支事后调用 clear() 误删新写入数据。
+    var writeSeq = ++_writeSeq;
+    Map<String, Map<String, dynamic>>? writtenTerms;
+    final writtenScope = scope ?? '';
+    try {
+      await _store.updateJson(
+        isValid: _isValidRoot,
+        transform: (current) {
+          final terms = <String, Map<String, dynamic>>{};
+          if (current is Map<String, dynamic>) {
+            final field = scopeField;
+            final savedScope = field == null
+                ? ''
+                : ((current[field] as String?) ?? '');
+            final keepExisting =
+                field == null ||
+                scope == null ||
+                _scopeMatches(savedScope, scope);
+            final rawTerms = current['terms'];
+            if (keepExisting && rawTerms is Map<String, dynamic>) {
+              rawTerms.forEach((key, value) {
+                if (value is Map<String, dynamic>) {
+                  terms[key] = value;
+                }
+              });
+            }
+          }
+          terms[termId] = buildNext(terms[termId]);
+          writeSeq = ++_writeSeq;
+          writtenTerms = terms;
+          return <String, Object?>{
+            ?scopeField: writtenScope,
+            'updatedAt': DateTime.now().toIso8601String(),
+            'terms': terms,
+          };
+        },
+      );
+      if (writtenTerms != null &&
+          epoch == _cacheEpoch &&
+          writeSeq == _writeSeq) {
+        _cachedScope = writtenScope;
+        _cachedRawTerms = writtenTerms!;
+        _loadedRoot = true;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> clear() async {
+    _cacheEpoch++;
+    _loadFlight = null;
+    _loadedRoot = true;
+    _cachedScope = '';
+    _cachedRawTerms = <String, Map<String, dynamic>>{};
+    await _store.clear();
+  }
+}

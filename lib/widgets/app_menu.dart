@@ -16,16 +16,12 @@
 ///     对等半径 `RRect` 使用常量 `MaskFilter.blur`（Impeller/Skia 单 pass 解析式着色器，零逐帧重光栅化），并最小化 [OpacityLayer]。
 library;
 
-import 'dart:async' show Completer, Timer, unawaited;
+import 'dart:async' show Completer, Timer;
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/foundation.dart'
-    show
-        TargetPlatform,
-        ValueListenable,
-        defaultTargetPlatform,
-        visibleForTesting;
+    show ValueListenable, visibleForTesting;
 import 'package:flutter/gestures.dart'
     show GestureBinding, PointerDeviceKind, kPrimaryButton;
 import 'package:flutter/material.dart';
@@ -48,11 +44,11 @@ import 'package:flutter/rendering.dart'
         RenderShiftedBox,
         TransformLayer;
 import 'package:flutter/scheduler.dart' show Ticker;
-import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../src/route_settled.dart'
     show
         RouteActivitySubscription,
+        isRouteCovered,
         isRouteInteractive,
         isWidgetInBuildPhase,
         peekModalRoute;
@@ -63,6 +59,8 @@ import 'interaction_scope.dart'
         MenuAnchorHandle,
         PageInteractionController,
         PageInteractionScope;
+import 'motion_primitives.dart'
+    show MutableDoubleAnimation, rubberBandDelta, triggerSelectionHaptic;
 import 'tactile_button.dart' show TactileSurfaceButton;
 
 /// 一项菜单。
@@ -114,21 +112,6 @@ class AppMenuItem<T> {
 /// 判断 [route] 当前是否处于允许展开/保持锚定菜单的前台活跃状态。
 bool isRouteActiveForAppMenu(ModalRoute<dynamic>? route) =>
     isRouteInteractive(route);
-
-bool _isRouteCoveredByAnotherRoute(ModalRoute<dynamic>? route) {
-  if (route == null) return false;
-  final animStatus = route.animation?.status;
-  if (animStatus == AnimationStatus.reverse ||
-      animStatus == AnimationStatus.dismissed) {
-    return false;
-  }
-  final secondaryStatus = route.secondaryAnimation?.status;
-  if (secondaryStatus == AnimationStatus.forward ||
-      secondaryStatus == AnimationStatus.completed) {
-    return true;
-  }
-  return !route.isCurrent && route.isActive;
-}
 
 bool _isInBuildPhase() => isWidgetInBuildPhase();
 
@@ -735,7 +718,7 @@ class _MenuSession {
     if (cleaned) return;
     if (closing && allowConcurrentClose) return;
     final defer = _isInBuildPhase();
-    final covered = _isRouteCoveredByAnotherRoute(modalRoute);
+    final covered = isRouteCovered(modalRoute);
     if (!isRouteActiveForAppMenu(modalRoute)) {
       dismiss(immediate: covered, deferHostCleanup: defer);
     }
@@ -857,32 +840,6 @@ class _MenuSession {
 
 class _SimpleChangeNotifier extends ChangeNotifier {
   void notify() => notifyListeners();
-}
-
-class _MutableDoubleAnimation extends Animation<double>
-    with
-        AnimationEagerListenerMixin,
-        AnimationLocalListenersMixin,
-        AnimationLocalStatusListenersMixin {
-  _MutableDoubleAnimation(this._value);
-
-  double _value;
-
-  @override
-  double get value => _value;
-
-  @override
-  AnimationStatus get status => _value <= 0.0
-      ? AnimationStatus.dismissed
-      : _value >= 1.0
-      ? AnimationStatus.completed
-      : AnimationStatus.forward;
-
-  void setValue(double next) {
-    if (_value == next) return;
-    _value = next;
-    notifyListeners();
-  }
 }
 
 class _SpringChannel {
@@ -1087,9 +1044,7 @@ class _MenuMotionEngine {
   final _SimpleChangeNotifier cardSignal = _SimpleChangeNotifier();
   final _SimpleChangeNotifier pillSignal = _SimpleChangeNotifier();
   final ValueNotifier<bool> pillVisible = ValueNotifier<bool>(false);
-  final _MutableDoubleAnimation submenuArrowTurns = _MutableDoubleAnimation(
-    0.0,
-  );
+  final MutableDoubleAnimation submenuArrowTurns = MutableDoubleAnimation(0.0);
 
   Ticker? _ticker;
   Duration _lastElapsed = Duration.zero;
@@ -2049,12 +2004,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
     });
   }
 
-  void _hapticTick() {
-    if (defaultTargetPlatform == TargetPlatform.android ||
-        defaultTargetPlatform == TargetPlatform.iOS) {
-      unawaited(HapticFeedback.selectionClick());
-    }
-  }
+  void _hapticTick() => triggerSelectionHaptic();
 
   Offset? _toMenuLocal(
     Offset globalPosition, {
@@ -2133,11 +2083,6 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
       return i;
     }
     return null;
-  }
-
-  static double _rubberDelta(double delta, double maxPull) {
-    if (delta == 0) return 0;
-    return delta.sign * maxPull * (1.0 - math.exp(-delta.abs() / 48.0));
   }
 
   void _updateHoverState(int? nextIndex, {required bool hapticOnSwitch}) {
@@ -2335,7 +2280,10 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
         ? local.dy
         : (local.dy > menuSize.height ? local.dy - menuSize.height : 0.0);
     _engine.setRubberDirect(
-      Offset(_rubberDelta(ox, 8.0), _rubberDelta(oy, 10.0)),
+      Offset(
+        rubberBandDelta(ox, 8.0, resistance: 48.0),
+        rubberBandDelta(oy, 10.0, resistance: 48.0),
+      ),
     );
     _engine.setPressLift(1.0);
   }

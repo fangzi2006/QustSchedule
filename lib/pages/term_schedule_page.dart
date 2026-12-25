@@ -32,6 +32,7 @@ import '../widgets/course_editor_sheet.dart' show SchedulePillSwitch;
 import '../widgets/course_tile.dart';
 import '../widgets/schedule_grid_shared.dart';
 import '../widgets/tactile_button.dart';
+import '../widgets/term_selector_button.dart';
 import '../widgets/week_pager.dart';
 
 /// 查看其他学期课表时默认向后开放的未来常规学期数（1 学年 = 2 学期）。
@@ -280,12 +281,18 @@ class _TermSchedulePageState extends State<TermSchedulePage>
             return TactileAppBar(
               leading: const TactileBackButton(),
               title: Center(
-                child: _OtherTermSelectorButton(
+                child: TermSelectorButton(
+                  buttonKey: const ValueKey<String>('term-schedule-selector'),
                   currentTermId: selectedTermId,
                   mainScheduleTermId: _controller.currentScheduleTermId,
                   terms: terms,
                   studentId: model.session.studentId,
                   serverCurrentTermId: serverCurrentTermId,
+                  futureSemesters: kOtherTermFutureSemesters,
+                  showStatusTags: true,
+                  centerHorizontally: true,
+                  maxMenuHeight: 300,
+                  ellipsisOverflow: true,
                   now: now,
                   onSelected: _onSelectTerm,
                 ),
@@ -443,6 +450,7 @@ class _TermSchedulePageState extends State<TermSchedulePage>
       onCourseDragDelta: (dxFraction) => _onViewDragDelta(-dxFraction),
       onCourseDragEnd: (vx) => _onViewDragEnd(pixelVelocityX: vx),
       weekChild: weekPager,
+      coursesCacheKey: schedule,
       coursesBuilder: (context) => _TermCourseListView(
         key: ValueKey<String>('term-course-list:${schedule.termId}'),
         summary: _controller.courseSummary,
@@ -474,6 +482,7 @@ class _TermDualViewPager extends StatefulWidget {
     required this.onCourseDragDelta,
     required this.onCourseDragEnd,
     required this.weekChild,
+    required this.coursesCacheKey,
     required this.coursesBuilder,
   });
 
@@ -484,6 +493,7 @@ class _TermDualViewPager extends StatefulWidget {
   final ValueChanged<double> onCourseDragDelta;
   final ValueChanged<double> onCourseDragEnd;
   final Widget weekChild;
+  final Object coursesCacheKey;
   final WidgetBuilder coursesBuilder;
 
   @override
@@ -493,6 +503,7 @@ class _TermDualViewPager extends StatefulWidget {
 class _TermDualViewPagerState extends State<_TermDualViewPager> {
   late bool _coursesMounted;
   bool _isAnimating = false;
+  Widget? _cachedCoursesChild;
 
   @override
   void initState() {
@@ -509,6 +520,9 @@ class _TermDualViewPagerState extends State<_TermDualViewPager> {
   @override
   void didUpdateWidget(covariant _TermDualViewPager oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.coursesCacheKey != widget.coursesCacheKey) {
+      _cachedCoursesChild = null;
+    }
     if (oldWidget.viewMode != widget.viewMode) {
       oldWidget.viewMode.removeListener(_onStateChanged);
       widget.viewMode.addListener(_onStateChanged);
@@ -578,8 +592,8 @@ class _TermDualViewPagerState extends State<_TermDualViewPager> {
 
     Widget? coursesLayer;
     if (_coursesMounted) {
-      Widget coursesBody = widget.coursesBuilder(context);
-      coursesBody = RawGestureDetector(
+      final cachedBody = _cachedCoursesChild ??= widget.coursesBuilder(context);
+      final coursesBody = RawGestureDetector(
         behavior: HitTestBehavior.translucent,
         gestures: <Type, GestureRecognizerFactory>{
           HorizontalDragGestureRecognizer:
@@ -603,7 +617,7 @@ class _TermDualViewPagerState extends State<_TermDualViewPager> {
                 },
               ),
         },
-        child: coursesBody,
+        child: cachedBody,
       );
       coursesLayer = RepaintBoundary(
         child: Offstage(
@@ -638,237 +652,6 @@ class _TermDualViewPagerState extends State<_TermDualViewPager> {
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 顶部学期选择器（支持未来学期 + 当前/未来轻徽章）
-// ---------------------------------------------------------------------------
-
-class _OtherTermSelectorButton extends StatelessWidget {
-  const _OtherTermSelectorButton({
-    required this.currentTermId,
-    required this.mainScheduleTermId,
-    required this.terms,
-    required this.studentId,
-    required this.serverCurrentTermId,
-    required this.now,
-    required this.onSelected,
-  });
-
-  final String currentTermId;
-  final String mainScheduleTermId;
-  final List<Term> terms;
-  final String studentId;
-  final String? serverCurrentTermId;
-  final DateTime now;
-  final ValueChanged<String> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final enrollmentYear = parseEnrollmentYear(studentId, now: now);
-    final displayLabel = _displayLabelOf(currentTermId, enrollmentYear);
-
-    return TactileSurfaceButton(
-      key: const ValueKey<String>('term-schedule-selector'),
-      minSize: const Size(0, 36),
-      borderRadius: BorderRadius.circular(18),
-      padding: const EdgeInsetsDirectional.fromSTEB(14, 0, 8, 0),
-      onMenuOpen: (anchorContext, dragPointer) =>
-          _openMenu(anchorContext, enrollmentYear, dragPointer: dragPointer),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Flexible(
-            child: Text(
-              displayLabel,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-                color: scheme.primary,
-              ),
-            ),
-          ),
-          const SizedBox(width: 2),
-          Icon(Icons.arrow_drop_down_rounded, size: 20, color: scheme.primary),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _openMenu(
-    BuildContext anchorContext,
-    int? enrollmentYear, {
-    int? dragPointer,
-  }) async {
-    final theme = Theme.of(anchorContext);
-    final scheme = theme.colorScheme;
-    final colors = AppColors.of(anchorContext);
-
-    final filtered = filterTerms(
-      terms: terms,
-      studentId: studentId,
-      enrollmentYear: enrollmentYear,
-      currentTermId: currentTermId,
-      serverCurrentTermId: serverCurrentTermId,
-      futureSemesters: kOtherTermFutureSemesters,
-      now: now,
-    );
-
-    if (filtered.isEmpty) {
-      await showAppMenu<String>(
-        context: anchorContext,
-        anchorRadius: 18,
-        centerHorizontally: true,
-        dragPointer: dragPointer,
-        items: const <AppMenuItem<String>>[
-          AppMenuItem<String>(value: '', label: '暂无可选项', enabled: false),
-        ],
-        onSelected: (_) {},
-      );
-      return;
-    }
-
-    final currentBaselineId =
-        (serverCurrentTermId != null && serverCurrentTermId!.isNotEmpty)
-        ? serverCurrentTermId!
-        : mainScheduleTermId;
-
-    final menuItems = <AppMenuItem<String>>[
-      for (final term in filtered)
-        _buildMenuItem(
-          term: term,
-          enrollmentYear: enrollmentYear,
-          currentBaselineId: currentBaselineId,
-          theme: theme,
-          scheme: scheme,
-          colors: colors,
-        ),
-    ];
-
-    await showAppMenu<String>(
-      context: anchorContext,
-      maxHeight: 300,
-      anchorRadius: 18,
-      centerHorizontally: true,
-      dragPointer: dragPointer,
-      items: menuItems,
-      onSelected: onSelected,
-    );
-  }
-
-  AppMenuItem<String> _buildMenuItem({
-    required Term term,
-    required int? enrollmentYear,
-    required String currentBaselineId,
-    required ThemeData theme,
-    required ColorScheme scheme,
-    required AppColors colors,
-  }) {
-    final selected = term.id == currentTermId;
-    final isCurrent =
-        currentBaselineId.isNotEmpty && term.id == currentBaselineId;
-    final isFuture =
-        !isCurrent &&
-        isFutureTerm(term, serverCurrentTermId: serverCurrentTermId, now: now);
-
-    Widget? badge;
-    if (isCurrent) {
-      badge = _TermStatusTag(
-        label: '当前',
-        background: scheme.primary.withValues(alpha: 0.12),
-        foreground: scheme.primary,
-      );
-    } else if (isFuture) {
-      badge = _TermStatusTag(
-        label: '未来',
-        background: colors.warningStrong.withValues(alpha: 0.12),
-        foreground: colors.warningStrong,
-      );
-    }
-
-    return AppMenuItem<String>(
-      value: term.id,
-      label: formatTermPrimaryLabel(
-        term: term,
-        enrollmentYear: enrollmentYear,
-        now: now,
-      ),
-      selected: selected,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          if (badge != null) ...<Widget>[badge, const SizedBox(width: 6)],
-          Text(
-            term.id,
-            style: TextStyle(
-              fontSize: 12,
-              color: selected ? scheme.primary : theme.hintColor,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-            ),
-          ),
-          const SizedBox(width: 8),
-          if (selected)
-            Icon(Icons.check_rounded, size: 16, color: scheme.primary)
-          else
-            const SizedBox(width: 16),
-        ],
-      ),
-    );
-  }
-
-  String _displayLabelOf(String termId, int? enrollmentYear) {
-    if (termId.isEmpty) return '选择学期';
-    for (final t in terms) {
-      if (t.id == termId) {
-        return formatTermPrimaryLabel(
-          term: t,
-          enrollmentYear: enrollmentYear,
-          now: now,
-        );
-      }
-    }
-    return formatTermPrimaryLabelById(
-      termId: termId,
-      studentId: studentId,
-      enrollmentYear: enrollmentYear,
-      now: now,
-    );
-  }
-}
-
-class _TermStatusTag extends StatelessWidget {
-  const _TermStatusTag({
-    required this.label,
-    required this.background,
-    required this.foreground,
-  });
-
-  final String label;
-  final Color background;
-  final Color foreground;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(AppRadius.micro),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 10,
-          height: 1.15,
-          fontWeight: FontWeight.w600,
-          color: foreground,
-        ),
       ),
     );
   }
@@ -1198,7 +981,6 @@ class _TermWeekPagerState extends State<_TermWeekPager> {
       0,
       widget.maxWeek - 1,
     );
-    _prewarmer.cancel();
     unawaited(_pagerController.animateToPage(targetPage));
   }
 
@@ -1356,6 +1138,43 @@ class _TermWeekViewState extends State<_TermWeekView> {
               );
               return LayoutBuilder(
                 builder: (context, constraints) {
+                  final clearHeight = math.max(
+                    0.0,
+                    constraints.maxHeight - bottomSafe,
+                  );
+                  final rowHeight = model.prefs.autoFitCellHeight
+                      ? computeAutoFitScheduleRowHeight(
+                          clearHeight,
+                          rows,
+                          minHeight: minCellHeight,
+                        )
+                      : model.prefs.cellHeight;
+                  widget.onGridMetricsChanged?.call(
+                    rowHeight,
+                    constraints.maxHeight,
+                  );
+                  final dayWidth =
+                      (constraints.maxWidth - kScheduleTimeColumnWidth) / 7;
+                  final styleSpec = CourseBlockStyleSpec.of(
+                    context,
+                    textScale: model.prefs.courseTextScale,
+                  );
+                  final captureSnapshot = widget.onLayoutSnapshot;
+                  if (captureSnapshot != null &&
+                      dayWidth > 0 &&
+                      rowHeight > 0 &&
+                      rows > 0) {
+                    captureSnapshot(
+                      CourseBlockLayoutSnapshot.fromStyleSpec(
+                        styleSpec,
+                        dayWidth: dayWidth,
+                        rowHeight: rowHeight,
+                        rows: rows,
+                        showTeacher: model.prefs.showTeacher,
+                        showLocation: model.prefs.showLocation,
+                      ),
+                    );
+                  }
                   if (resolved.items.isEmpty) {
                     return Center(
                       child: Padding(
@@ -1395,55 +1214,11 @@ class _TermWeekViewState extends State<_TermWeekView> {
                     );
                   }
 
-                  final clearHeight = math.max(
-                    0.0,
-                    constraints.maxHeight - bottomSafe,
-                  );
-                  final rowHeight = model.prefs.autoFitCellHeight
-                      ? computeAutoFitScheduleRowHeight(
-                          clearHeight,
-                          rows,
-                          minHeight: minCellHeight,
-                        )
-                      : model.prefs.cellHeight;
-                  widget.onGridMetricsChanged?.call(
-                    rowHeight,
-                    constraints.maxHeight,
-                  );
-                  final dayWidth =
-                      (constraints.maxWidth - kScheduleTimeColumnWidth) / 7;
-                  final styleSpec = CourseBlockStyleSpec.of(
-                    context,
-                    textScale: model.prefs.courseTextScale,
-                  );
                   final timeAxis = ScheduleTimeAxisSpec.of(
                     context,
                     sections: model.prefs.activeSections,
                     timetableVersion: model.prefs.timetableVersion,
                   );
-                  final captureSnapshot = widget.onLayoutSnapshot;
-                  if (captureSnapshot != null &&
-                      dayWidth > 0 &&
-                      rowHeight > 0 &&
-                      rows > 0) {
-                    captureSnapshot(
-                      CourseBlockLayoutSnapshot(
-                        baseTextStyle: styleSpec.baseTextStyle,
-                        boldText: styleSpec.boldText,
-                        textScaler: styleSpec.textScaler,
-                        textDirection: styleSpec.textDirection,
-                        locale: styleSpec.locale,
-                        dayWidth: dayWidth,
-                        rowHeight: rowHeight,
-                        rows: rows,
-                        showTeacher: model.prefs.showTeacher,
-                        showLocation: model.prefs.showLocation,
-                        textScale: model.prefs.courseTextScale,
-                        titleLayoutStyle: styleSpec.titleLayoutStyle,
-                        detailLayoutStyle: styleSpec.detailLayoutStyle,
-                      ),
-                    );
-                  }
                   final gridHeight = rows * rowHeight;
                   final hasRemarks = remarks.isNotEmpty;
                   final fitsViewport =
@@ -1536,25 +1311,9 @@ class _TermWeekViewState extends State<_TermWeekView> {
             coveredBottomInset: p.tuckBottom,
             onTap: () {
               if (p.coveredBelow.isNotEmpty) {
-                final scopedItems = <ResolvedCourseItem>[
-                  p.item,
-                  ...p.coveredBelow,
-                ];
-                final scopedCluster = OverlapCluster(
-                  clusterKey: p.cluster.clusterKey,
-                  day: p.cluster.day,
-                  startPeriod: scopedItems
-                      .map((e) => e.startPeriod)
-                      .reduce(math.min),
-                  endPeriod: scopedItems
-                      .map((e) => e.endPeriod)
-                      .reduce(math.max),
-                  items: scopedItems,
-                  pinnedItem: p.item,
-                );
                 showReadOnlyOverlapSheet(
                   context,
-                  cluster: scopedCluster,
+                  cluster: p.buildScopedOverlapCluster(),
                   onPick: (picked) => showEntryDetails(
                     context,
                     scheduleBlockEntryFromResolved(picked),

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../src/app_model.dart';
 import '../src/timetable.dart';
+import '../widgets/app_bottom_sheet.dart';
 import '../widgets/app_menu.dart';
 import '../widgets/tactile_button.dart';
 import '../widgets/time_wheel_picker.dart';
@@ -150,26 +151,13 @@ class TimetableListPage extends StatelessWidget {
     AppModel model,
     Timetable table,
   ) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppConfirmDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('删除作息表'),
-        content: Text('「${table.name}」将被删除，课表会改用其余表里生效日期最近的一张。'),
-        actions: <Widget>[
-          TactileActionButton(
-            variant: TactileActionVariant.text,
-            onPressed: () => Navigator.of(context).pop(false),
-            label: const Text('取消'),
-          ),
-          TactileActionButton(
-            variant: TactileActionVariant.filled,
-            onPressed: () => Navigator.of(context).pop(true),
-            label: const Text('删除'),
-          ),
-        ],
-      ),
+      title: '删除作息表',
+      content: '「${table.name}」将被删除，课表会改用其余表里生效日期最近的一张。',
+      confirmLabel: '删除',
     );
-    if (confirmed == true) {
+    if (confirmed) {
       await model.prefs.deleteTimetable(table.id);
     }
   }

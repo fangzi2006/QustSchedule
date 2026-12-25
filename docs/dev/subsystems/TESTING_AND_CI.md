@@ -14,7 +14,7 @@
 
 > 铁律：① 均在 `qustschedule/` 根目录执行；② 单次进程并发跑全量 `flutter test`（禁循环逐文件启动）；③ 新增用例按功能域归入现有测试文件。
 
-### 1.2 主工程测试套件（`test/*.dart`，32 文件）
+### 1.2 主工程测试套件（`test/*.dart`，35 文件）
 
 | 测试文件 | 层 | 守护契约 |
 | :--- | :---: | :--- |
@@ -69,7 +69,7 @@
 
 - **`test/support/fake_backend.dart`**：样本 `sampleSchedule([termId])`（含 `'电力电子技术'`）、`snapshotOf(baseUrl, {value})`、`sampleExams([termId])`（2 门）、`sampleGrades([termId])`（2 门）；`FakeBackend implements ScheduleBackend`；`FakeSessionRepository` & `FakeScheduleCache`；快捷异常 `expired()`、`pageChanged()`、`badCredentials()`。
 - **`test/support/fake_file_export_gateway.dart`**：`FakeFileExportGateway implements FileExportGateway`（记录导出文件请求并可控返回结果，供诊断包导出单测注入）。
-- **`test/support/fake_reminder_gateway.dart`**：`FakeReminderGateway implements ReminderGateway`（记录 `syncedPayloads`/`testRequests`/`previewRequests`/`toasts`/权限打开计数；`Completer<void>? syncGate` 挂起 `sync()` 测在途并发合并）。
+- **`test/support/fake_reminder_gateway.dart`**：`FakeReminderGateway implements ReminderGateway`（记录 `syncedPayloads`/`syncedForceFlags`/`testRequests`/`previewRequests`/`toasts`/权限打开计数；`Completer<void>? syncGate` 挂起 `sync()` 测在途并发合并）。
 - **`test/support/fake_updater_gateway.dart`**：`FakeUpdaterGateway implements UpdaterGateway`（可控 `canInstall`/`installError`/`externalUrlResult` 与调用计数，供 `UpdateFlowController` 与弹窗测试注入）。
 - **`test/support/fake_widget_gateway.dart`**：`FakeDesktopWidgetGateway implements DesktopWidgetGateway`（记录 `syncedPayloads`/`clearCount`/`pinRequests`、支持 `syncGate`/`livePinnedCounts` 实时推送）。
 - **`test/support/widget_test_helpers.dart`**：UI 回归公共构造器与断言辅助（`buildModel`、`wrap`、`shellPagePosition`、`shellCurrentPage`、`todayFab`、`pushEditor`、`sparseSchedule`）。

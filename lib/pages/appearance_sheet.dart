@@ -82,7 +82,7 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
     duration: const Duration(milliseconds: 220),
     reverseDuration: const Duration(milliseconds: 240),
   );
-  late final Animation<double> _ghostProgress = CurvedAnimation(
+  late final CurvedAnimation _ghostProgress = CurvedAnimation(
     parent: _ghostController,
     curve: Curves.easeOutCubic,
     reverseCurve: Curves.easeInOutCubic,
@@ -163,6 +163,7 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
       }
     }
     _detachListeners(model, widget.effectiveCellHeight);
+    _ghostProgress.dispose();
     _ghostController.dispose();
     // 关面板（包括点外面关掉）立即落盘，不等防抖定时器。
     unawaited(model.prefs.flushAppearance());
@@ -654,26 +655,16 @@ class _SliderRow extends StatelessWidget {
         SizedBox(
           height: 32,
           child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: 10,
-              thumbShape: const RoundSliderThumbShape(
-                enabledThumbRadius: 10,
-                elevation: 2,
-                pressedElevation: 4,
-              ),
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
-              // 统一在轨道里绘制刻度与默认靶点，使默认位置可直接替换为圆环而非叠在圆点上。
-              tickMarkShape: SliderTickMarkShape.noTickMark,
-              trackShape: TickedSliderTrackShape(
-                divisions: divisions,
-                tickFraction: fraction,
-                activeTrackColor: activeTrack,
-                idleTrackColor: scheme.secondaryContainer,
-                activeTickColor: activeTick,
-                idleTickColor: idleTick,
-                activeDefaultColor: activeDef,
-                idleDefaultColor: idleDef,
-              ),
+            data: buildTickedSliderTheme(
+              context,
+              divisions: divisions,
+              tickFraction: fraction,
+              activeTrackColor: activeTrack,
+              idleTrackColor: scheme.secondaryContainer,
+              activeTickColor: activeTick,
+              idleTickColor: idleTick,
+              activeDefaultColor: activeDef,
+              idleDefaultColor: idleDef,
             ),
             child: Slider(
               value: value.clamp(min, max),

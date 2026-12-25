@@ -72,42 +72,59 @@ class _NetworkAndEventsTab extends StatefulWidget {
 class _NetworkAndEventsTabState extends State<_NetworkAndEventsTab> {
   _TraceFilter _filter = _TraceFilter.all;
   String _query = '';
+  Object? _sortedKey;
+  List<_TraceItem> _sortedBase = const <_TraceItem>[];
 
   List<_TraceItem> _buildEntries() {
     final model = widget.model;
-    final items = <_TraceItem>[];
-    var order = 0;
+    final reqLog = model.session.requestLog;
+    final events = model.diagnostics.events;
+    final prevEvents = model.diagnostics.previousSessionEvents;
+    final nextKey = Object.hash(
+      _filter,
+      reqLog.length,
+      reqLog.isEmpty ? null : reqLog.last,
+      events.length,
+      events.isEmpty ? null : events.last,
+      prevEvents.length,
+      prevEvents.isEmpty ? null : prevEvents.last,
+    );
+    if (nextKey != _sortedKey) {
+      _sortedKey = nextKey;
+      final items = <_TraceItem>[];
+      var order = 0;
 
-    if (_filter == _TraceFilter.previous) {
-      for (final ev in model.diagnostics.previousSessionEvents) {
-        items.add(_EventTraceItem(ev, order: order++));
-      }
-    } else {
-      if (_filter != _TraceFilter.events) {
-        for (final req in model.session.requestLog) {
-          items.add(_HttpTraceItem(req, order: order++));
-        }
-      }
-      if (_filter != _TraceFilter.http) {
-        for (final ev in model.diagnostics.events) {
+      if (_filter == _TraceFilter.previous) {
+        for (final ev in prevEvents) {
           items.add(_EventTraceItem(ev, order: order++));
         }
+      } else {
+        if (_filter != _TraceFilter.events) {
+          for (final req in reqLog) {
+            items.add(_HttpTraceItem(req, order: order++));
+          }
+        }
+        if (_filter != _TraceFilter.http) {
+          for (final ev in events) {
+            items.add(_EventTraceItem(ev, order: order++));
+          }
+        }
       }
+
+      // 倒序（最新在前）；同毫秒按插入顺序倒排。
+      items.sort((a, b) {
+        final ts = b.timestampMs.compareTo(a.timestampMs);
+        return ts != 0 ? ts : b.order.compareTo(a.order);
+      });
+      _sortedBase = _filter == _TraceFilter.issues
+          ? items.where((item) => item.isIssue).toList(growable: false)
+          : items;
     }
 
-    // 倒序（最新在前）；同毫秒按插入顺序倒排。
-    items.sort((a, b) {
-      final ts = b.timestampMs.compareTo(a.timestampMs);
-      return ts != 0 ? ts : b.order.compareTo(a.order);
-    });
-
     final kw = _query.trim().toLowerCase();
-    return items
-        .where((item) {
-          if (_filter == _TraceFilter.issues && !item.isIssue) return false;
-          if (kw.isNotEmpty && !item.searchHaystack.contains(kw)) return false;
-          return true;
-        })
+    if (kw.isEmpty) return _sortedBase;
+    return _sortedBase
+        .where((item) => item.searchHaystack.contains(kw))
         .toList(growable: false);
   }
 

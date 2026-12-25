@@ -29,6 +29,7 @@ import '../src/schedule_engine/projection_engine.dart';
 import '../src/term_calendar.dart';
 import '../src/updater/update_flow_controller.dart';
 import '../theme/app_theme.dart';
+import '../theme/course_palette.dart';
 import '../widgets/app_bottom_sheet.dart';
 import '../widgets/app_menu.dart';
 import '../widgets/calibrate_sheet.dart';
@@ -930,6 +931,7 @@ class _WeekPagerState extends State<_WeekPager> {
   }
 
   /// 外部改了周次（点箭头 / 选周 / 回到本周 / 校准）→ 驱动虚拟轨道翻到目标页。
+  /// 预热器的暂停/重启统一交由 `WeekPager.onMotionChanged` 驱动，避免同周无动作跳转误杀预热。
   void _onWeekChanged() {
     if (_syncingFromPage) return;
     if (!mounted || !_controller.hasClients) return;
@@ -937,7 +939,6 @@ class _WeekPagerState extends State<_WeekPager> {
       0,
       model.scheduleState.maxWeek - 1,
     );
-    _prewarmer.cancel();
     unawaited(_controller.animateToPage(target));
   }
 
@@ -1205,6 +1206,28 @@ class _WeekView extends StatelessWidget {
               : model.prefs.cellHeight;
           onEffectiveCellHeightChanged?.call(rowHeight);
 
+          final dayWidth = (constraints.maxWidth - timeColumnWidth) / 7;
+          final styleSpec = CourseBlockStyleSpec.of(
+            context,
+            textScale: model.prefs.courseTextScale,
+          );
+          final captureSnapshot = onLayoutSnapshot;
+          if (captureSnapshot != null &&
+              dayWidth > 0 &&
+              rowHeight > 0 &&
+              rows > 0) {
+            captureSnapshot(
+              CourseBlockLayoutSnapshot.fromStyleSpec(
+                styleSpec,
+                dayWidth: dayWidth,
+                rowHeight: rowHeight,
+                rows: rows,
+                showTeacher: model.prefs.showTeacher,
+                showLocation: model.prefs.showLocation,
+              ),
+            );
+          }
+
           if (!hasAnyItem &&
               resolved.dayBanners.isEmpty &&
               model.status == AppStatus.ready) {
@@ -1215,40 +1238,11 @@ class _WeekView extends StatelessWidget {
             );
           }
 
-          final dayWidth = (constraints.maxWidth - timeColumnWidth) / 7;
-          final styleSpec = CourseBlockStyleSpec.of(
-            context,
-            textScale: model.prefs.courseTextScale,
-          );
           final timeAxis = ScheduleTimeAxisSpec.of(
             context,
             sections: model.prefs.activeSections,
             timetableVersion: model.prefs.timetableVersion,
           );
-
-          final captureSnapshot = onLayoutSnapshot;
-          if (captureSnapshot != null &&
-              dayWidth > 0 &&
-              rowHeight > 0 &&
-              rows > 0) {
-            captureSnapshot(
-              CourseBlockLayoutSnapshot(
-                baseTextStyle: styleSpec.baseTextStyle,
-                boldText: styleSpec.boldText,
-                textScaler: styleSpec.textScaler,
-                textDirection: styleSpec.textDirection,
-                locale: styleSpec.locale,
-                dayWidth: dayWidth,
-                rowHeight: rowHeight,
-                rows: rows,
-                showTeacher: model.prefs.showTeacher,
-                showLocation: model.prefs.showLocation,
-                textScale: model.prefs.courseTextScale,
-                titleLayoutStyle: styleSpec.titleLayoutStyle,
-                detailLayoutStyle: styleSpec.detailLayoutStyle,
-              ),
-            );
-          }
 
           final gridHeight = rows * rowHeight;
           final hasRemarks = model.showScheduleRemarksSection;
@@ -1387,23 +1381,10 @@ class _WeekView extends StatelessWidget {
               }
 
               if (coveredBelow.isNotEmpty) {
-                final scopedItems = <ResolvedCourseItem>[item, ...coveredBelow];
-                final scopedCluster = OverlapCluster(
-                  clusterKey: cluster.clusterKey,
-                  day: cluster.day,
-                  startPeriod: scopedItems
-                      .map((e) => e.startPeriod)
-                      .reduce(math.min),
-                  endPeriod: scopedItems
-                      .map((e) => e.endPeriod)
-                      .reduce(math.max),
-                  items: scopedItems,
-                  pinnedItem: item,
-                );
                 showOverlapClusterSheet(
                   context,
                   model: model,
-                  cluster: scopedCluster,
+                  cluster: p.buildScopedOverlapCluster(),
                   onOpenCourse: openPicked,
                 );
               } else {
@@ -1464,8 +1445,10 @@ class _UnplacedExamsBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final textStyle = Theme.of(context).textTheme.labelSmall
-        ?.copyWith(color: const Color(0xFF9A3412), fontWeight: FontWeight.w500);
+    final textStyle = Theme.of(context).textTheme.labelSmall?.copyWith(
+      color: CoursePalette.exam.foreground,
+      fontWeight: FontWeight.w500,
+    );
     return Container(
       key: const ValueKey<String>('unplaced-exams-banner'),
       width: double.infinity,
@@ -1480,9 +1463,9 @@ class _UnplacedExamsBanner extends StatelessWidget {
               ActionChip(
                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 visualDensity: VisualDensity.compact,
-                backgroundColor: const Color(0xFFFFF1E6),
+                backgroundColor: CoursePalette.exam.background,
                 side: BorderSide(
-                  color: const Color(0xFF9A3412).withValues(alpha: 0.28),
+                  color: CoursePalette.exam.foreground.withValues(alpha: 0.28),
                 ),
                 label: Text(
                   <String>[
@@ -1821,6 +1804,7 @@ class _DayHeader extends StatelessWidget {
     DayBannerInfo banner,
     DateTime? date,
   ) {
+    var removing = false;
     showAppModalBottomSheet<void>(
       context: context,
       builder: (ctx) => ScrollableBottomSheetFrame(
@@ -1841,10 +1825,20 @@ class _DayHeader extends StatelessWidget {
                 TactileActionButton(
                   variant: TactileActionVariant.outlined,
                   onPressed: () async {
-                    for (final id in banner.ruleIds) {
-                      await model.scheduleOverlay.removeDayOverride(id);
+                    if (removing) return;
+                    removing = true;
+                    var popped = false;
+                    try {
+                      for (final id in banner.ruleIds) {
+                        await model.scheduleOverlay.removeDayOverride(id);
+                      }
+                      if (ctx.mounted) {
+                        popped = true;
+                        Navigator.of(ctx).pop();
+                      }
+                    } finally {
+                      if (!popped) removing = false;
                     }
-                    if (ctx.mounted) Navigator.of(ctx).pop();
                   },
                   label: const Text('取消当日规则'),
                 ),

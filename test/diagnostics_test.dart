@@ -757,5 +757,95 @@ void main() {
       );
       expect(find.text('清空原生快照'), findsOneWidget);
     });
+
+    test(
+      'redactSensitiveText 脱敏 JSON 敏感键且不误伤 HH:mm:ss；导出轮转仅删本应用前缀文件',
+      () async {
+        final redacted = redactSensitiveText(
+          '{"password":"secret123","csrftoken":"tok_abc","time":"12:mm:34","fmt":"HH:mm:ss"}',
+        );
+        expect(redacted, contains('"password":"[REDACTED]"'));
+        expect(redacted, contains('"csrftoken":"[REDACTED]"'));
+        expect(redacted, contains('HH:mm:ss'));
+
+        final dir = await Directory.systemTemp.createTemp('qust_diag_rotate_');
+        addTearDown(() async {
+          if (dir.existsSync()) await dir.delete(recursive: true);
+        });
+        final diagDir = Directory('${dir.path}/diagnostics')..createSync();
+        final unrelated = File('${diagDir.path}/other-app-config.json')
+          ..writeAsStringSync('{"keep":true}');
+        for (var i = 0; i < DiagnosticController.maxExportFiles + 1; i++) {
+          File('${diagDir.path}/qustschedule-diag-20260101-00000$i.json')
+              .writeAsStringSync('{"old":$i}');
+        }
+        final ctrl = DiagnosticController();
+        addTearDown(ctrl.dispose);
+        await ctrl.exportReportToFile('{"latest":true}', directory: dir);
+        expect(unrelated.existsSync(), isTrue);
+        final keptExports = diagDir
+            .listSync()
+            .whereType<File>()
+            .where(
+              (f) => f.path
+                  .split(Platform.pathSeparator)
+                  .last
+                  .startsWith('qustschedule-diag-'),
+            )
+            .toList();
+        expect(keptExports.length, DiagnosticController.maxExportFiles);
+      },
+    );
+
+    test('诊断包导出开启脱敏时同步遮蔽 requestLog 与 events 中的学号与姓名', () async {
+      void Function(RequestLog)? emitRequest;
+      final backend = FakeBackend();
+      final model = AppModel(
+        service: ScheduleService(
+          credentials: InMemoryCredentialStore(),
+          cookieStorage: FakeSessionRepository(),
+          backendFactory: (cfg) {
+            emitRequest = cfg.onRequest;
+            return backend;
+          },
+          baseUrl: 'https://jw.example.edu.cn/jwglxt',
+        ),
+        preferences: Preferences.inMemory(),
+        examCache: InMemoryExamCache(),
+        gradesCache: InMemoryGradesCache(),
+        schoolBaseUrl: 'https://jw.example.edu.cn/jwglxt',
+      );
+      addTearDown(model.dispose);
+      model.hydrateForTest(
+        schedule: sampleSchedule('2026-2027-1'),
+        studentId: '2024012345',
+        studentName: '张小明',
+      );
+      await model.loadScheduleForTest();
+      emitRequest?.call(
+        const RequestLog(
+          method: 'POST',
+          url: 'https://jw.example.edu.cn/jwglxt/kbcx?xh=2024012345',
+          status: 200,
+          purpose: RequestPurpose.query,
+          bodyPreview: '{"xsxx":{"XH":"2024012345","XM":"张小明"}}',
+        ),
+      );
+      model.diagnostics.record(
+        DiagnosticCategory.auth,
+        'identity',
+        message: '用户 张小明 (2024012345) 登录成功',
+        data: const <String, Object?>{'user': '2024012345', 'name': '张小明'},
+      );
+
+      final snap = collectDiagnosticSnapshot(model: model, platform: 'windows');
+      final exportedJson = jsonEncode(
+        snap.toExportJson(redactPersonalInfo: true),
+      );
+      expect(exportedJson, isNot(contains('2024012345')));
+      expect(exportedJson, isNot(contains('张小明')));
+      expect(exportedJson, contains('2024****45'));
+      expect(exportedJson, contains('张**'));
+    });
   });
 }

@@ -25,6 +25,7 @@ import '../src/term_calendar.dart' show formatIsoDate;
 import '../src/timetable.dart' show formatMonthDayDate;
 import '../src/widget_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_bottom_sheet.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/calibrate_sheet.dart';
 import '../widgets/floating_dock.dart';
@@ -38,7 +39,7 @@ import 'timetable_list_page.dart';
 
 const bool _disableAndroidUi = bool.fromEnvironment('qust.no_android_ui');
 
-class SettingsPage extends StatelessWidget {
+class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
     required this.model,
@@ -53,6 +54,17 @@ class SettingsPage extends StatelessWidget {
 
   /// 桌面小组件编排层。仅 Android 挂上，桌面端 / 测试为 null 时不显示入口。
   final DesktopWidgetService? desktopWidgets;
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  bool _accountActionRunning = false;
+
+  AppModel get model => widget.model;
+  ReminderService? get reminders => widget.reminders;
+  DesktopWidgetService? get desktopWidgets => widget.desktopWidgets;
 
   @override
   Widget build(BuildContext context) {
@@ -289,56 +301,55 @@ class SettingsPage extends StatelessWidget {
   }
 
   Future<void> _confirmSignOut(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('退出登录？'),
-        content: const Text('会清除当前会话与保存的学号密码，下次需要重新输入。'),
-        actions: <Widget>[
-          TactileActionButton(
-            variant: TactileActionVariant.text,
-            onPressed: () => Navigator.of(context).pop(false),
-            label: const Text('取消'),
-          ),
-          TactileActionButton(
-            variant: TactileActionVariant.filled,
-            onPressed: () => Navigator.of(context).pop(true),
-            label: const Text('退出'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed == true) {
-      await model.signOut();
-      unawaited(reminders?.cancelAll());
-      unawaited(desktopWidgets?.syncNow());
+    if (_accountActionRunning) return;
+    _accountActionRunning = true;
+    try {
+      final confirmed = await showAppConfirmDialog(
+        context: context,
+        title: '退出登录？',
+        content: '会清除当前会话与保存的学号密码，下次需要重新输入。',
+        confirmLabel: '退出',
+      );
+      if (confirmed) {
+        await model.signOut();
+        unawaited(reminders?.cancelAll());
+        unawaited(desktopWidgets?.syncNow());
+      }
+    } finally {
+      _accountActionRunning = false;
     }
   }
 
   Future<void> _changePassword(BuildContext context) async {
-    final password = await showDialog<String>(
-      context: context,
-      builder: (context) => const _PasswordDialog(),
-    );
-    if (password == null) return;
+    if (_accountActionRunning) return;
+    _accountActionRunning = true;
     try {
-      await model.changePassword(password);
-      if (!context.mounted) return;
-      showAppSnackBar(
-        context,
-        message: '密码已更新',
-        type: AppSnackBarType.success,
-        aboveDock: true,
+      final password = await showDialog<String>(
+        context: context,
+        builder: (context) => const _PasswordDialog(),
       );
-    } on AcademicError catch (error) {
-      if (!context.mounted) return;
-      showAppSnackBar(
-        context,
-        message: '修改失败：${error.message}',
-        type: AppSnackBarType.error,
-        aboveDock: true,
-        duration: const Duration(seconds: 4),
-      );
+      if (password == null) return;
+      try {
+        await model.changePassword(password);
+        if (!context.mounted) return;
+        showAppSnackBar(
+          context,
+          message: '密码已更新',
+          type: AppSnackBarType.success,
+          aboveDock: true,
+        );
+      } on AcademicError catch (error) {
+        if (!context.mounted) return;
+        showAppSnackBar(
+          context,
+          message: '修改失败：${error.message}',
+          type: AppSnackBarType.error,
+          aboveDock: true,
+          duration: const Duration(seconds: 4),
+        );
+      }
+    } finally {
+      _accountActionRunning = false;
     }
   }
 }

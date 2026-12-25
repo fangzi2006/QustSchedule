@@ -13,63 +13,21 @@ import 'package:zf_academic/zf_academic.dart';
 
 import 'safe_json_file.dart';
 
-/// 按学期分桶持久化学业数据的共享安全文件读写器（消除考试与成绩缓存重复逻辑）。
+/// 按学期分桶持久化学业数据的共享安全文件读写器（委托 [TermJsonFileStore] 读穿缓存）。
 class _TermJsonCacheStore<T> {
   _TermJsonCacheStore(File file, {required this.fromJson, required this.toJson})
-    : _store = SafeJsonFile(file);
+    : _store = TermJsonFileStore(file);
 
-  final SafeJsonFile _store;
+  final TermJsonFileStore _store;
   final T Function(Map<String, dynamic> json) fromJson;
   final Map<String, dynamic> Function(T value) toJson;
-
-  static bool _isValidRoot(Object? decoded) =>
-      decoded is Map<String, dynamic> &&
-      decoded['terms'] is Map<String, dynamic>;
-
-  Map<String, T> _decodeMap(Object? decoded) {
-    if (decoded is! Map<String, dynamic>) return <String, T>{};
-    final termsMap = decoded['terms'];
-    if (termsMap is! Map<String, dynamic>) return <String, T>{};
-    final result = <String, T>{};
-    termsMap.forEach((key, value) {
-      if (value is Map<String, dynamic>) {
-        try {
-          result[key] = fromJson(value);
-        } catch (_) {}
-      }
-    });
-    return result;
-  }
-
-  Map<String, dynamic> _copyRawTerms(Object? decoded) {
-    if (decoded is! Map<String, dynamic>) return <String, dynamic>{};
-    final termsMap = decoded['terms'];
-    if (termsMap is! Map<String, dynamic>) return <String, dynamic>{};
-    final result = <String, dynamic>{};
-    termsMap.forEach((key, value) {
-      if (value is Map<String, dynamic>) {
-        result[key] = value;
-      }
-    });
-    return result;
-  }
 
   Future<T?> load(String termId) async {
     if (termId.isEmpty) return null;
     try {
-      final res = await _store.readJson(isValid: _isValidRoot);
-      if (res.data == null) {
-        if (res.hadUnrecoverableCorruption) {
-          await _store.clear();
-        }
-        return null;
-      }
-      final decoded = res.data;
-      if (decoded is! Map<String, dynamic>) return null;
-      final termsMap = decoded['terms'];
-      if (termsMap is! Map<String, dynamic>) return null;
-      final raw = termsMap[termId];
-      if (raw is! Map<String, dynamic>) return null;
+      final hit = await _store.loadRaw(termId);
+      final raw = hit.raw;
+      if (raw == null) return null;
       return fromJson(raw);
     } catch (_) {
       return null;
@@ -78,60 +36,32 @@ class _TermJsonCacheStore<T> {
 
   Future<Map<String, T>> loadAll() async {
     try {
-      final res = await _store.readJson(isValid: _isValidRoot);
-      if (res.data == null) {
-        if (res.hadUnrecoverableCorruption) {
-          await _store.clear();
-        }
-        return <String, T>{};
-      }
-      return _decodeMap(res.data);
+      final allRaw = await _store.loadAllRaw();
+      final result = <String, T>{};
+      allRaw.forEach((key, value) {
+        try {
+          result[key] = fromJson(value);
+        } catch (_) {}
+      });
+      return result;
     } catch (_) {
       return <String, T>{};
     }
   }
 
-  Future<void> saveTerm(String termId, T item) async {
-    try {
-      await _store.updateJson(
-        isValid: _isValidRoot,
-        transform: (current) {
-          final terms = _copyRawTerms(current);
-          terms[termId] = toJson(item);
-          return <String, dynamic>{
-            'updatedAt': DateTime.now().toIso8601String(),
-            'terms': terms,
-          };
-        },
-      );
-    } catch (_) {}
-  }
+  Future<void> saveTerm(String termId, T item) =>
+      _store.updateRawTerm(termId, (_) => toJson(item));
 
-  Future<void> updateTerm(
-    String termId,
-    T Function(T? existing) buildNext,
-  ) async {
-    try {
-      await _store.updateJson(
-        isValid: _isValidRoot,
-        transform: (current) {
-          final terms = _copyRawTerms(current);
-          T? existing;
-          final rawExisting = terms[termId];
-          if (rawExisting is Map<String, dynamic>) {
-            try {
-              existing = fromJson(rawExisting);
-            } catch (_) {}
-          }
-          terms[termId] = toJson(buildNext(existing));
-          return <String, dynamic>{
-            'updatedAt': DateTime.now().toIso8601String(),
-            'terms': terms,
-          };
-        },
-      );
-    } catch (_) {}
-  }
+  Future<void> updateTerm(String termId, T Function(T? existing) buildNext) =>
+      _store.updateRawTerm(termId, (rawExisting) {
+        T? existing;
+        if (rawExisting != null) {
+          try {
+            existing = fromJson(rawExisting);
+          } catch (_) {}
+        }
+        return toJson(buildNext(existing));
+      });
 
   Future<void> clear() => _store.clear();
 }

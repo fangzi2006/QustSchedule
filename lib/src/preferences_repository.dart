@@ -26,6 +26,8 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import 'diagnostics/diagnostic_models.dart'
+    show redactStudentId, redactStudentName;
 import 'reminder_planner.dart';
 import 'safe_json_file.dart';
 import 'schedule_engine/projection_engine.dart' show LegacyRescheduleRule;
@@ -140,7 +142,7 @@ class Preferences {
        _reminderEnabled = reminderEnabled,
        _reminderLeadMinutes = clampReminderLead(reminderLeadMinutes),
        _reminderStyle = reminderStyle,
-       _selectedUpdateProxy = selectedUpdateProxy.trim(),
+       _selectedUpdateProxy = normalizeUpdateProxyUrl(selectedUpdateProxy),
        _customUpdateProxies = customUpdateProxies != null
            ? List<String>.from(customUpdateProxies)
            : <String>[],
@@ -522,15 +524,19 @@ class Preferences {
           ? rawSelectedProxy
           : decoded['updateProxyUrl'];
       if (rawUpdateProxy is String) {
-        selectedUpdateProxy = rawUpdateProxy.trim();
+        selectedUpdateProxy = normalizeUpdateProxyUrl(rawUpdateProxy);
       }
       final rawCustomList = decoded['customUpdateProxies'];
       if (rawCustomList is List<dynamic>) {
-        customUpdateProxies = rawCustomList
-            .whereType<String>()
-            .map((s) => s.trim())
-            .where((s) => s.isNotEmpty && !presetUpdateProxies.contains(s))
-            .toList();
+        final seen = <String>{...presetUpdateProxies};
+        customUpdateProxies = <String>[];
+        for (final item in rawCustomList) {
+          if (item is! String) continue;
+          final normalized = normalizeUpdateProxyUrl(item);
+          if (normalized.isNotEmpty && seen.add(normalized)) {
+            customUpdateProxies.add(normalized);
+          }
+        }
       }
       final rawAutoCheck = decoded['autoCheckUpdate'];
       if (rawAutoCheck is bool) autoCheckUpdate = rawAutoCheck;
@@ -996,9 +1002,9 @@ class Preferences {
   String get selectedUpdateProxy => _selectedUpdateProxy;
 
   Future<void> setSelectedUpdateProxy(String value) async {
-    final trimmed = value.trim();
-    if (_selectedUpdateProxy == trimmed) return;
-    _selectedUpdateProxy = trimmed;
+    final normalized = normalizeUpdateProxyUrl(value);
+    if (_selectedUpdateProxy == normalized) return;
+    _selectedUpdateProxy = normalized;
     await _flush();
   }
 
@@ -1015,17 +1021,17 @@ class Preferences {
   }
 
   Future<void> addCustomUpdateProxy(String url) async {
-    final trimmed = url.trim();
-    if (trimmed.isEmpty || presetUpdateProxies.contains(trimmed)) return;
-    if (_customUpdateProxies.contains(trimmed)) return;
-    _customUpdateProxies.add(trimmed);
+    final normalized = normalizeUpdateProxyUrl(url);
+    if (normalized.isEmpty || presetUpdateProxies.contains(normalized)) return;
+    if (_customUpdateProxies.contains(normalized)) return;
+    _customUpdateProxies.add(normalized);
     await _flush();
   }
 
   Future<void> removeCustomUpdateProxy(String url) async {
-    final trimmed = url.trim();
-    if (_customUpdateProxies.remove(trimmed)) {
-      if (_selectedUpdateProxy == trimmed) {
+    final normalized = normalizeUpdateProxyUrl(url);
+    if (_customUpdateProxies.remove(normalized)) {
+      if (_selectedUpdateProxy == normalized) {
         _selectedUpdateProxy = defaultUpdateProxyUrl;
       }
       await _flush();
@@ -1067,26 +1073,13 @@ class Preferences {
     final json = _toJson();
     if (!redact) return json;
     json['lastAccounts'] = <String, String>{
-      for (final e in _lastAccounts.entries)
-        e.key: _maskAccountForDebug(e.value),
+      for (final e in _lastAccounts.entries) e.key: redactStudentId(e.value),
     };
     json['lastStudentNames'] = <String, String>{
       for (final e in _lastStudentNames.entries)
-        e.key: _maskNameForDebug(e.value),
+        e.key: redactStudentName(e.value),
     };
     return json;
-  }
-
-  static String _maskAccountForDebug(String value) {
-    final trimmed = value.trim();
-    if (trimmed.length <= 4) return trimmed.isEmpty ? '' : '****';
-    return '${trimmed.substring(0, 4)}****${trimmed.substring(trimmed.length - 2)}';
-  }
-
-  static String _maskNameForDebug(String value) {
-    final trimmed = value.trim();
-    if (trimmed.isEmpty) return '';
-    return '${trimmed.substring(0, 1)}**';
   }
 
   // ---------------------------------------------------------------------------

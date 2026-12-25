@@ -3,29 +3,25 @@ package com.fangzi.qustschedule.export
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import android.provider.OpenableColumns
+import com.fangzi.qustschedule.common.BaseMethodBridge
+import com.fangzi.qustschedule.common.SingleThreadWorker
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 
 internal object FileExportWorker {
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "qust-file-export-worker")
-    }
+    private val worker = SingleThreadWorker("qust-file-export-worker", "FileExportWorker")
 
     fun execute(task: Runnable) {
-        executor.execute(task)
+        worker.execute(task)
     }
 }
 
 class FileExportBridge(
     private val activity: Activity,
-    private val messenger: BinaryMessenger,
-) : MethodChannel.MethodCallHandler {
+    messenger: BinaryMessenger,
+) : BaseMethodBridge(activity, messenger, CHANNEL_NAME) {
 
     companion object {
         const val CHANNEL_NAME = "qustschedule/file_export"
@@ -38,32 +34,11 @@ class FileExportBridge(
         val fallbackName: String,
     )
 
-    private val appContext = activity.applicationContext
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var channel: MethodChannel? = null
     private var pendingSave: PendingSave? = null
 
-    @Volatile
-    private var disposed = false
-
-    fun attach() {
-        disposed = false
-        channel = MethodChannel(messenger, CHANNEL_NAME).also {
-            it.setMethodCallHandler(this)
-        }
-    }
-
-    fun dispose() {
-        disposed = true
+    override fun dispose() {
         pendingSave = null
-        channel?.setMethodCallHandler(null)
-        channel = null
-    }
-
-    private fun postReply(block: () -> Unit) {
-        mainHandler.post {
-            if (!disposed) block()
-        }
+        super.dispose()
     }
 
     @Suppress("DEPRECATION")

@@ -30,6 +30,7 @@ class FakeReminderGateway implements ReminderGateway {
   ReminderRuntimeStatus statusValue;
 
   final List<String> syncedPayloads = <String>[];
+  final List<bool> syncedForceFlags = <bool>[];
   final List<String> testRequests = <String>[];
   final List<String> previewRequests = <String>[];
 
@@ -60,8 +61,12 @@ class FakeReminderGateway implements ReminderGateway {
   Completer<void>? syncGate;
 
   @override
-  Future<ReminderSyncResult> sync(String payloadJson) async {
+  Future<ReminderSyncResult> sync(
+    String payloadJson, {
+    bool forceRearm = false,
+  }) async {
     syncedPayloads.add(payloadJson);
+    syncedForceFlags.add(forceRearm);
     final gate = syncGate;
     if (gate != null) await gate.future;
     return syncResult;

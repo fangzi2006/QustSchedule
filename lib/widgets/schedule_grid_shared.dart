@@ -77,6 +77,19 @@ class WeekBlockPlacement {
   final bool overlapAtBottom;
   final bool hasSyncConflict;
   final bool isCoveredByAbove;
+
+  /// 构造仅包含当前置顶卡片及其下方真实重叠卡片的局部叠卡簇，供叠卡选择抽屉使用。
+  OverlapCluster buildScopedOverlapCluster() {
+    final scopedItems = <ResolvedCourseItem>[item, ...coveredBelow];
+    return OverlapCluster(
+      clusterKey: cluster.clusterKey,
+      day: cluster.day,
+      startPeriod: scopedItems.map((e) => e.startPeriod).reduce(math.min),
+      endPeriod: scopedItems.map((e) => e.endPeriod).reduce(math.max),
+      items: scopedItems,
+      pinnedItem: item,
+    );
+  }
 }
 
 /// 找出升序 [periods] 中最长的连续节次区间 `(start, end)`。
@@ -802,10 +815,6 @@ class _ScheduleFlybyPainter extends CustomPainter {
     '周六',
     '周日',
   ];
-  static const CourseColor _examColor = CourseColor(
-    Color(0xFFFFF1E6),
-    Color(0xFF9A3412),
-  );
   static const int _maxTextCacheEntries = 160;
   static final LinkedHashMap<
     (String, int, int, TextStyle, TextScaler, TextDirection, Locale?),
@@ -923,7 +932,9 @@ class _ScheduleFlybyPainter extends CustomPainter {
     for (final p in placements) {
       if (p.top > viewportGridH || p.top + p.outerHeight < 0) continue;
       final item = p.item;
-      final color = item.isExam ? _examColor : CoursePalette.of(item.name);
+      final color = item.isExam
+          ? CoursePalette.exam
+          : CoursePalette.of(item.name);
       final left = kScheduleTimeColumnWidth + 2 + (p.day - 1) * dayWidth;
       final rect = Rect.fromLTWH(left, p.top, cellWidth, p.outerHeight);
       final rrect = RRect.fromRectAndCorners(

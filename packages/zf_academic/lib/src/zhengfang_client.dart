@@ -47,10 +47,6 @@ final RegExp _zfProbeHintRe = RegExp(
   r'login_getPublicKey|xtgl/|教学管理信息服务平台',
   caseSensitive: false,
 );
-final RegExp _titleRe = RegExp(
-  r'<title[^>]*>([\s\S]*?)</title>',
-  caseSensitive: false,
-);
 final RegExp _hexOnlyRe = RegExp(r'^[0-9a-f]+$', caseSensitive: false);
 final RegExp _base64ShapeRe = RegExp(r'^[A-Za-z0-9+/]+=*$');
 final RegExp _controlCharsRe = RegExp(r'[\u0000-\u001f\u007f]');
@@ -140,23 +136,6 @@ String _messageElementText(String html, {List<TagMatch>? tags}) {
           _messageClasses.any((token) => hasClass(element.attrs, token)))
       .map((element) => textOf(html, element))
       .join(' ');
-}
-
-String _jsonMessageField(String html) {
-  try {
-    final parsed = jsonDecode(html);
-    if (parsed is Map) {
-      for (final key in const ['message', 'msg', 'msgContent', 'error']) {
-        final value = parsed[key];
-        if (value is String && value.trim().isNotEmpty && value != 'null') {
-          return value.trim();
-        }
-      }
-    }
-  } catch (_) {
-    // 不是 JSON，按空处理
-  }
-  return '';
 }
 
 /// 读页面里的密码加密开关（`mmsfjm`）。对齐 SDK 的口径：取**所有** `input[name=mmsfjm]`
@@ -623,8 +602,9 @@ class ZhengfangClient {
           serverErrorMessage: '教务返回了错误/维护页面，不是学期数据',
         );
         final beforeCount = items.length;
-        final current = selectedTermFromHtml(body);
-        items.addAll(termsFromHtml(body));
+        final bodyTags = allTags(body);
+        final current = selectedTermFromHtml(body, tags: bodyTags);
+        items.addAll(termsFromHtml(body, tags: bodyTags));
         if (current != null) {
           items.add(current);
           selected.add(current);
@@ -690,10 +670,11 @@ class ZhengfangClient {
     );
     lastScheduleRows = rows;
     final entries = jsonSchedule(rows);
-    // 备注：实践课程 / 其他课程（sjkList，可能没有——取不到就是空，不影响主流程）。
+    // 备注：实践课程 / 其他课程（sjkList，可能没有——取不到就是空，不影响主流程；禁回退 data 防重复）。
     final remarkRows = listRowsOrEmptyFromDecoded(
       decoded.value,
       const ['sjkList', 'sjk_list'],
+      includeDefaultKeys: false,
     );
     lastScheduleRemarkRows = remarkRows;
     final remarks = jsonScheduleRemarks(remarkRows);
@@ -959,7 +940,7 @@ class ZhengfangClient {
       'csrftoken': hidden['csrftoken'] != null,
       'mmsfjm': encryption ?? '(无此标记，按明文)',
       'hiddenKeys': (hidden.keys.toList()..sort()).join(','),
-      'title': _titleRe.firstMatch(page.body)?.group(1)?.trim() ?? '',
+      'title': extractHtmlTitle(page.body) ?? '',
       'hasForm': pageTags.any((element) => element.tag == 'form'),
     });
 
@@ -1130,7 +1111,40 @@ class ZhengfangClient {
         throw AcademicError(ErrorCode.invalidCredentials, failure.message);
       }
       if (failure != null && failure.code == ErrorCode.captchaRequired) {
-        if (fromCaptchaRetry) return refreshCaptcha();
+        if (fromCaptchaRetry) {
+          final currentPending = _pending;
+          if (currentPending is FormPendingLogin) {
+            final freshHidden = hiddenFields(result.body, tags: resultTags);
+            if (freshHidden.isNotEmpty) {
+              final mergedHidden = <String, String>{
+                ...currentPending.hidden,
+                ...freshHidden,
+              };
+              final nextLogoutToken = freshHidden['csrfTokenLogout'] ??
+                  firstOf(resultTags.where((element) =>
+                          element.tag == 'input' &&
+                          (element.attrs['id'] == 'csrfTokenLogout' ||
+                              element.attrs['name'] == 'csrfTokenLogout')))
+                      ?.attrs['value'];
+              if (nextLogoutToken != null) {
+                _csrfTokenLogout = nextLogoutToken;
+              }
+              _pending = FormPendingLogin(
+                id: currentPending.id,
+                generation: currentPending.generation,
+                expiresAt: currentPending.expiresAt,
+                username: currentPending.username,
+                password: currentPending.password,
+                pageUrl:
+                    result.url.isNotEmpty ? result.url : currentPending.pageUrl,
+                hidden: mergedHidden,
+                captchaField: currentPending.captchaField,
+                captchaUrl: currentPending.captchaUrl,
+              );
+            }
+          }
+          return refreshCaptcha();
+        }
         throw AcademicError(ErrorCode.captchaRequired, failure.message);
       }
     } else {
@@ -1209,7 +1223,7 @@ class ZhengfangClient {
   }
 
   LoginFailure? _classifyLoginFailure(String html, {List<TagMatch>? tags}) {
-    final jsonMessage = _jsonMessageField(html);
+    final jsonMessage = jsonMessageFromDecoded(tryDecodeJsonBody(html).value);
     final alerts =
         _alertRe.allMatches(html).map((match) => match.group(1) ?? '').toList();
     final messages = <String>[
