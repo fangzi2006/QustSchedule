@@ -17,6 +17,7 @@ import '../src/academic_service.dart';
 import '../src/app_model.dart';
 import '../src/term_calendar.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_menu.dart';
 import '../widgets/floating_dock.dart';
 import '../widgets/status_popup.dart';
 import '../widgets/tactile_button.dart';
@@ -52,6 +53,17 @@ class _AcademicPageState extends State<AcademicPage> {
   bool _loadCheckScheduled = false;
   final Set<String> _expandedGradeKeys = <String>{};
   String _expandedGradesTerm = '';
+  final ValueNotifier<({GradeSortField field, bool descending})>
+  _gradeSortNotifier = ValueNotifier<({GradeSortField field, bool descending})>(
+    (field: GradeSortField.original, descending: true),
+  );
+  ({
+    List<GradeItem> source,
+    GradeSortField field,
+    bool descending,
+    List<GradeItem> result,
+  })?
+  _sortedGradesCache;
 
   _ExamPresentation? _presentation;
   Timer? _transitionTimer;
@@ -131,6 +143,7 @@ class _AcademicPageState extends State<AcademicPage> {
     _tickerModeNotifier?.removeListener(_onTickerModeChanged);
     widget.isActiveListenable?.removeListener(_syncEffectiveActivity);
     _transitionTimer?.cancel();
+    _gradeSortNotifier.dispose();
     _lifecycle.dispose();
     super.dispose();
   }
@@ -218,6 +231,50 @@ class _AcademicPageState extends State<AcademicPage> {
     _presentation = next;
     _armTimer(now, next.nextTransitionAt);
     return next;
+  }
+
+  List<GradeItem> _resolveSortedGrades(
+    List<GradeItem> grades,
+    ({GradeSortField field, bool descending}) sort,
+  ) {
+    final cached = _sortedGradesCache;
+    if (cached != null &&
+        identical(cached.source, grades) &&
+        cached.field == sort.field &&
+        cached.descending == sort.descending) {
+      return cached.result;
+    }
+    final result = sortGrades(
+      grades,
+      field: sort.field,
+      descending: sort.descending,
+    );
+    _sortedGradesCache = (
+      source: grades,
+      field: sort.field,
+      descending: sort.descending,
+      result: result,
+    );
+    return result;
+  }
+
+  void _onSelectGradeSort(GradeSortField field) {
+    final cur = _gradeSortNotifier.value;
+    if (cur.field == field) {
+      if (field == GradeSortField.original) return;
+      _gradeSortNotifier.value = (field: field, descending: !cur.descending);
+      return;
+    }
+    _gradeSortNotifier.value = (
+      field: field,
+      descending: field.defaultDescending,
+    );
+  }
+
+  void _onToggleGradeSortDirection() {
+    final cur = _gradeSortNotifier.value;
+    if (cur.field == GradeSortField.original) return;
+    _gradeSortNotifier.value = (field: cur.field, descending: !cur.descending);
   }
 
   void _toggleGradeExpanded(GradeItem grade) {
@@ -335,46 +392,78 @@ class _AcademicPageState extends State<AcademicPage> {
                             currentTermStart: currentTermStart,
                           ),
                           const SliverToBoxAdapter(child: SizedBox(height: 20)),
-                          SliverToBoxAdapter(
-                            child: _SectionHeader(
-                              title: '成绩与绩点',
-                              subtitle: model.academic.grades.isNotEmpty
-                                  ? '共 ${model.academic.grades.length} 门成绩'
-                                  : null,
-                            ),
-                          ),
-                          const SliverToBoxAdapter(child: SizedBox(height: 8)),
-                          if (model.academic.isNotEvaluated) ...<Widget>[
-                            const SliverToBoxAdapter(
-                              child: _EvaluationWarningBanner(),
-                            ),
-                            const SliverToBoxAdapter(
-                              child: SizedBox(height: 12),
-                            ),
-                          ],
-                          ..._buildGradeSectionSlivers(
-                            context,
-                            grades: model.academic.grades,
-                            stats: model.academic.gradeStats,
-                            isNotEvaluated: model.academic.isNotEvaluated,
-                            loading:
-                                model.academic.academicLoading &&
-                                model.academic.grades.isEmpty,
-                            expandedKeys: _expandedGradeKeys,
-                            isDetailLoading:
-                                model.academic.isGradeDetailLoading,
-                            detailErrorOf: model.academic.gradeDetailError,
-                            onToggleGrade: _toggleGradeExpanded,
-                            onRetryGrade: (grade) => unawaited(
-                              model.academic.loadGradeDetails(
-                                grade,
-                                forceRefresh: true,
-                              ),
-                            ),
-                            onRefreshTerm: model.academic.academicLoading
-                                ? null
-                                : () =>
-                                      unawaited(_refreshTermAndSyncExpanded()),
+                          ValueListenableBuilder<
+                            ({GradeSortField field, bool descending})
+                          >(
+                            valueListenable: _gradeSortNotifier,
+                            builder: (context, sort, _) {
+                              final sortedGrades = _resolveSortedGrades(
+                                model.academic.grades,
+                                sort,
+                              );
+                              return SliverMainAxisGroup(
+                                slivers: <Widget>[
+                                  SliverToBoxAdapter(
+                                    child: _SectionHeader(
+                                      title: '成绩查询',
+                                      subtitle: sortedGrades.isNotEmpty
+                                          ? '共 ${sortedGrades.length} 门成绩'
+                                          : null,
+                                      trailing: sortedGrades.length > 1
+                                          ? _GradeSortButton(
+                                              field: sort.field,
+                                              descending: sort.descending,
+                                              onSelectField: _onSelectGradeSort,
+                                              onToggleDirection:
+                                                  _onToggleGradeSortDirection,
+                                            )
+                                          : null,
+                                    ),
+                                  ),
+                                  const SliverToBoxAdapter(
+                                    child: SizedBox(height: 8),
+                                  ),
+                                  if (model
+                                      .academic
+                                      .isNotEvaluated) ...<Widget>[
+                                    const SliverToBoxAdapter(
+                                      child: _EvaluationWarningBanner(),
+                                    ),
+                                    const SliverToBoxAdapter(
+                                      child: SizedBox(height: 12),
+                                    ),
+                                  ],
+                                  ..._buildGradeSectionSlivers(
+                                    context,
+                                    grades: sortedGrades,
+                                    stats: model.academic.gradeStats,
+                                    isNotEvaluated:
+                                        model.academic.isNotEvaluated,
+                                    loading:
+                                        model.academic.academicLoading &&
+                                        model.academic.grades.isEmpty,
+                                    expandedKeys: _expandedGradeKeys,
+                                    isDetailLoading:
+                                        model.academic.isGradeDetailLoading,
+                                    detailErrorOf:
+                                        model.academic.gradeDetailError,
+                                    onToggleGrade: _toggleGradeExpanded,
+                                    onRetryGrade: (grade) => unawaited(
+                                      model.academic.loadGradeDetails(
+                                        grade,
+                                        forceRefresh: true,
+                                      ),
+                                    ),
+                                    onRefreshTerm:
+                                        model.academic.academicLoading
+                                        ? null
+                                        : () => unawaited(
+                                            _refreshTermAndSyncExpanded(),
+                                          ),
+                                  ),
+                                ],
+                              );
+                            },
                           ),
                         ],
                       ),
@@ -401,10 +490,11 @@ class _AcademicPageState extends State<AcademicPage> {
 }
 
 class _SectionHeader extends StatelessWidget {
-  const _SectionHeader({required this.title, this.subtitle});
+  const _SectionHeader({required this.title, this.subtitle, this.trailing});
 
   final String title;
   final String? subtitle;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -413,18 +503,145 @@ class _SectionHeader extends StatelessWidget {
 
     return Row(
       children: <Widget>[
-        Text(
-          title,
-          style: theme.textTheme.titleMedium?.copyWith(
-            fontWeight: FontWeight.bold,
-            color: scheme.onSurface,
+        Expanded(
+          child: Row(
+            children: <Widget>[
+              Flexible(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ),
+              if (subtitle != null) ...<Widget>[
+                const SizedBox(width: 8),
+                Text(
+                  subtitle!,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.outline,
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
-        if (subtitle != null) ...<Widget>[
-          const SizedBox(width: 8),
-          Text(
-            subtitle!,
-            style: theme.textTheme.bodySmall?.copyWith(color: scheme.outline),
+        if (trailing != null) ...<Widget>[const SizedBox(width: 8), trailing!],
+      ],
+    );
+  }
+}
+
+class _GradeSortButton extends StatelessWidget {
+  const _GradeSortButton({
+    required this.field,
+    required this.descending,
+    required this.onSelectField,
+    required this.onToggleDirection,
+  });
+
+  final GradeSortField field;
+  final bool descending;
+  final ValueChanged<GradeSortField> onSelectField;
+  final VoidCallback onToggleDirection;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final active = field != GradeSortField.original;
+    final fg = active ? scheme.primary : scheme.outline;
+    final activeBg = scheme.primaryContainer.withValues(alpha: 0.45);
+    final pillRadius = BorderRadius.circular(16);
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Builder(
+          builder: (anchorContext) => Material(
+            color: active ? activeBg : Colors.transparent,
+            borderRadius: pillRadius,
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: const Key('grade-sort-field-button'),
+              onTap: () => unawaited(
+                showAppMenu<GradeSortField>(
+                  context: anchorContext,
+                  anchorRadius: 16,
+                  items: <AppMenuItem<GradeSortField>>[
+                    for (final f in GradeSortField.values)
+                      AppMenuItem<GradeSortField>(
+                        value: f,
+                        label: f.label,
+                        selected: f == field,
+                        trailing: f == field
+                            ? Icon(
+                                f == GradeSortField.original
+                                    ? Icons.check_rounded
+                                    : (descending
+                                          ? Icons.arrow_downward_rounded
+                                          : Icons.arrow_upward_rounded),
+                                size: 17,
+                                color: scheme.primary,
+                              )
+                            : null,
+                      ),
+                  ],
+                  onSelected: onSelectField,
+                ),
+              ),
+              child: SizedBox(
+                height: 32,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(Icons.sort_rounded, size: 15, color: fg),
+                      const SizedBox(width: 4),
+                      Text(
+                        active ? field.label : '排序',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: fg,
+                          fontWeight: active
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (active) ...<Widget>[
+          const SizedBox(width: 6),
+          Tooltip(
+            message: descending ? '降序（点击切换升序）' : '升序（点击切换降序）',
+            child: Material(
+              color: activeBg,
+              borderRadius: pillRadius,
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                key: const Key('grade-sort-direction-button'),
+                onTap: onToggleDirection,
+                child: SizedBox(
+                  width: 32,
+                  height: 32,
+                  child: Icon(
+                    descending
+                        ? Icons.arrow_downward_rounded
+                        : Icons.arrow_upward_rounded,
+                    size: 16,
+                    color: scheme.primary,
+                  ),
+                ),
+              ),
+            ),
           ),
         ],
       ],
@@ -1370,7 +1587,7 @@ class _GpaStatsCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      '修读门数',
+                      '成绩门数',
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: scheme.onSecondaryContainer,
                       ),

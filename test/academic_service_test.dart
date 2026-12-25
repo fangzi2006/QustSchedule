@@ -338,6 +338,138 @@ void main() {
       expect(cached?.items.single.components, equals(details));
     });
   });
+
+  group('sortGrades', () {
+    const sample = <GradeItem>[
+      GradeItem(
+        courseName: '大学英语',
+        credit: 2.0,
+        gradePoint: 3.5,
+        rawScore: '85',
+        numericScore: 85.0,
+        courseNature: '必修课',
+      ),
+      GradeItem(
+        courseName: '军事理论',
+        credit: 1.0,
+        rawScore: '优秀',
+        courseNature: '通识课',
+      ),
+      GradeItem(
+        courseName: '高等数学',
+        credit: 5.0,
+        gradePoint: 4.5,
+        rawScore: '95',
+        numericScore: 95.0,
+        courseNature: '必修课',
+      ),
+      GradeItem(
+        courseName: '体育缓考',
+        credit: 1.0,
+        rawScore: '缓考',
+        courseNature: '',
+      ),
+      GradeItem(
+        courseName: '数据结构',
+        credit: 4.0,
+        gradePoint: 3.5,
+        rawScore: '85',
+        courseNature: '专业必修',
+      ),
+      GradeItem(
+        courseName: '形势与政策',
+        credit: 1.0,
+        gradePoint: 2.0,
+        rawScore: '合格',
+        courseNature: '通识课',
+      ),
+    ];
+
+    test('original field or length <= 1 returns identical list', () {
+      expect(
+        identical(sortGrades(sample, field: GradeSortField.original), sample),
+        isTrue,
+      );
+      const single = <GradeItem>[
+        GradeItem(courseName: '单科', credit: 2.0, rawScore: '88'),
+      ];
+      expect(
+        identical(sortGrades(single, field: GradeSortField.score), single),
+        isTrue,
+      );
+    });
+
+    test(
+      'sorts by score, gradePoint, credit and courseNature with nulls last',
+      () {
+        expect(
+          sortGrades(
+            sample,
+            field: GradeSortField.score,
+          ).map((e) => e.courseName).toList(),
+          <String>['高等数学', '军事理论', '数据结构', '大学英语', '形势与政策', '体育缓考'],
+        );
+        expect(
+          sortGrades(
+            sample,
+            field: GradeSortField.score,
+            descending: false,
+          ).map((e) => e.courseName).toList(),
+          <String>['形势与政策', '数据结构', '大学英语', '高等数学', '军事理论', '体育缓考'],
+        );
+        expect(
+          sortGrades(
+            sample,
+            field: GradeSortField.gradePoint,
+            descending: false,
+          ).map((e) => e.courseName).toList(),
+          <String>['形势与政策', '数据结构', '大学英语', '高等数学', '军事理论', '体育缓考'],
+        );
+        expect(
+          sortGrades(
+            sample,
+            field: GradeSortField.credit,
+          ).map((e) => e.courseName).toList(),
+          <String>['高等数学', '数据结构', '大学英语', '军事理论', '形势与政策', '体育缓考'],
+        );
+        final byNature = sortGrades(
+          sample,
+          field: GradeSortField.courseNature,
+          descending: false,
+        );
+        expect(byNature.last.courseName, '体育缓考');
+        expect(
+          byNature
+              .where((e) => e.courseNature == '必修课')
+              .map((e) => e.courseName)
+              .toList(),
+          <String>['高等数学', '大学英语'],
+        );
+
+        const sameCourse = <GradeItem>[
+          GradeItem(
+            courseName: '电路',
+            credit: 3.0,
+            rawScore: '60',
+            examNature: '补考一',
+          ),
+          GradeItem(
+            courseName: '电路',
+            credit: 3.0,
+            rawScore: '60',
+            examNature: '正常考试',
+          ),
+        ];
+        expect(
+          sortGrades(
+            sameCourse,
+            field: GradeSortField.score,
+          ).map((e) => e.examNature).toList(),
+          <String>['正常考试', '补考一'],
+        );
+      },
+    );
+  });
 }
 
 class _SpyGradesCache extends InMemoryGradesCache {
