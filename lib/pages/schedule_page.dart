@@ -22,7 +22,6 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
-import 'package:zf_academic/zf_academic.dart';
 
 import '../src/app_model.dart';
 import '../src/preferences_repository.dart' show minCellHeight;
@@ -842,16 +841,22 @@ class _WeekPagerState extends State<_WeekPager> {
   /// 手指正按着拖（含松手后的惯性直到完全停下）。
   bool _dragging = false;
 
-  Timer? _prewarmDelayTimer;
-  int _prewarmGen = 0;
-  bool _prewarmInFlight = false;
-  int? _prewarmAnchorWeek;
-  CourseBlockLayoutSnapshot? _layoutSnapshot;
-  int _prewarmedMaxWeek = -1;
-  int _prewarmedRevision = -1;
-  CourseBlockLayoutSnapshot? _prewarmedSnapshot;
-  final Set<int> _prewarmedWeeks = <int>{};
-  bool _postFramePrewarmScheduled = false;
+  late final ScheduleWeekPrewarmer _prewarmer = ScheduleWeekPrewarmer(
+    resolveWeek: (week) => model.scheduleState.resolvedWeekFor(week),
+    canRun: () =>
+        mounted &&
+        _tickersEnabled &&
+        !_dragging &&
+        _animatingTo == null &&
+        !widget.appearanceDragging.value &&
+        model.scheduleState.schedule != null,
+    currentWeekOf: () => widget.shownWeek.value,
+    maxWeekOf: () => model.scheduleState.maxWeek,
+    scopeKeyOf: () => model.scheduleState.schedule == null
+        ? null
+        : model.scheduleState.dataRevision,
+    onImmediateNeighborsReady: _enableNeighborCacheIfReady,
+  );
 
   /// 是否已开启相邻 1 周预缓存（首帧保持 false 避免冷启动同步建三周，
   /// 空闲预热完 ±1 周排版缓存后立即开启并常驻，消除后续翻周第 1 像素同步建周掉帧）。
@@ -868,7 +873,7 @@ class _WeekPagerState extends State<_WeekPager> {
     // 订阅的是**周次通知源**而不是整个 model：内容变化与翻页无关，
     // 而周次变化也不该拖着整张课表重建。
     model.scheduleState.weekNotifier.addListener(_onWeekChanged);
-    widget.shownWeek.addListener(_onShownWeekChanged);
+    widget.shownWeek.addListener(_prewarmer.schedule);
     widget.appearanceDragging.addListener(_onAppearanceDraggingChanged);
   }
 
@@ -881,9 +886,7 @@ class _WeekPagerState extends State<_WeekPager> {
       _tickerModeNotifier = nextTicker;
       _tickerModeNotifier!.addListener(_onTickerModeChanged);
       _tickersEnabled = nextTicker.value.enabled;
-      if (!_tickersEnabled) {
-        _cancelNeighborPrewarm();
-      }
+      if (!_tickersEnabled) _prewarmer.cancel();
     }
   }
 
@@ -895,22 +898,22 @@ class _WeekPagerState extends State<_WeekPager> {
       widget.model.scheduleState.weekNotifier.addListener(_onWeekChanged);
     }
     if (oldWidget.shownWeek != widget.shownWeek) {
-      oldWidget.shownWeek.removeListener(_onShownWeekChanged);
-      widget.shownWeek.addListener(_onShownWeekChanged);
+      oldWidget.shownWeek.removeListener(_prewarmer.schedule);
+      widget.shownWeek.addListener(_prewarmer.schedule);
     }
     if (oldWidget.appearanceDragging != widget.appearanceDragging) {
       oldWidget.appearanceDragging.removeListener(_onAppearanceDraggingChanged);
       widget.appearanceDragging.addListener(_onAppearanceDraggingChanged);
     }
-    _scheduleNeighborPrewarm();
+    _prewarmer.schedule();
   }
 
   @override
   void dispose() {
     _tickerModeNotifier?.removeListener(_onTickerModeChanged);
-    _cancelNeighborPrewarm();
+    _prewarmer.dispose();
     widget.appearanceDragging.removeListener(_onAppearanceDraggingChanged);
-    widget.shownWeek.removeListener(_onShownWeekChanged);
+    widget.shownWeek.removeListener(_prewarmer.schedule);
     model.scheduleState.weekNotifier.removeListener(_onWeekChanged);
     _controller.dispose();
     super.dispose();
@@ -919,9 +922,9 @@ class _WeekPagerState extends State<_WeekPager> {
   void _onAppearanceDraggingChanged() {
     if (!mounted) return;
     if (widget.appearanceDragging.value) {
-      _cancelNeighborPrewarm();
+      _prewarmer.cancel();
     } else {
-      _scheduleNeighborPrewarm();
+      _prewarmer.schedule();
     }
   }
 
@@ -931,51 +934,11 @@ class _WeekPagerState extends State<_WeekPager> {
     if (enabled == _tickersEnabled) return;
     _tickersEnabled = enabled;
     if (!enabled) {
-      // 切去其他 Tab 或推入二级页时立即停止邻周预热，避免离屏后台拉帧。
-      _cancelNeighborPrewarm();
+      // 切去其他 Tab 或推入二级页时立即停止预热，避免离屏后台拉帧。
+      _prewarmer.cancel();
     } else {
-      _scheduleNeighborPrewarm();
+      _prewarmer.schedule();
     }
-  }
-
-  void _cancelNeighborPrewarm() {
-    _prewarmGen++;
-    _prewarmInFlight = false;
-    _prewarmAnchorWeek = null;
-    _prewarmDelayTimer?.cancel();
-    _prewarmDelayTimer = null;
-  }
-
-  void _onShownWeekChanged() {
-    _scheduleNeighborPrewarm();
-  }
-
-  void _onLayoutSnapshot(CourseBlockLayoutSnapshot snapshot) {
-    final snapshotChanged = _layoutSnapshot != snapshot;
-    _layoutSnapshot = snapshot;
-    if (widget.appearanceDragging.value) return;
-    if (!snapshotChanged &&
-        _prewarmedRevision == model.scheduleState.dataRevision &&
-        _prewarmedWeeks.length >= model.scheduleState.maxWeek) {
-      return;
-    }
-    if (_postFramePrewarmScheduled) return;
-    _postFramePrewarmScheduled = true;
-    // 推迟到布局阶段结束后的 post-frame 再入队两级全学期分片预热，保持 LayoutBuilder 阶段纯净。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _postFramePrewarmScheduled = false;
-      if (mounted) {
-        _scheduleNeighborPrewarm();
-      }
-    });
-  }
-
-  bool _hasImmediateNeighborsPrewarmed(int currentWeek, int maxWeek) {
-    final nextReady =
-        currentWeek + 1 > maxWeek || _prewarmedWeeks.contains(currentWeek + 1);
-    final prevReady =
-        currentWeek - 1 < 1 || _prewarmedWeeks.contains(currentWeek - 1);
-    return nextReady && prevReady;
   }
 
   void _enableNeighborCacheIfReady() {
@@ -989,205 +952,6 @@ class _WeekPagerState extends State<_WeekPager> {
       return;
     }
     setState(() => _neighborCacheEnabled = true);
-  }
-
-  void _scheduleNeighborPrewarm() {
-    if (!mounted ||
-        !_tickersEnabled ||
-        _dragging ||
-        _animatingTo != null ||
-        widget.appearanceDragging.value) {
-      _cancelNeighborPrewarm();
-      return;
-    }
-    final snapshot = _layoutSnapshot;
-    if (snapshot == null || model.scheduleState.schedule == null) return;
-
-    final currentWeek = widget.shownWeek.value;
-    final maxWeek = model.scheduleState.maxWeek;
-    final revision = model.scheduleState.dataRevision;
-    final cacheScopeChanged =
-        _prewarmedMaxWeek != maxWeek ||
-        _prewarmedRevision != revision ||
-        _prewarmedSnapshot != snapshot;
-    if (cacheScopeChanged) {
-      _prewarmedMaxWeek = maxWeek;
-      _prewarmedRevision = revision;
-      _prewarmedSnapshot = snapshot;
-      _prewarmedWeeks.clear();
-    }
-    _prewarmedWeeks.add(currentWeek);
-
-    if (_hasImmediateNeighborsPrewarmed(currentWeek, maxWeek)) {
-      _enableNeighborCacheIfReady();
-    }
-
-    if (_prewarmedWeeks.length >= maxWeek) {
-      _cancelNeighborPrewarm();
-      return;
-    }
-
-    if (!cacheScopeChanged &&
-        _prewarmInFlight &&
-        (_prewarmAnchorWeek == currentWeek ||
-            _hasImmediateNeighborsPrewarmed(currentWeek, maxWeek))) {
-      return;
-    }
-
-    _cancelNeighborPrewarm();
-
-    // 两级优先级队列：先热紧邻 ±1 周（完成后立即开启邻周缓存），再由近及远扫完全学期。
-    final targetWeeks = <int>[];
-    for (var delta = 1; delta < maxWeek; delta++) {
-      final forward = currentWeek + delta;
-      if (forward <= maxWeek && !_prewarmedWeeks.contains(forward)) {
-        targetWeeks.add(forward);
-      }
-      final backward = currentWeek - delta;
-      if (backward >= 1 && !_prewarmedWeeks.contains(backward)) {
-        targetWeeks.add(backward);
-      }
-    }
-    if (targetWeeks.isEmpty) {
-      _enableNeighborCacheIfReady();
-      return;
-    }
-
-    const chunkSize = 3;
-    const frameBudget = Duration(microseconds: 1500);
-    var weekCursor = 0;
-    var entryCursor = 0;
-    List<_PrewarmBlockSpec>? currentWeekSpecs;
-    final gen = _prewarmGen;
-    _prewarmInFlight = true;
-    _prewarmAnchorWeek = currentWeek;
-
-    void scheduleNextFrameSlice() {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted ||
-            !_tickersEnabled ||
-            gen != _prewarmGen ||
-            _dragging ||
-            _animatingTo != null ||
-            widget.appearanceDragging.value ||
-            model.scheduleState.schedule == null) {
-          if (gen == _prewarmGen) {
-            _prewarmInFlight = false;
-            _prewarmAnchorWeek = null;
-          }
-          return;
-        }
-        final stopwatch = Stopwatch()..start();
-        while (weekCursor < targetWeeks.length) {
-          final targetWeek = targetWeeks[weekCursor];
-          currentWeekSpecs ??= _collectPrewarmSpecsForWeek(
-            model.scheduleState.resolvedWeekFor(targetWeek),
-            snapshot,
-          );
-          final specs = currentWeekSpecs!;
-          if (entryCursor >= specs.length) {
-            _prewarmedWeeks.add(targetWeek);
-            weekCursor++;
-            entryCursor = 0;
-            currentWeekSpecs = null;
-            if (_hasImmediateNeighborsPrewarmed(currentWeek, maxWeek)) {
-              _enableNeighborCacheIfReady();
-            }
-            if (stopwatch.elapsed >= frameBudget) {
-              break;
-            }
-            continue;
-          }
-          final end = (entryCursor + chunkSize < specs.length)
-              ? entryCursor + chunkSize
-              : specs.length;
-          while (entryCursor < end) {
-            final spec = specs[entryCursor++];
-            CourseBlock.prewarmEntry(
-              entry: spec.entry,
-              slot: const (index: 0, total: 1),
-              snapshot: snapshot,
-              coveredTopInset: spec.coveredTopInset,
-              coveredBottomInset: spec.coveredBottomInset,
-              overrideHeight: spec.outerHeight,
-              hasSyncConflict: spec.hasSyncConflict,
-              isExam: spec.isExam,
-              borderWidth: spec.borderWidth,
-            );
-          }
-          if (entryCursor >= specs.length) {
-            _prewarmedWeeks.add(targetWeek);
-            weekCursor++;
-            entryCursor = 0;
-            currentWeekSpecs = null;
-            if (_hasImmediateNeighborsPrewarmed(currentWeek, maxWeek)) {
-              _enableNeighborCacheIfReady();
-            }
-          }
-          if (stopwatch.elapsed >= frameBudget) {
-            break;
-          }
-        }
-        if (weekCursor >= targetWeeks.length) {
-          _prewarmInFlight = false;
-          _prewarmAnchorWeek = null;
-          if (_hasImmediateNeighborsPrewarmed(currentWeek, maxWeek)) {
-            _enableNeighborCacheIfReady();
-          }
-          return;
-        }
-        scheduleNextFrameSlice();
-      });
-      // Timer 回调里可能处于无脏标记的静止状态，必须显式请求一帧，
-      // 否则 postFrameCallback 会在屏幕完全静止时得不到调度。
-      WidgetsBinding.instance.ensureVisualUpdate();
-    }
-
-    _prewarmDelayTimer = Timer(const Duration(milliseconds: 90), () {
-      _prewarmDelayTimer = null;
-      if (!mounted ||
-          !_tickersEnabled ||
-          gen != _prewarmGen ||
-          _dragging ||
-          _animatingTo != null ||
-          widget.appearanceDragging.value ||
-          model.scheduleState.schedule == null) {
-        if (gen == _prewarmGen) {
-          _prewarmInFlight = false;
-          _prewarmAnchorWeek = null;
-        }
-        return;
-      }
-      scheduleNextFrameSlice();
-    });
-  }
-
-  /// 与 `_WeekView._buildClusterBlocks` 共用同一套排布计算，确保预热与真实渲染
-  /// 的可见卡片集合、高度、遮挡内缩、描边宽度（含冲突 `1.6` / 考试 `1.2`）及 `isExam` 100% 一致。
-  static List<_PrewarmBlockSpec> _collectPrewarmSpecsForWeek(
-    ResolvedWeekView resolved,
-    CourseBlockLayoutSnapshot snapshot,
-  ) {
-    final placements = computeWeekBlockPlacements(
-      resolved,
-      rows: snapshot.rows,
-      rowHeight: snapshot.rowHeight,
-    );
-    return <_PrewarmBlockSpec>[
-      for (final p in placements)
-        _PrewarmBlockSpec(
-          entry: scheduleBlockEntryFromResolved(p.item),
-          outerHeight: p.outerHeight,
-          coveredTopInset: p.tuckTop,
-          coveredBottomInset: p.tuckBottom,
-          hasSyncConflict: p.hasSyncConflict,
-          isExam: p.item.isExam,
-          borderWidth: CourseBlock.borderWidthFor(
-            hasSyncConflict: p.hasSyncConflict,
-            isExam: p.item.isExam,
-          ),
-        ),
-    ];
   }
 
   /// 外部改了周次（点箭头 / 选周 / 回到本周 / 校准）→ 动画滚到对应页。
@@ -1214,7 +978,7 @@ class _WeekPagerState extends State<_WeekPager> {
 
     _dragging = false;
     _animatingTo = target;
-    _cancelNeighborPrewarm();
+    _prewarmer.cancel();
 
     final animation = _controller.animateToPage(
       target,
@@ -1227,7 +991,7 @@ class _WeekPagerState extends State<_WeekPager> {
       _animatingTo = null;
       // 动画被打断（拖拽接管）时，落点由手决定：以实际停下的页为准。
       _settleToPage();
-      _scheduleNeighborPrewarm();
+      _prewarmer.schedule();
     });
   }
 
@@ -1236,7 +1000,7 @@ class _WeekPagerState extends State<_WeekPager> {
   bool _onScrollNotification(ScrollNotification notification) {
     if (notification.depth != 0) return false;
     if (notification is ScrollStartNotification) {
-      _cancelNeighborPrewarm();
+      _prewarmer.cancel();
       if (notification.dragDetails != null) {
         _dragging = true;
         // 真拖拽接管：程序动画的目标作废，否则拖到一半会被"拉回"原目标。
@@ -1246,7 +1010,7 @@ class _WeekPagerState extends State<_WeekPager> {
       // 拖拽 + 惯性彻底停下（按住不会走到这里，因为 hold 已被忽略）。
       _dragging = false;
       _settleToPage();
-      _scheduleNeighborPrewarm();
+      _prewarmer.schedule();
     }
     return false;
   }
@@ -1309,8 +1073,9 @@ class _WeekPagerState extends State<_WeekPager> {
               shownWeek: widget.shownWeek,
               appearanceDragging: widget.appearanceDragging,
               onLayoutSnapshot: (snapshot) {
-                if (week == widget.shownWeek.value || _layoutSnapshot == null) {
-                  _onLayoutSnapshot(snapshot);
+                if (week == widget.shownWeek.value ||
+                    !_prewarmer.hasLayoutSnapshot) {
+                  _prewarmer.reportLayoutSnapshot(snapshot);
                 }
               },
               onEffectiveCellHeightChanged: (height) {
@@ -2256,24 +2021,4 @@ class _ScheduleRemarks extends StatelessWidget {
     if (!model.showScheduleRemarksSection) return const SizedBox.shrink();
     return ScheduleRemarksSection(remarks: model.scheduleState.scheduleRemarks);
   }
-}
-
-class _PrewarmBlockSpec {
-  const _PrewarmBlockSpec({
-    required this.entry,
-    required this.outerHeight,
-    required this.coveredTopInset,
-    required this.coveredBottomInset,
-    required this.hasSyncConflict,
-    required this.isExam,
-    required this.borderWidth,
-  });
-
-  final ScheduleEntry entry;
-  final double outerHeight;
-  final double coveredTopInset;
-  final double coveredBottomInset;
-  final bool hasSyncConflict;
-  final bool isExam;
-  final double borderWidth;
 }

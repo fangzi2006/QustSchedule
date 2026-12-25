@@ -129,7 +129,7 @@
 | [`lib/widgets/formatted_text_span.dart`](../../lib/widgets/formatted_text_span.dart) | `buildTextSpanFromSegments()`, `buildFormattedTextSpan()` | 更新日志行内富文本 `TextSpan` 拼装（消费 `formatted_text.dart`） |
 | [`lib/widgets/page_skeleton.dart`](../../lib/widgets/page_skeleton.dart) | `CardList/Document/PreviewSettingsTransitionPlaceholder` | 260ms 路由入场零 Ticker 静态骨架 |
 | [`lib/widgets/reminder_permission_tile.dart`](../../lib/widgets/reminder_permission_tile.dart) | `ReminderPermissionTile`, `showReminderGuideToast()` | 权限状态条目与跳设置指路 Toast |
-| [`lib/widgets/schedule_grid_shared.dart`](../../lib/widgets/schedule_grid_shared.dart) | `kScheduleTimeColumnWidth`, `WeekBlockPlacement`, `computeWeekBlockPlacements()`, `computeAutoFitScheduleRowHeight()`, `scheduleBlockEntryFromResolved()`, `ScheduleTimeAxisSpec`, `ScheduleGridPainter`, `ScheduleRemarksSection` | 主周课表与其他学期课表共享的网格与缓存时间轴合并画笔、叠卡排布求解与实践/其他备注卡片组 |
+| [`lib/widgets/schedule_grid_shared.dart`](../../lib/widgets/schedule_grid_shared.dart) | `kScheduleTimeColumnWidth`, `WeekBlockPlacement`, `computeWeekBlockPlacements()`, `computeAutoFitScheduleRowHeight()`, `scheduleBlockEntryFromResolved()`, `ScheduleTimeAxisSpec`, `ScheduleWeekPrewarmer`, `ScheduleGridPainter`, `ScheduleRemarksSection` | 主周课表与其他学期课表共享的网格与缓存时间轴合并画笔、两级全学期预热调度器、叠卡排布求解与实践/其他备注卡片组 |
 | [`lib/widgets/section_title.dart`](../../lib/widgets/section_title.dart) | `SectionTitle` | 分组小标题 |
 | [`lib/widgets/status_popup.dart`](../../lib/widgets/status_popup.dart) | `StatusPopup` | 顶栏右侧状态气泡 |
 | [`lib/widgets/time_wheel_picker.dart`](../../lib/widgets/time_wheel_picker.dart) | `showTimeWheel()`, `showTimeRangeWheel()`, `showWeekCalibrationWheel()` | 时间/节数/周次滚轮选择器 |

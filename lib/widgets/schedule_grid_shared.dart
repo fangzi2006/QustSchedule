@@ -1,6 +1,7 @@
 /// 周课表与「其他学期课表」共享的网格几何、时间轴、画笔与实践/其他备注组件。
 library;
 
+import 'dart:async' show Timer;
 import 'dart:collection' show LinkedHashMap;
 import 'dart:math' as math;
 
@@ -12,6 +13,7 @@ import 'package:zf_academic/zf_academic.dart';
 import '../src/schedule_engine/projection_engine.dart';
 import '../src/timetable.dart' show SectionTime, formatClock, sectionOfPeriod;
 import '../theme/app_theme.dart';
+import 'course_tile.dart' show CourseBlock, CourseBlockLayoutSnapshot;
 
 /// 左侧时间列固定宽度：刚好容纳 `08:00` 5 字符，并配合 FittedBox 防止大字号折行。
 const double kScheduleTimeColumnWidth = 34;
@@ -301,52 +303,204 @@ class ScheduleTimeAxisSpec {
   );
 }
 
-final class _TimeAxisRowPainters {
-  const _TimeAxisRowPainters({
-    required this.periodPainter,
-    required this.startPainter,
-    required this.endPainter,
-    required this.naturalWidth,
-    required this.naturalHeight,
+typedef _TimeAxisRow = ({
+  TextPainter period,
+  TextPainter? start,
+  TextPainter? end,
+  double width,
+  double height,
+});
+
+/// 两级全学期空闲帧排版预热调度器（主周课表与其他学期课表共用）。
+///
+/// 静止 `90ms` 后优先预热 `±1` 周（完成后回调 [onImmediateNeighborsReady]），
+/// 再由近及远以 `<= 1.5ms/帧` 静默扫完全学期；按 `(scopeKey, maxWeek, snapshot)` 去重。
+class ScheduleWeekPrewarmer {
+  ScheduleWeekPrewarmer({
+    required this.resolveWeek,
+    required this.canRun,
+    required this.currentWeekOf,
+    required this.maxWeekOf,
+    required this.scopeKeyOf,
+    this.onImmediateNeighborsReady,
   });
 
-  final TextPainter periodPainter;
-  final TextPainter? startPainter;
-  final TextPainter? endPainter;
-  final double naturalWidth;
-  final double naturalHeight;
+  final ResolvedWeekView Function(int week) resolveWeek;
+  final bool Function() canRun;
+  final int Function() currentWeekOf;
+  final int Function() maxWeekOf;
+  final Object? Function() scopeKeyOf;
+  final VoidCallback? onImmediateNeighborsReady;
 
-  void dispose() {
-    periodPainter.dispose();
-    startPainter?.dispose();
-    endPainter?.dispose();
+  Timer? _delayTimer;
+  int _gen = 0;
+  bool _inFlight = false;
+  int? _anchorWeek;
+  CourseBlockLayoutSnapshot? _layoutSnapshot;
+  Object? _warmedScopeKey;
+  int _warmedMaxWeek = -1;
+  CourseBlockLayoutSnapshot? _warmedSnapshot;
+  final Set<int> _warmedWeeks = <int>{};
+  bool _postFrameScheduled = false;
+
+  bool get hasLayoutSnapshot => _layoutSnapshot != null;
+
+  void cancel() {
+    _gen++;
+    _inFlight = false;
+    _anchorWeek = null;
+    _delayTimer?.cancel();
+    _delayTimer = null;
   }
-}
 
-final class _TimeAxisCacheKey {
-  const _TimeAxisCacheKey({required this.rows, required this.spec});
+  void dispose() => cancel();
 
-  final int rows;
-  final ScheduleTimeAxisSpec spec;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is _TimeAxisCacheKey && other.rows == rows && other.spec == spec;
-
-  @override
-  int get hashCode => Object.hash(rows, spec);
-}
-
-final class _TimeAxisCacheEntry {
-  const _TimeAxisCacheEntry(this.rows);
-
-  final List<_TimeAxisRowPainters> rows;
-
-  void dispose() {
-    for (final row in rows) {
-      row.dispose();
+  void reportLayoutSnapshot(CourseBlockLayoutSnapshot snapshot) {
+    final changed = _layoutSnapshot != snapshot;
+    _layoutSnapshot = snapshot;
+    if (!canRun()) return;
+    if (!changed &&
+        _warmedScopeKey == scopeKeyOf() &&
+        _warmedWeeks.length >= maxWeekOf()) {
+      return;
     }
+    if (_postFrameScheduled) return;
+    _postFrameScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _postFrameScheduled = false;
+      schedule();
+    });
+  }
+
+  bool _immediateReady(int week, int maxWeek) =>
+      (week + 1 > maxWeek || _warmedWeeks.contains(week + 1)) &&
+      (week - 1 < 1 || _warmedWeeks.contains(week - 1));
+
+  void schedule() {
+    if (!canRun()) {
+      cancel();
+      return;
+    }
+    final snapshot = _layoutSnapshot;
+    final scopeKey = scopeKeyOf();
+    final maxWeek = maxWeekOf();
+    if (snapshot == null || scopeKey == null || maxWeek <= 0) return;
+
+    final week = currentWeekOf().clamp(1, maxWeek);
+    final scopeChanged =
+        _warmedMaxWeek != maxWeek ||
+        _warmedScopeKey != scopeKey ||
+        _warmedSnapshot != snapshot;
+    if (scopeChanged) {
+      _warmedMaxWeek = maxWeek;
+      _warmedScopeKey = scopeKey;
+      _warmedSnapshot = snapshot;
+      _warmedWeeks.clear();
+    }
+    _warmedWeeks.add(week);
+
+    if (_immediateReady(week, maxWeek)) {
+      onImmediateNeighborsReady?.call();
+    }
+    if (_warmedWeeks.length >= maxWeek) {
+      cancel();
+      return;
+    }
+    if (!scopeChanged &&
+        _inFlight &&
+        (_anchorWeek == week || _immediateReady(week, maxWeek))) {
+      return;
+    }
+
+    cancel();
+
+    final targetWeeks = <int>[
+      for (var d = 1; d < maxWeek; d++) ...<int>[
+        if (week + d <= maxWeek && !_warmedWeeks.contains(week + d)) week + d,
+        if (week - d >= 1 && !_warmedWeeks.contains(week - d)) week - d,
+      ],
+    ];
+    if (targetWeeks.isEmpty) {
+      onImmediateNeighborsReady?.call();
+      return;
+    }
+
+    const chunkSize = 3;
+    const frameBudget = Duration(microseconds: 1500);
+    var weekCursor = 0;
+    var entryCursor = 0;
+    List<WeekBlockPlacement>? placements;
+    final gen = _gen;
+    _inFlight = true;
+    _anchorWeek = week;
+
+    void nextSlice() {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (gen != _gen || !canRun() || scopeKeyOf() != scopeKey) {
+          if (gen == _gen) {
+            _inFlight = false;
+            _anchorWeek = null;
+          }
+          return;
+        }
+        final sw = Stopwatch()..start();
+        while (weekCursor < targetWeeks.length) {
+          final w = targetWeeks[weekCursor];
+          placements ??= computeWeekBlockPlacements(
+            resolveWeek(w),
+            rows: snapshot.rows,
+            rowHeight: snapshot.rowHeight,
+          );
+          final list = placements!;
+          final end = math.min(entryCursor + chunkSize, list.length);
+          while (entryCursor < end) {
+            final p = list[entryCursor++];
+            CourseBlock.prewarmEntry(
+              entry: scheduleBlockEntryFromResolved(p.item),
+              slot: const (index: 0, total: 1),
+              snapshot: snapshot,
+              coveredTopInset: p.tuckTop,
+              coveredBottomInset: p.tuckBottom,
+              overrideHeight: p.outerHeight,
+              hasSyncConflict: p.hasSyncConflict,
+              isExam: p.item.isExam,
+            );
+          }
+          if (entryCursor >= list.length) {
+            _warmedWeeks.add(w);
+            weekCursor++;
+            entryCursor = 0;
+            placements = null;
+            if (_immediateReady(week, maxWeek)) {
+              onImmediateNeighborsReady?.call();
+            }
+          }
+          if (sw.elapsed >= frameBudget) break;
+        }
+        if (weekCursor >= targetWeeks.length) {
+          _inFlight = false;
+          _anchorWeek = null;
+          if (_immediateReady(week, maxWeek)) {
+            onImmediateNeighborsReady?.call();
+          }
+          return;
+        }
+        nextSlice();
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+
+    _delayTimer = Timer(const Duration(milliseconds: 90), () {
+      _delayTimer = null;
+      if (gen != _gen || !canRun() || scopeKeyOf() != scopeKey) {
+        if (gen == _gen) {
+          _inFlight = false;
+          _anchorWeek = null;
+        }
+        return;
+      }
+      nextSlice();
+    });
   }
 }
 
@@ -367,28 +521,37 @@ class ScheduleGridPainter extends CustomPainter {
   final ScheduleTimeAxisSpec? timeAxis;
 
   static const int _maxTimeAxisCacheEntries = 8;
-  static final LinkedHashMap<_TimeAxisCacheKey, _TimeAxisCacheEntry>
-  _timeAxisCache = LinkedHashMap<_TimeAxisCacheKey, _TimeAxisCacheEntry>();
+  static final LinkedHashMap<(int, ScheduleTimeAxisSpec), List<_TimeAxisRow>>
+  _timeAxisCache =
+      LinkedHashMap<(int, ScheduleTimeAxisSpec), List<_TimeAxisRow>>();
 
   static int _debugTimeAxisBuildCount = 0;
 
   @visibleForTesting
   static int get debugTimeAxisBuildCountForTest => _debugTimeAxisBuildCount;
 
+  static void _disposeRows(List<_TimeAxisRow> rows) {
+    for (final row in rows) {
+      row.period.dispose();
+      row.start?.dispose();
+      row.end?.dispose();
+    }
+  }
+
   @visibleForTesting
   static void clearTimeAxisCacheForTest() {
-    for (final entry in _timeAxisCache.values) {
-      entry.dispose();
+    for (final rows in _timeAxisCache.values) {
+      _disposeRows(rows);
     }
     _timeAxisCache.clear();
     _debugTimeAxisBuildCount = 0;
   }
 
-  static _TimeAxisCacheEntry _resolveTimeAxis(
+  static List<_TimeAxisRow> _resolveTimeAxis(
     int rows,
     ScheduleTimeAxisSpec spec,
   ) {
-    final key = _TimeAxisCacheKey(rows: rows, spec: spec);
+    final key = (rows, spec);
     final cached = _timeAxisCache.remove(key);
     if (cached != null) {
       _timeAxisCache[key] = cached;
@@ -396,78 +559,47 @@ class ScheduleGridPainter extends CustomPainter {
     }
 
     _debugTimeAxisBuildCount++;
-    TextPainter layoutSingleLine(String text, TextStyle style) {
-      return TextPainter(
-        text: TextSpan(text: text, style: style),
-        textAlign: TextAlign.center,
-        textDirection: spec.textDirection,
-        textScaler: spec.textScaler,
-        locale: spec.locale,
-        maxLines: 1,
-      )..layout();
-    }
+    TextPainter layoutLine(String text, TextStyle style) => TextPainter(
+      text: TextSpan(text: text, style: style),
+      textAlign: TextAlign.center,
+      textDirection: spec.textDirection,
+      textScaler: spec.textScaler,
+      locale: spec.locale,
+      maxLines: 1,
+    )..layout();
 
-    final built = <_TimeAxisRowPainters>[];
+    final built = <_TimeAxisRow>[];
     for (var period = 1; period <= rows; period++) {
       final section = sectionOfPeriod(spec.sections, period);
       final start = section == null ? '' : formatClock(section.startMinutes);
       final end = section == null ? '' : formatClock(section.endMinutes);
-      final periodPainter = layoutSingleLine('$period', spec.periodStyle);
-      final startPainter = start.isEmpty
-          ? null
-          : layoutSingleLine(start, spec.clockStyle);
-      final endPainter = end.isEmpty
-          ? null
-          : layoutSingleLine(end, spec.clockStyle);
-      var naturalWidth = periodPainter.width;
-      if (startPainter != null && startPainter.width > naturalWidth) {
-        naturalWidth = startPainter.width;
-      }
-      if (endPainter != null && endPainter.width > naturalWidth) {
-        naturalWidth = endPainter.width;
-      }
-      final naturalHeight =
-          periodPainter.height +
-          (startPainter?.height ?? 0.0) +
-          (endPainter?.height ?? 0.0);
-      built.add(
-        _TimeAxisRowPainters(
-          periodPainter: periodPainter,
-          startPainter: startPainter,
-          endPainter: endPainter,
-          naturalWidth: naturalWidth,
-          naturalHeight: naturalHeight,
-        ),
-      );
+      final p = layoutLine('$period', spec.periodStyle);
+      final s = start.isEmpty ? null : layoutLine(start, spec.clockStyle);
+      final e = end.isEmpty ? null : layoutLine(end, spec.clockStyle);
+      final w = math.max(p.width, math.max(s?.width ?? 0.0, e?.width ?? 0.0));
+      final h = p.height + (s?.height ?? 0.0) + (e?.height ?? 0.0);
+      built.add((period: p, start: s, end: e, width: w, height: h));
     }
 
-    final entry = _TimeAxisCacheEntry(built);
     if (_timeAxisCache.length >= _maxTimeAxisCacheEntries) {
-      final oldestKey = _timeAxisCache.keys.first;
-      _timeAxisCache.remove(oldestKey)?.dispose();
+      final evicted = _timeAxisCache.remove(_timeAxisCache.keys.first);
+      if (evicted != null) _disposeRows(evicted);
     }
-    _timeAxisCache[key] = entry;
-    return entry;
+    _timeAxisCache[key] = built;
+    return built;
   }
 
-  static void _paintRowPainters(
+  static void _paintRow(
     Canvas canvas,
-    _TimeAxisRowPainters row, {
-    required double offsetX,
-    required double offsetY,
-  }) {
+    _TimeAxisRow row,
+    double offsetX,
+    double offsetY,
+  ) {
     var y = offsetY;
-    final p = row.periodPainter;
-    p.paint(canvas, Offset(offsetX + (row.naturalWidth - p.width) / 2, y));
-    y += p.height;
-    final s = row.startPainter;
-    if (s != null) {
-      s.paint(canvas, Offset(offsetX + (row.naturalWidth - s.width) / 2, y));
-      y += s.height;
-    }
-    final e = row.endPainter;
-    if (e != null) {
-      e.paint(canvas, Offset(offsetX + (row.naturalWidth - e.width) / 2, y));
+    for (final tp in <TextPainter?>[row.period, row.start, row.end]) {
+      if (tp == null) continue;
+      tp.paint(canvas, Offset(offsetX + (row.width - tp.width) / 2, y));
+      y += tp.height;
     }
   }
 
@@ -496,31 +628,27 @@ class ScheduleGridPainter extends CustomPainter {
       return;
     }
     final cached = _resolveTimeAxis(rows, spec);
-    final rowCount = math.min(rows, cached.rows.length);
+    final rowCount = math.min(rows, cached.length);
     for (var i = 0; i < rowCount; i++) {
-      final item = cached.rows[i];
-      if (item.naturalWidth <= 0 || item.naturalHeight <= 0) continue;
+      final item = cached[i];
+      if (item.width <= 0 || item.height <= 0) continue;
       final rowTop = i * rowHeight;
-      final scaleX = timeColumnWidth / item.naturalWidth;
-      final scaleY = rowHeight / item.naturalHeight;
-      final scale = math.min(1.0, math.min(scaleX, scaleY));
+      final scale = math.min(
+        1.0,
+        math.min(timeColumnWidth / item.width, rowHeight / item.height),
+      );
       if (scale < 1.0) {
         canvas.save();
         canvas.translate(timeColumnWidth / 2, rowTop + rowHeight / 2);
         canvas.scale(scale);
-        _paintRowPainters(
-          canvas,
-          item,
-          offsetX: -item.naturalWidth / 2,
-          offsetY: -item.naturalHeight / 2,
-        );
+        _paintRow(canvas, item, -item.width / 2, -item.height / 2);
         canvas.restore();
       } else {
-        _paintRowPainters(
+        _paintRow(
           canvas,
           item,
-          offsetX: (timeColumnWidth - item.naturalWidth) / 2,
-          offsetY: rowTop + (rowHeight - item.naturalHeight) / 2,
+          (timeColumnWidth - item.width) / 2,
+          rowTop + (rowHeight - item.height) / 2,
         );
       }
     }

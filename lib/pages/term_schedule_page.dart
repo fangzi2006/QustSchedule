@@ -1109,24 +1109,27 @@ class _TermWeekPagerState extends State<_TermWeekPager> {
   int? _animatingTo;
   bool _dragging = false;
   bool _neighborCacheEnabled = false;
-  Timer? _prewarmDelayTimer;
-  int _prewarmGen = 0;
-  bool _prewarmInFlight = false;
-  int? _prewarmAnchorWeek;
-  CourseBlockLayoutSnapshot? _layoutSnapshot;
-  Schedule? _prewarmedSchedule;
-  int _prewarmedMaxWeek = -1;
-  CourseBlockLayoutSnapshot? _prewarmedSnapshot;
-  final Set<int> _prewarmedWeeks = <int>{};
-  bool _postFramePrewarmScheduled = false;
   ValueListenable<TickerModeData>? _tickerModeNotifier;
   bool _tickersEnabled = true;
+
+  late final ScheduleWeekPrewarmer _prewarmer = ScheduleWeekPrewarmer(
+    resolveWeek: widget.controller.rawWeekFor,
+    canRun: () =>
+        mounted &&
+        _tickersEnabled &&
+        !_dragging &&
+        _animatingTo == null &&
+        widget.controller.schedule != null,
+    currentWeekOf: () => widget.shownWeek.value,
+    maxWeekOf: () => widget.maxWeek,
+    scopeKeyOf: () => widget.controller.schedule,
+  );
 
   @override
   void initState() {
     super.initState();
     widget.jumpRequest.addListener(_onJumpRequested);
-    widget.shownWeek.addListener(_onShownWeekChanged);
+    widget.shownWeek.addListener(_prewarmer.schedule);
     // 首帧后启用相邻 1 周预缓存，消除首帧同步建多周开销并保证后续翻周丝滑。
     if (widget.maxWeek > 1) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1146,9 +1149,7 @@ class _TermWeekPagerState extends State<_TermWeekPager> {
       _tickerModeNotifier = nextTicker;
       _tickerModeNotifier!.addListener(_onTickerModeChanged);
       _tickersEnabled = nextTicker.value.enabled;
-      if (!_tickersEnabled) {
-        _cancelPrewarm();
-      }
+      if (!_tickersEnabled) _prewarmer.cancel();
     }
   }
 
@@ -1160,17 +1161,17 @@ class _TermWeekPagerState extends State<_TermWeekPager> {
       widget.jumpRequest.addListener(_onJumpRequested);
     }
     if (oldWidget.shownWeek != widget.shownWeek) {
-      oldWidget.shownWeek.removeListener(_onShownWeekChanged);
-      widget.shownWeek.addListener(_onShownWeekChanged);
+      oldWidget.shownWeek.removeListener(_prewarmer.schedule);
+      widget.shownWeek.addListener(_prewarmer.schedule);
     }
-    _schedulePrewarm();
+    _prewarmer.schedule();
   }
 
   @override
   void dispose() {
     _tickerModeNotifier?.removeListener(_onTickerModeChanged);
-    _cancelPrewarm();
-    widget.shownWeek.removeListener(_onShownWeekChanged);
+    _prewarmer.dispose();
+    widget.shownWeek.removeListener(_prewarmer.schedule);
     widget.jumpRequest.removeListener(_onJumpRequested);
     _pagerController.dispose();
     super.dispose();
@@ -1182,185 +1183,10 @@ class _TermWeekPagerState extends State<_TermWeekPager> {
     if (enabled == _tickersEnabled) return;
     _tickersEnabled = enabled;
     if (!enabled) {
-      _cancelPrewarm();
+      _prewarmer.cancel();
     } else {
-      _schedulePrewarm();
+      _prewarmer.schedule();
     }
-  }
-
-  void _cancelPrewarm() {
-    _prewarmGen++;
-    _prewarmInFlight = false;
-    _prewarmAnchorWeek = null;
-    _prewarmDelayTimer?.cancel();
-    _prewarmDelayTimer = null;
-  }
-
-  void _onShownWeekChanged() {
-    _schedulePrewarm();
-  }
-
-  void _onLayoutSnapshot(CourseBlockLayoutSnapshot snapshot) {
-    final snapshotChanged = _layoutSnapshot != snapshot;
-    _layoutSnapshot = snapshot;
-    if (!snapshotChanged &&
-        identical(_prewarmedSchedule, widget.controller.schedule) &&
-        _prewarmedWeeks.length >= widget.maxWeek) {
-      return;
-    }
-    if (_postFramePrewarmScheduled) return;
-    _postFramePrewarmScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _postFramePrewarmScheduled = false;
-      if (mounted) {
-        _schedulePrewarm();
-      }
-    });
-  }
-
-  void _schedulePrewarm() {
-    if (!mounted || !_tickersEnabled || _dragging || _animatingTo != null) {
-      _cancelPrewarm();
-      return;
-    }
-    final snapshot = _layoutSnapshot;
-    final schedule = widget.controller.schedule;
-    if (snapshot == null || schedule == null) return;
-
-    final currentWeek = widget.shownWeek.value.clamp(1, widget.maxWeek);
-    final maxWeek = widget.maxWeek;
-    final scopeChanged =
-        !identical(_prewarmedSchedule, schedule) ||
-        _prewarmedMaxWeek != maxWeek ||
-        _prewarmedSnapshot != snapshot;
-    if (scopeChanged) {
-      _prewarmedSchedule = schedule;
-      _prewarmedMaxWeek = maxWeek;
-      _prewarmedSnapshot = snapshot;
-      _prewarmedWeeks.clear();
-    }
-    _prewarmedWeeks.add(currentWeek);
-
-    if (_prewarmedWeeks.length >= maxWeek) {
-      _cancelPrewarm();
-      return;
-    }
-
-    final immediateReady =
-        (currentWeek + 1 > maxWeek ||
-            _prewarmedWeeks.contains(currentWeek + 1)) &&
-        (currentWeek - 1 < 1 || _prewarmedWeeks.contains(currentWeek - 1));
-    if (!scopeChanged &&
-        _prewarmInFlight &&
-        (_prewarmAnchorWeek == currentWeek || immediateReady)) {
-      return;
-    }
-
-    _cancelPrewarm();
-
-    final targetWeeks = <int>[];
-    for (var delta = 1; delta < maxWeek; delta++) {
-      final forward = currentWeek + delta;
-      if (forward <= maxWeek && !_prewarmedWeeks.contains(forward)) {
-        targetWeeks.add(forward);
-      }
-      final backward = currentWeek - delta;
-      if (backward >= 1 && !_prewarmedWeeks.contains(backward)) {
-        targetWeeks.add(backward);
-      }
-    }
-    if (targetWeeks.isEmpty) return;
-
-    const chunkSize = 3;
-    const frameBudget = Duration(microseconds: 1500);
-    var weekCursor = 0;
-    var entryCursor = 0;
-    List<WeekBlockPlacement>? currentPlacements;
-    final gen = _prewarmGen;
-    _prewarmInFlight = true;
-    _prewarmAnchorWeek = currentWeek;
-
-    void scheduleNextFrameSlice() {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted ||
-            !_tickersEnabled ||
-            gen != _prewarmGen ||
-            _dragging ||
-            _animatingTo != null ||
-            !identical(widget.controller.schedule, schedule)) {
-          if (gen == _prewarmGen) {
-            _prewarmInFlight = false;
-            _prewarmAnchorWeek = null;
-          }
-          return;
-        }
-        final stopwatch = Stopwatch()..start();
-        while (weekCursor < targetWeeks.length) {
-          final targetWeek = targetWeeks[weekCursor];
-          currentPlacements ??= computeWeekBlockPlacements(
-            widget.controller.rawWeekFor(targetWeek),
-            rows: snapshot.rows,
-            rowHeight: snapshot.rowHeight,
-          );
-          final placements = currentPlacements!;
-          if (entryCursor >= placements.length) {
-            _prewarmedWeeks.add(targetWeek);
-            weekCursor++;
-            entryCursor = 0;
-            currentPlacements = null;
-            if (stopwatch.elapsed >= frameBudget) break;
-            continue;
-          }
-          final end = (entryCursor + chunkSize < placements.length)
-              ? entryCursor + chunkSize
-              : placements.length;
-          while (entryCursor < end) {
-            final p = placements[entryCursor++];
-            CourseBlock.prewarmEntry(
-              entry: scheduleBlockEntryFromResolved(p.item),
-              slot: const (index: 0, total: 1),
-              snapshot: snapshot,
-              coveredTopInset: p.tuckTop,
-              coveredBottomInset: p.tuckBottom,
-              overrideHeight: p.outerHeight,
-              hasSyncConflict: p.hasSyncConflict,
-              isExam: p.item.isExam,
-            );
-          }
-          if (entryCursor >= placements.length) {
-            _prewarmedWeeks.add(targetWeek);
-            weekCursor++;
-            entryCursor = 0;
-            currentPlacements = null;
-          }
-          if (stopwatch.elapsed >= frameBudget) break;
-        }
-        if (weekCursor >= targetWeeks.length) {
-          _prewarmInFlight = false;
-          _prewarmAnchorWeek = null;
-          return;
-        }
-        scheduleNextFrameSlice();
-      });
-      WidgetsBinding.instance.ensureVisualUpdate();
-    }
-
-    _prewarmDelayTimer = Timer(const Duration(milliseconds: 90), () {
-      _prewarmDelayTimer = null;
-      if (!mounted ||
-          !_tickersEnabled ||
-          gen != _prewarmGen ||
-          _dragging ||
-          _animatingTo != null ||
-          !identical(widget.controller.schedule, schedule)) {
-        if (gen == _prewarmGen) {
-          _prewarmInFlight = false;
-          _prewarmAnchorWeek = null;
-        }
-        return;
-      }
-      scheduleNextFrameSlice();
-    });
   }
 
   void _onJumpRequested() {
@@ -1379,7 +1205,7 @@ class _TermWeekPagerState extends State<_TermWeekPager> {
     }
     _dragging = false;
     _animatingTo = targetPage;
-    _cancelPrewarm();
+    _prewarmer.cancel();
     final future = _pagerController.animateToPage(
       targetPage,
       duration: _flipDuration,
@@ -1390,7 +1216,7 @@ class _TermWeekPagerState extends State<_TermWeekPager> {
         if (!mounted || _animatingTo != targetPage) return;
         _animatingTo = null;
         _settleToPage();
-        _schedulePrewarm();
+        _prewarmer.schedule();
       }),
     );
   }
@@ -1398,7 +1224,7 @@ class _TermWeekPagerState extends State<_TermWeekPager> {
   bool _onScrollNotification(ScrollNotification notification) {
     if (notification.depth != 0) return false;
     if (notification is ScrollStartNotification) {
-      _cancelPrewarm();
+      _prewarmer.cancel();
       if (notification.dragDetails != null) {
         _dragging = true;
         _animatingTo = null;
@@ -1406,7 +1232,7 @@ class _TermWeekPagerState extends State<_TermWeekPager> {
     } else if (notification is ScrollEndNotification) {
       _dragging = false;
       _settleToPage();
-      _schedulePrewarm();
+      _prewarmer.schedule();
     }
     return false;
   }
@@ -1449,8 +1275,9 @@ class _TermWeekPagerState extends State<_TermWeekPager> {
               controller: widget.controller,
               week: week,
               onLayoutSnapshot: (snapshot) {
-                if (week == widget.shownWeek.value || _layoutSnapshot == null) {
-                  _onLayoutSnapshot(snapshot);
+                if (week == widget.shownWeek.value ||
+                    !_prewarmer.hasLayoutSnapshot) {
+                  _prewarmer.reportLayoutSnapshot(snapshot);
                 }
               },
             ),
