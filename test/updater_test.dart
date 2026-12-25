@@ -2440,6 +2440,76 @@ void main() {
         'Qust_Schedule_v1_.apk',
       );
     });
+
+    test(
+      'normalizeUpdateProxyUrl 拒绝裸协议头；executeInstall 区分目录权限失败与安装包缺失',
+      () async {
+        expect(normalizeUpdateProxyUrl('https://'), '');
+        expect(normalizeUpdateProxyUrl('http:///'), '');
+        expect(normalizeUpdateProxyUrl('///'), '');
+        expect(
+          normalizeUpdateProxyUrl('HTTPS://gh-proxy.org/'),
+          'HTTPS://gh-proxy.org',
+        );
+
+        final fakeService = _MockDownloadUpdateService();
+        final pkgFile = File('${Directory.systemTemp.path}/pkg_test_1.zip');
+        final gateway = FakeUpdaterGateway()
+          ..installError = const FileSystemException(
+            '当前便携版目录受系统保护，无写入权限',
+            r'C:\Program Files\QustSchedule',
+          );
+        const asset = ReleaseAsset(
+          name: 'QustSchedule_v2.0.0-windows-x64.zip',
+          downloadUrl: 'https://example.com/pkg.zip',
+          size: 1024,
+          contentType: 'application/zip',
+        );
+        const release = ReleaseInfo(
+          tagName: 'v2.0.0',
+          version: '2.0.0',
+          name: 'v2.0.0',
+          body: '',
+          publishedAt: null,
+          assets: <ReleaseAsset>[asset],
+          htmlUrl: '',
+        );
+        final controller = UpdateFlowController(
+          updateService: fakeService,
+          gateway: gateway,
+          isAndroid: () => false,
+        );
+        addTearDown(controller.dispose);
+
+        controller.setAvailableUpdate(
+          result: const UpdateCheckResult(
+            status: UpdateStatus.hasUpdate,
+            release: release,
+            targetAsset: asset,
+          ),
+          selectedProxy: '',
+        );
+        final dl = controller.startDownload();
+        await Future<void>.delayed(Duration.zero);
+        fakeService.completeSuccess(pkgFile);
+        await dl;
+
+        final ok = await controller.executeInstall();
+        expect(ok, isFalse);
+        // 目录无权限时不得清空 _downloadedFile，且必须保留真实报错文案
+        expect(controller.downloadedFile, pkgFile);
+        expect(controller.stage, UpdateFlowStage.readyToInstall);
+        expect(controller.errorMessage, contains('无写入权限'));
+
+        // 当异常路径指向安装包本身时，才判定为安装包被系统清理
+        gateway.installError = FileSystemException('安装文件不存在', pkgFile.path);
+        final okMissing = await controller.executeInstall();
+        expect(okMissing, isFalse);
+        expect(controller.downloadedFile, isNull);
+        expect(controller.stage, UpdateFlowStage.error);
+        expect(controller.errorMessage, contains('已被系统清理'));
+      },
+    );
   });
 }
 

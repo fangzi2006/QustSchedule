@@ -196,7 +196,10 @@ class ReminderRuntimeStatus {
 
 /// 提醒原生能力的窄接口（生产实现 + 测试假实现都走它）。
 abstract class ReminderGateway {
-  Future<ReminderSyncResult> sync(String payloadJson);
+  Future<ReminderSyncResult> sync(
+    String payloadJson, {
+    bool forceRearm = false,
+  });
 
   Future<void> cancel();
 
@@ -246,11 +249,16 @@ class MethodChannelReminderGateway implements ReminderGateway {
   static const MethodChannel channel = MethodChannel('qustschedule/reminder');
 
   @override
-  Future<ReminderSyncResult> sync(String payloadJson) async {
+  Future<ReminderSyncResult> sync(
+    String payloadJson, {
+    bool forceRearm = false,
+  }) async {
     try {
       final raw = await channel.invokeMethod<Map<Object?, Object?>>(
         'sync',
-        payloadJson,
+        forceRearm
+            ? <String, Object?>{'payload': payloadJson, 'forceRearm': true}
+            : payloadJson,
       );
       return ReminderSyncResult.fromMap(raw);
     } on MissingPluginException {

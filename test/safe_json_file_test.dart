@@ -343,5 +343,28 @@ void main() {
       expect(file.existsSync(), isFalse);
       expect(File('${file.path}.bak').existsSync(), isFalse);
     });
+
+    test('TermJsonFileStore 损坏读盘与并发 updateRawTerm 不得误删新写入数据', () async {
+      final file = File('${tempDir.path}/term_store.json');
+      file.writeAsStringSync('{corrupt_json');
+
+      final store = TermJsonFileStore(file);
+      final loadFuture = store.loadRaw('2026-2027-1');
+      final updateFuture = store.updateRawTerm(
+        '2026-2027-1',
+        (_) => <String, dynamic>{
+          'items': const <String>['ok'],
+        },
+      );
+      await Future.wait<void>(<Future<void>>[loadFuture, updateFuture]);
+
+      // 新写入的数据必须保留在磁盘与内存缓存中
+      final loaded = await store.loadRaw('2026-2027-1');
+      expect(loaded.raw?['items'], <String>['ok']);
+
+      final reopened = TermJsonFileStore(file);
+      final fromDisk = await reopened.loadRaw('2026-2027-1');
+      expect(fromDisk.raw?['items'], <String>['ok']);
+    });
   });
 }

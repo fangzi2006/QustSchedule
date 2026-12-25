@@ -295,6 +295,8 @@ String normalizeUpdateProxyUrl(String raw) {
   while (normalized.endsWith('/')) {
     normalized = normalized.substring(0, normalized.length - 1);
   }
+  final lower = normalized.toLowerCase();
+  if (lower == 'http:' || lower == 'https:') return '';
   return normalized;
 }
 

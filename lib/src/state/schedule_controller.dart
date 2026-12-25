@@ -80,6 +80,14 @@ class ScheduleController extends ChangeNotifier {
     final nextMax = _computeEffectiveMaxWeek(_schedule);
     final maxChanged = nextMax != _maxWeek;
     if (!maxChanged && !examInputChanged) return;
+    if (_suppressOverlayNotifications) {
+      // 批处理期间延后至 runOverlayBatch 收尾统一重算 _maxWeek 与对齐本周，
+      // 避免提前改写 _maxWeek 破坏 resetToTodayOnCommit 的 _maxWeek > prevMaxWeek 判定。
+      if (maxChanged || examInputChanged) {
+        _pendingBatchNotify = true;
+      }
+      return;
+    }
     if (maxChanged) {
       _maxWeek = nextMax;
       if (_week > _maxWeek) _setWeek(_maxWeek);
@@ -87,10 +95,8 @@ class ScheduleController extends ChangeNotifier {
     _cachedShowExams = showExams;
     _cachedViewExams = exams;
     _invalidateWeekCaches();
-    if (maxChanged && !_suppressOverlayNotifications) {
+    if (maxChanged) {
       notifyListeners();
-    } else if (maxChanged) {
-      _pendingBatchNotify = true;
     }
   }
 

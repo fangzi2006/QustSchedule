@@ -889,8 +889,10 @@ class UpdateService {
                 // 若该节点对并发切片限流或连接中断，立即在该节点内平滑回退单线程直通流
                 await _downloadSingleUrl(
                   downloadUrl: downloadUrl,
+                  assetName: asset.name,
                   targetFile: file,
                   totalBytes: totalBytes,
+                  expectedSize: asset.size,
                   onProgress: onProgress,
                   cancelToken: cancelToken,
                 );
@@ -899,8 +901,10 @@ class UpdateService {
               // 小文件开销不大，走单连接直通
               await _downloadSingleUrl(
                 downloadUrl: downloadUrl,
+                assetName: asset.name,
                 targetFile: file,
                 totalBytes: totalBytes,
+                expectedSize: asset.size,
                 onProgress: onProgress,
                 cancelToken: cancelToken,
               );
@@ -1373,8 +1377,10 @@ class UpdateService {
   /// 发起单连接 GET 请求并验证 HTTP 200 后交由直通流处理器落盘。
   Future<void> _downloadSingleUrl({
     required String downloadUrl,
+    required String assetName,
     required File targetFile,
     required int totalBytes,
+    required int expectedSize,
     required void Function(DownloadProgress progress) onProgress,
     CancelToken? cancelToken,
   }) async {
@@ -1428,6 +1434,35 @@ class UpdateService {
         }
         throw HttpException(
           'HTTP ${singleRes.statusCode}',
+          uri: Uri.parse(downloadUrl),
+        );
+      }
+      if (_isUnexpectedHtmlForBinaryAsset(singleRes, assetName)) {
+        try {
+          await _raceWithCancel(
+            singleRes.drain<void>().timeout(_downloadConnectTimeout),
+            cancelSignal,
+          );
+        } catch (_) {
+          if (cancelSignal.isCompleted) _cancelLateResponse(singleRes);
+          rethrow;
+        }
+        throw HttpException('代理返回了网页内容而非安装包', uri: Uri.parse(downloadUrl));
+      }
+      if (expectedSize > 0 &&
+          singleRes.contentLength > 0 &&
+          singleRes.contentLength != expectedSize) {
+        try {
+          await _raceWithCancel(
+            singleRes.drain<void>().timeout(_downloadConnectTimeout),
+            cancelSignal,
+          );
+        } catch (_) {
+          if (cancelSignal.isCompleted) _cancelLateResponse(singleRes);
+          rethrow;
+        }
+        throw HttpException(
+          '文件大小不匹配（期望 $expectedSize，实际 ${singleRes.contentLength}）',
           uri: Uri.parse(downloadUrl),
         );
       }
@@ -1550,10 +1585,10 @@ class UpdateService {
           unawaited(
             writeChain.whenComplete(() {
               if (streamDone.isCompleted) return;
-              if (totalBytes > 0 && receivedBytes < totalBytes) {
+              if (totalBytes > 0 && receivedBytes != totalBytes) {
                 streamDone.completeError(
                   HttpException(
-                    '下载流传输未完成: 实际接收 $receivedBytes 字节，预期 $totalBytes 字节',
+                    '下载流传输长度异常: 实际接收 $receivedBytes 字节，预期 $totalBytes 字节',
                   ),
                 );
               } else {

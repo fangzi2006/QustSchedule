@@ -142,7 +142,7 @@ class Preferences {
        _reminderEnabled = reminderEnabled,
        _reminderLeadMinutes = clampReminderLead(reminderLeadMinutes),
        _reminderStyle = reminderStyle,
-       _selectedUpdateProxy = selectedUpdateProxy.trim(),
+       _selectedUpdateProxy = normalizeUpdateProxyUrl(selectedUpdateProxy),
        _customUpdateProxies = customUpdateProxies != null
            ? List<String>.from(customUpdateProxies)
            : <String>[],

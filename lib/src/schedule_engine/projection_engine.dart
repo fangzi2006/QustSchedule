@@ -513,8 +513,8 @@ ResolvedWeekView projectScheduleWeek({
     final lp = item.originAnchor == null
         ? null
         : lessonPatchByOrigin[item.originAnchor!.key];
-    // 显式单次调课优先于整天调课，避免跨周单次补丁被原日期的整天调课吞掉。
-    if (lp != null && lp.hasTimeChange) {
+    // 仅显式单次调日期优先于整天调课；仅改节次的补丁仍须跟随放假与整天调课。
+    if (lp != null && lp.hasDateChange) {
       if ((lp.targetWeek ?? item.week) == week) {
         afterDayOverrides.add(item);
       }

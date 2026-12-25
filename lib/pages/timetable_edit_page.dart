@@ -554,18 +554,25 @@ class _TimetableEditPageState extends State<TimetableEditPage> {
 
   Future<void> _delete() async {
     final draft = _draft;
-    if (draft == null || _isNew) return;
-    final confirmed = await showAppConfirmDialog(
-      context: context,
-      title: '删除作息表',
-      content: '「${draft.name}」将被删除。',
-      confirmLabel: '删除',
-    );
-    if (!mounted || !confirmed) return;
-    await model.prefs.deleteTimetable(draft.id);
-    if (mounted) {
-      setState(() => _dirty = false);
-      Navigator.of(context).pop();
+    if (draft == null || _isNew || _submitting || _confirmingLeave) return;
+    _submitting = true;
+    var popped = false;
+    try {
+      final confirmed = await showAppConfirmDialog(
+        context: context,
+        title: '删除作息表',
+        content: '「${draft.name}」将被删除。',
+        confirmLabel: '删除',
+      );
+      if (!mounted || !confirmed) return;
+      await model.prefs.deleteTimetable(draft.id);
+      if (mounted) {
+        popped = true;
+        setState(() => _dirty = false);
+        Navigator.of(context).pop();
+      }
+    } finally {
+      if (!popped) _submitting = false;
     }
   }
 

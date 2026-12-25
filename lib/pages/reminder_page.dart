@@ -80,10 +80,9 @@ class _ReminderPageState extends State<ReminderPage>
     _running = true;
     try {
       await action();
-      while (mounted &&
-          (_queuedEnabled != null ||
-              _queuedLeadMinutes != null ||
-              _queuedStyle != null)) {
+      while (_queuedEnabled != null ||
+          _queuedLeadMinutes != null ||
+          _queuedStyle != null) {
         final enabled = _queuedEnabled;
         final lead = _queuedLeadMinutes;
         final style = _queuedStyle;

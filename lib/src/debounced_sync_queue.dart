@@ -56,19 +56,21 @@ class DebouncedSyncQueue<T> {
       final completer = Completer<T>();
       _postCancelSyncCompleter = completer;
       unawaited(
-        cancelFlight.whenComplete(() {
-          final pending = _postCancelSyncCompleter;
-          final pendingForce = _postCancelForce;
-          _postCancelSyncCompleter = null;
-          _postCancelForce = false;
-          if (pending == null || pending.isCompleted) return;
-          if (_disposed) {
-            pending.complete(fallbackResult);
-            return;
-          }
-          syncNow(force: pendingForce)
-              .then(pending.complete, onError: pending.completeError);
-        }),
+        cancelFlight
+            .then<void>((_) {}, onError: (Object _, StackTrace _) {})
+            .whenComplete(() {
+              final pending = _postCancelSyncCompleter;
+              final pendingForce = _postCancelForce;
+              _postCancelSyncCompleter = null;
+              _postCancelForce = false;
+              if (pending == null || pending.isCompleted) return;
+              if (_disposed) {
+                pending.complete(fallbackResult);
+                return;
+              }
+              syncNow(force: pendingForce)
+                  .then(pending.complete, onError: pending.completeError);
+            }),
       );
       return completer.future;
     }
@@ -147,6 +149,10 @@ class DebouncedSyncQueue<T> {
     if (_disposed) return Future<void>.value();
     final existingCancel = _cancelInFlight;
     if (existingCancel != null) {
+      _syncEpoch++;
+      _timer?.cancel();
+      _timer = null;
+      onResetState?.call();
       final postCancel = _postCancelSyncCompleter;
       _postCancelSyncCompleter = null;
       _postCancelForce = false;

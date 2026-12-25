@@ -3702,6 +3702,234 @@ void main() {
       expect(scheduleNotifies, greaterThanOrEqualTo(1));
       expect(model.scheduleState.schedule, isNotNull);
     });
+
+    test('冷启动处于考试扩展周时 runOverlayBatch 自动对齐到考试周（不卡在常规末周）', () async {
+      final today = DateTime.now();
+      final thisMonday = mondayOf(today);
+      // 设开学第 1 周周一在 18 周前：今天处于第 19 周，而常规课只到第 18 周，考试在第 19 周。
+      final termStart = DateTime(
+        thisMonday.year,
+        thisMonday.month,
+        thisMonday.day - 18 * 7,
+      );
+      final examTime = DateTime(today.year, today.month, today.day, 9, 0);
+      final scheduleCache = FakeScheduleCache();
+      await scheduleCache.save(
+        CachedSchedule(
+          baseUrl: _baseUrl,
+          schedule: Schedule(
+            termId: '2026-2027-1',
+            maxWeeks: 18,
+            entries: <ScheduleEntry>[
+              const ScheduleEntry(
+                id: 'e1',
+                name: '高数',
+                day: 1,
+                startPeriod: 1,
+                endPeriod: 2,
+                weeks: <int>[1, 18],
+              ),
+            ],
+          ),
+          fetchedAt: DateTime.now(),
+        ),
+      );
+      final examCache = InMemoryExamCache();
+      await examCache.save('2026-2027-1', <ExamItem>[
+        ExamItem(
+          courseName: '高数期末',
+          startTime: examTime,
+          endTime: examTime.add(const Duration(hours: 2)),
+        ),
+      ]);
+      final prefs = Preferences.inMemory();
+      await prefs.setTermStart('2026-2027-1', termStart);
+
+      final model = bootRig(
+        repository: FakeSessionRepository(snapshotOf(_baseUrl)),
+        preferences: prefs,
+        cache: scheduleCache,
+        examCache: examCache,
+        gradesCache: InMemoryGradesCache(),
+      );
+      addTearDown(model.dispose);
+
+      await model.boot();
+      expect(model.status, AppStatus.ready);
+      expect(model.scheduleState.maxWeek, 19);
+      expect(model.scheduleState.week, 19);
+    });
+
+    test('冷启动缓存命中触发静默同步且成绩接口失败时，仍保留离线缓存成绩', () async {
+      final scheduleCache = FakeScheduleCache();
+      await scheduleCache.save(
+        CachedSchedule(
+          baseUrl: _baseUrl,
+          schedule: sampleSchedule('2026-2027-1'),
+          fetchedAt: DateTime.now().subtract(const Duration(hours: 5)),
+        ),
+      );
+      final examCache = InMemoryExamCache();
+      await examCache.save('2026-2027-1', sampleExams());
+      final gradesCache = InMemoryGradesCache();
+      await gradesCache.save('2026-2027-1', sampleGrades());
+
+      final backend = FakeBackend()
+        ..fetchBehavior = ((_, _) async => sampleSchedule('2026-2027-1'))
+        ..examsBehavior = ((_, _) async => sampleExams())
+        ..gradesBehavior = ((_, _) async =>
+            throw const AcademicError(ErrorCode.networkRetryable, '离线'));
+
+      final model = bootRig(
+        backend: backend,
+        repository: FakeSessionRepository(snapshotOf(_baseUrl)),
+        preferences: Preferences.inMemory(),
+        cache: scheduleCache,
+        examCache: examCache,
+        gradesCache: gradesCache,
+      );
+      addTearDown(model.dispose);
+
+      await model.boot();
+      await model.academic.academicSyncForTest;
+      await Future<void>.delayed(Duration.zero);
+
+      expect(model.status, AppStatus.ready);
+      expect(model.academic.grades, hasLength(sampleGrades().length));
+      expect(
+        model.academic.grades.first.courseName,
+        sampleGrades().first.courseName,
+      );
+    });
+
+    test('会话失效后直接换号登录清空上个账号缓存、身份并跳过脏同步误拦', () async {
+      final examCache = InMemoryExamCache();
+      final gradesCache = InMemoryGradesCache();
+      await examCache.save('2026-2027-1', sampleExams());
+      await gradesCache.save('2026-2027-1', sampleGrades());
+
+      final backend = FakeBackend();
+      backend
+        ..checkSessionReadsIdentity = false
+        ..loginBehavior = ((call, creds) async {
+          backend.studentId = creds.username;
+          backend.studentName = '';
+          return AuthenticatedState(studentId: creds.username, studentName: '');
+        })
+        ..fetchBehavior = ((_, _) async => const Schedule(
+          termId: '2026-2027-1',
+          maxWeeks: 16,
+          entries: <ScheduleEntry>[
+            ScheduleEntry(
+              id: 'userB_only',
+              name: '新账号课程',
+              day: 2,
+              startPeriod: 3,
+              endPeriod: 4,
+              weeks: <int>[1, 2],
+            ),
+          ],
+        ));
+
+      final model = AppModel(
+        service: ScheduleService(
+          credentials: InMemoryCredentialStore(),
+          cookieStorage: FakeSessionRepository(),
+          backendFactory: (_) => backend,
+          baseUrl: _baseUrl,
+        ),
+        preferences: Preferences.inMemory(),
+        examCache: examCache,
+        gradesCache: gradesCache,
+        schoolBaseUrl: _baseUrl,
+      );
+      addTearDown(model.dispose);
+
+      // 原账号 A 有 10 门课 + 学业数据
+      model.hydrateForTest(
+        schedule: Schedule(
+          termId: '2026-2027-1',
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[
+            for (var i = 1; i <= 10; i++)
+              ScheduleEntry(
+                id: 'a_$i',
+                name: '旧账号课$i',
+                day: ((i - 1) % 5) + 1,
+                startPeriod: 1,
+                endPeriod: 2,
+                weeks: const <int>[1, 2],
+              ),
+          ],
+        ),
+        studentId: '20240001',
+        studentName: '旧同学',
+        exams: sampleExams(),
+        grades: sampleGrades(),
+      );
+
+      // 会话失效跳登录页后，直接用新账号 B 登录（仅 1 门课，若未重置将被脏同步熔断拦下）
+      model.retryAfterSessionLoss();
+      expect(model.status, AppStatus.needLogin);
+      await model.signIn('20250099', 'secret');
+
+      expect(model.status, AppStatus.ready);
+      expect(model.session.studentId, '20250099');
+      expect(model.session.studentName, isEmpty);
+      expect(model.scheduleState.blockedSyncDecision, isNull);
+      expect(model.scheduleState.schedule?.entries.single.name, '新账号课程');
+      expect(model.academic.exams, isEmpty);
+      expect(model.academic.grades, isEmpty);
+    });
+
+    test('切校认证成功但首次拉课表失败时，清空旧校内存课表与变更层', () async {
+      const schoolB = 'https://jw-b.example.edu.cn/jwglxt';
+      var failFetch = false;
+      final backend = FakeBackend();
+      backend
+        ..loginBehavior = ((call, creds) async {
+          backend.studentId = creds.username;
+          backend.studentName = failFetch ? '新校同学' : '旧校同学';
+          return AuthenticatedState(
+            studentId: creds.username,
+            studentName: backend.studentName,
+          );
+        })
+        ..fetchBehavior = ((_, _) async {
+          if (failFetch) {
+            throw const AcademicError(ErrorCode.serverError, '新校维护');
+          }
+          return sampleSchedule('2026-2027-1');
+        });
+
+      final model = AppModel(
+        service: ScheduleService(
+          credentials: InMemoryCredentialStore(),
+          cookieStorage: FakeSessionRepository(),
+          backendFactory: (_) => backend,
+          baseUrl: _baseUrl,
+        ),
+        repository: FakeSessionRepository(),
+        preferences: Preferences.inMemory(),
+        scheduleCache: FakeScheduleCache(),
+        examCache: InMemoryExamCache(),
+        gradesCache: InMemoryGradesCache(),
+        schoolBaseUrl: _baseUrl,
+      );
+      addTearDown(model.dispose);
+
+      await model.signIn('20240001', 'pw');
+      expect(model.status, AppStatus.ready);
+      expect(model.scheduleState.schedule, isNotNull);
+
+      failFetch = true;
+      await model.changeSchool(schoolB, relogin: true);
+      expect(model.status, AppStatus.failed);
+      expect(model.scheduleState.schedule, isNull);
+      expect(model.scheduleOverlay.overlay.totalModificationCount, 0);
+      model.dismissError();
+      expect(model.status, AppStatus.needLogin);
+    });
   });
 }
 

@@ -71,7 +71,7 @@
 ### 1.4.1 诊断与存储体检 (`lib/src/diagnostics/`，4 文件)
 | 文件 | 核心导出 | 职责 |
 |---|---|---|
-| [`lib/src/diagnostics/diagnostic_models.dart`](../../lib/src/diagnostics/diagnostic_models.dart) | `DiagnosticEvent`, `DiagLevel`, `DiagnosticCategory`, `HealthStatus`, `HealthCheckItem`, `redactSensitiveText()`, `redactSensitiveMap()` | 纯 Dart 诊断数据模型与隐私脱敏纯函数 |
+| [`lib/src/diagnostics/diagnostic_models.dart`](../../lib/src/diagnostics/diagnostic_models.dart) | `DiagnosticEvent`, `DiagLevel`, `DiagnosticCategory`, `HealthStatus`, `HealthCheckItem`, `redactSensitiveText()`, `redactSensitiveMap()`, `redactPersonalIdentifiers()`, `redactPersonalInJson()` | 纯 Dart 诊断数据模型与隐私脱敏纯函数 |
 | [`lib/src/diagnostics/diagnostic_controller.dart`](../../lib/src/diagnostics/diagnostic_controller.dart) | `DiagnosticController` (`persistNonErrorEvents`, `flushIfDirty`) | 内存 250 条环形缓冲；正式版仅 `error`/显式刷新/脏态退后台退出写盘 `debug-events.json`；存储体检与文件导出 |
 | [`lib/src/diagnostics/diagnostic_collector.dart`](../../lib/src/diagnostics/diagnostic_collector.dart) | `DiagnosticSnapshot`, `collectDiagnosticSnapshot()`, `evaluateHealthChecks()`, `encodePrettyJson()` | 单一真源快照采集器，同时驱动调试页 UI、自动健康体检与脱敏 JSON 诊断包导出 |
 | [`lib/src/diagnostics/file_export_gateway.dart`](../../lib/src/diagnostics/file_export_gateway.dart) | `FileExportResult`, `FileExportGateway`, `MethodChannelFileExportGateway` | `qustschedule/file_export` 通道网关（Android SAF 自选保存） |

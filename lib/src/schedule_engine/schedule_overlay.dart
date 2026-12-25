@@ -524,11 +524,10 @@ class LessonPatch {
   /// 用户已确认「教务已删课但保留我的调整」时置 `true`。
   final bool remoteDeletedAcknowledged;
 
+  bool get hasDateChange => targetWeek != null || targetDay != null;
+
   bool get hasTimeChange =>
-      targetWeek != null ||
-      targetDay != null ||
-      targetStartPeriod != null ||
-      targetEndPeriod != null;
+      hasDateChange || targetStartPeriod != null || targetEndPeriod != null;
 
   bool get isEmpty =>
       !hasTimeChange &&

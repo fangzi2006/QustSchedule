@@ -67,13 +67,16 @@ class _LoginPageState extends State<LoginPage> {
     super.dispose();
   }
 
+  static final RegExp _httpSchemeRe = RegExp(
+    r'^https?://',
+    caseSensitive: false,
+  );
+
   String? _validateAddress(String? value) {
     final text = (value ?? '').trim();
     if (text.isEmpty) return '请输入教务系统地址';
     if (text.contains(RegExp(r'\s'))) return '地址不能包含空格';
-    final withScheme = text.startsWith('http://') || text.startsWith('https://')
-        ? text
-        : 'https://$text';
+    final withScheme = _httpSchemeRe.hasMatch(text) ? text : 'https://$text';
     final uri = Uri.tryParse(withScheme);
     if (uri == null || uri.host.isEmpty || !uri.host.contains('.')) {
       return '请输入有效的教务地址';

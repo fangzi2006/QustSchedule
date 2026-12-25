@@ -405,11 +405,13 @@ class TermJsonFileStore {
   }
 
   Future<void> _loadRoot(int epoch) async {
+    final writeSeqAtStart = _writeSeq;
     final res = await _store.readJson(isValid: _isValidRoot);
-    if (epoch != _cacheEpoch) return;
+    if (epoch != _cacheEpoch || writeSeqAtStart != _writeSeq) return;
     final decoded = res.data;
     if (decoded is! Map<String, dynamic>) {
       if (res.hadUnrecoverableCorruption) {
+        if (epoch != _cacheEpoch || writeSeqAtStart != _writeSeq) return;
         await clear();
       } else {
         _cachedScope = '';
@@ -469,7 +471,8 @@ class TermJsonFileStore {
   }) async {
     if (termId.isEmpty) return;
     final epoch = _cacheEpoch;
-    var writeSeq = 0;
+    // 在进入磁盘队列前即推进 _writeSeq，阻止并行的损坏读盘分支事后调用 clear() 误删新写入数据。
+    var writeSeq = ++_writeSeq;
     Map<String, Map<String, dynamic>>? writtenTerms;
     final writtenScope = scope ?? '';
     try {

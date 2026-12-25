@@ -230,6 +230,7 @@ class AppModel {
 
   String? _lastSyncedUpdateProxy;
   List<String>? _lastSyncedUpdateBackups;
+  String? _lastAuthenticatedAccount;
   bool _disposed = false;
 
   AppStatus _status = AppStatus.booting;
@@ -559,6 +560,12 @@ class AppModel {
   }
 
   Future<void> _restoreCachedSchedule(CachedSchedule cached) async {
+    final restoredAccount = session.studentId.isNotEmpty
+        ? session.studentId
+        : session.username;
+    if (restoredAccount.isNotEmpty) {
+      _lastAuthenticatedAccount = restoredAccount;
+    }
     final termId = cached.schedule.termId;
     await scheduleState.runOverlayBatch(
       () async {
@@ -719,10 +726,12 @@ class AppModel {
     final blocked = scheduleState.blockedSyncSchedule;
     if (_disposed || blocked == null) return;
     final epoch = session.authEpoch;
+    final resetToToday = scheduleState.termId != blocked.termId;
     final result = await _commitFetchedSchedule(
       fetched: blocked,
       previous: scheduleState.schedule,
-      resetToToday: scheduleState.termId != blocked.termId,
+      resetToToday: resetToToday,
+      resetToTodayOnCommit: resetToToday,
       isStillValid: () => !_disposed && epoch == session.authEpoch,
     );
     if (!result.committed) return;
@@ -739,6 +748,7 @@ class AppModel {
     bool silentAutoSync = false,
     bool forceForeground = false,
     bool skipDirtySyncCheck = false,
+    bool showUpdatedHint = false,
   }) async {
     if (_disposed) return false;
     final hasData = scheduleState.schedule != null;
@@ -813,7 +823,7 @@ class AppModel {
           clearAfter: const Duration(seconds: 4),
           scope: HintScope.schedule,
         );
-      } else if (silent || hasData) {
+      } else if (silent || hasData || showUpdatedHint) {
         hints.showHint(
           '已更新',
           clearAfter: const Duration(milliseconds: 1500),
@@ -1072,16 +1082,36 @@ class AppModel {
         session.setPendingSchoolSwitchUrl(null);
         session.setCaptchaSchoolSwitch(null);
         session.setCaptcha(null);
-        if (switchedSchool) {
+        final nextAccount = state.studentId.isNotEmpty
+            ? state.studentId
+            : session.username;
+        final prevAccount = _lastAuthenticatedAccount;
+        final accountChanged =
+            prevAccount != null &&
+            prevAccount.isNotEmpty &&
+            nextAccount.isNotEmpty &&
+            prevAccount != nextAccount;
+        final shouldResetContext = switchedSchool || accountChanged;
+        final hadScheduleBeforeReset = scheduleState.schedule != null;
+        if (shouldResetContext) {
           academic.resetOnSignOut();
           termSchedule.clearForSchoolReset();
-          unawaited(scheduleState.scheduleCache.clear());
+          scheduleState.clearForSchoolReset();
+          scheduleOverlay.resetMemoryOnly();
+          session.setIdentity(
+            studentId: state.studentId,
+            studentName: state.studentName,
+          );
+        } else {
+          if (state.studentName.isNotEmpty) {
+            session.setIdentity(studentName: state.studentName);
+          }
+          if (state.studentId.isNotEmpty) {
+            session.setIdentity(studentId: state.studentId);
+          }
         }
-        if (state.studentName.isNotEmpty) {
-          session.setIdentity(studentName: state.studentName);
-        }
-        if (state.studentId.isNotEmpty) {
-          session.setIdentity(studentId: state.studentId);
+        if (nextAccount.isNotEmpty) {
+          _lastAuthenticatedAccount = nextAccount;
         }
         await prefs.raw.setCurrentSchool(session.schoolBaseUrl);
         if (_disposed || epoch != session.authEpoch) return;
@@ -1094,7 +1124,8 @@ class AppModel {
         if (_disposed || epoch != session.authEpoch) return;
         await _loadSchedule(
           forceForeground: true,
-          skipDirtySyncCheck: switchedSchool,
+          skipDirtySyncCheck: shouldResetContext,
+          showUpdatedHint: switchedSchool && hadScheduleBeforeReset,
         );
       case CaptchaState():
         session.setCaptcha(state);
@@ -1346,7 +1377,11 @@ class AppModel {
     if (_errorCode == ErrorCode.webLoginRequired.wire) {
       return;
     }
-    await _loadSchedule(background: false, forceForeground: true);
+    await _loadSchedule(
+      background: false,
+      forceForeground: true,
+      showUpdatedHint: true,
+    );
   }
 
   void retryAfterSessionLoss() {
@@ -1368,6 +1403,7 @@ class AppModel {
 
   Future<void> signOut() async {
     _resetAuthFlight();
+    _lastAuthenticatedAccount = null;
     hints.clearHint();
     academic.resetOnSignOut();
     termSchedule.resetOnSignOut();
@@ -1418,6 +1454,9 @@ class AppModel {
       accountKey: session.accountKey(),
       termId: schedule.termId,
     );
+    if (studentId.isNotEmpty) {
+      _lastAuthenticatedAccount = studentId;
+    }
     _status = AppStatus.ready;
     academic.setSessionBlocked(false);
     hints.setSystemStatusBusy(false);

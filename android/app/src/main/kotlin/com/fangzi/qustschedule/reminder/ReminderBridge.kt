@@ -206,7 +206,16 @@ class ReminderBridge(
     }
 
     private fun handleSync(call: MethodCall, result: MethodChannel.Result) {
-        val json = call.arguments as? String
+        val rawArgs = call.arguments
+        val json: String?
+        val forceRearm: Boolean
+        if (rawArgs is String) {
+            json = rawArgs
+            forceRearm = false
+        } else {
+            json = call.argument<String>("payload")
+            forceRearm = call.argument<Boolean>("forceRearm") ?: false
+        }
         if (json.isNullOrEmpty()) {
             result.error("BAD_ARGS", "payload json is required", null)
             return
@@ -216,7 +225,12 @@ class ReminderBridge(
             var error: String? = null
             try {
                 val payload = ReminderPayload.parse(json)
-                outcome = scheduler.sync(payload, json, fromFlutter = true)
+                outcome = scheduler.sync(
+                    payload = payload,
+                    rawJson = json,
+                    fromFlutter = true,
+                    forceRearm = forceRearm,
+                )
             } catch (failure: ReminderPayloadException) {
                 // 解析失败绝不动已保存的 payload：旧闹钟继续有效。
                 error = failure.message

@@ -469,13 +469,19 @@ SyncReconcileResult reconcileScheduleSync({
 
   // 2) 检测“隐藏原课 + 自建同名课”后教务同格排入同名课的去重建议
   final hiddenNames = <String>{};
-  for (final cp in overlay.coursePatches) {
-    if (cp.hidden && cp.baseName != null) {
-      hiddenNames.add(normalizeCourseName(cp.baseName!));
+  final hiddenCourseUids = <String>{};
+  final hiddenOriginKeys = <String>{};
+  for (final cp in nextCoursePatches) {
+    if (cp.hidden) {
+      hiddenCourseUids.add(cp.courseUid);
+      if (cp.baseName != null) {
+        hiddenNames.add(normalizeCourseName(cp.baseName!));
+      }
     }
   }
   for (final lp in nextLessonPatches) {
     if (lp.hidden) {
+      hiddenOriginKeys.add(lp.origin.key);
       hiddenNames.add(normalizeCourseName(lp.baseSnapshot.name));
     }
   }
@@ -486,10 +492,16 @@ SyncReconcileResult reconcileScheduleSync({
       for (final c in overlay.syncConflicts)
         if (c.resolved && c.kind == SyncConflictKind.shadowDuplicate) c.id,
     };
-    final remoteEntriesWithName = <({ScheduleEntry entry, String normName})>[
-      for (final entry in fetched.entries)
-        (entry: entry, normName: normalizeCourseName(entry.name)),
-    ];
+    final remoteEntriesWithName =
+        <({ScheduleEntry entry, String uid, String normName})>[
+          for (final entry in fetched.entries)
+            if (!hiddenCourseUids.contains(courseUidOf(entry, fetched.termId)))
+              (
+                entry: entry,
+                uid: courseUidOf(entry, fetched.termId),
+                normName: normalizeCourseName(entry.name),
+              ),
+        ];
     for (final custom in overlay.customCourses) {
       final normCustom = normalizeCourseName(custom.name);
       if (!hiddenNames.contains(normCustom)) continue;
@@ -503,17 +515,32 @@ SyncReconcileResult reconcileScheduleSync({
             item.normName != normCustom) {
           continue;
         }
+        bool isLessonHidden(int week) {
+          if (hiddenOriginKeys.isEmpty) return false;
+          final anchor = OriginAnchor(
+            courseUid: item.uid,
+            week: week,
+            day: e.day,
+            startPeriod: e.startPeriod,
+            endPeriod: e.endPeriod,
+          );
+          return hiddenOriginKeys.contains(anchor.key);
+        }
+
         int? matchedWeek;
         if (e.weeks.isEmpty) {
           for (var w = 1; w <= maxWeek; w++) {
-            if (customWeekSet.contains(w)) {
+            if (customWeekSet.contains(w) && !isLessonHidden(w)) {
               matchedWeek = w;
               break;
             }
           }
         } else {
           for (final w in e.weeks) {
-            if (w >= 1 && w <= maxWeek && customWeekSet.contains(w)) {
+            if (w >= 1 &&
+                w <= maxWeek &&
+                customWeekSet.contains(w) &&
+                !isLessonHidden(w)) {
               matchedWeek = w;
               break;
             }

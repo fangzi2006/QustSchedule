@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:test/test.dart';
 import 'package:zf_academic/src/http_client.dart';
 import 'package:zf_academic/src/respond.dart';
+import 'package:zf_academic/src/urls.dart' show resolveUrl;
 import 'package:zf_academic/zf_academic_io.dart';
 
 const _origin = 'https://jw.example.edu.cn';
@@ -1360,6 +1361,38 @@ void main() {
       expect(netLogs.length, 1);
       expect(netLogs.last.status, 0);
       expect(netLogs.last.errorCode, ErrorCode.networkRetryable.wire);
+    });
+
+    test('resolveUrl 保留目录尾部斜杠，302 /jwglxt -> /jwglxt/ 不死循环', () async {
+      expect(
+        resolveUrl('https://jw.example.edu.cn/jwglxt', '/jwglxt/'),
+        'https://jw.example.edu.cn/jwglxt/',
+      );
+      expect(
+        resolveUrl('https://jw.example.edu.cn/jwglxt/xtgl/', 'kaptcha'),
+        'https://jw.example.edu.cn/jwglxt/xtgl/kaptcha',
+      );
+      expect(
+        resolveUrl('https://jw.example.edu.cn/jwglxt/a/b', '..'),
+        'https://jw.example.edu.cn/jwglxt/',
+      );
+      expect(
+        resolveUrl('https://jw.example.edu.cn/jwglxt', '/jwglxt/?a=1'),
+        'https://jw.example.edu.cn/jwglxt/?a=1',
+      );
+
+      final fake = FakeTransport(<RawHttpResponse>[
+        _response(302, location: '/jwglxt/', url: _root),
+        _response(200, body: 'ok', url: '$_root/'),
+      ]);
+      final client = _client(fake);
+      final resp = await client.get(_root);
+      expect(resp.status, 200);
+      expect(resp.url, '$_root/');
+      expect(
+        fake.seen.map((r) => r.url.toString()).toList(),
+        <String>[_root, '$_root/'],
+      );
     });
   });
 }

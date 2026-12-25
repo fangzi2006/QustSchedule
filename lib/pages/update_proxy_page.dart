@@ -424,21 +424,15 @@ class _AddProxyDialogState extends State<_AddProxyDialog> {
   }
 
   String? _validateAndClean(String raw) {
-    if (raw.isEmpty) return null;
-    String clean = raw.trim();
-    if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
-      clean = 'https://$clean';
-    }
-    while (clean.endsWith('/')) {
-      clean = clean.substring(0, clean.length - 1);
-    }
-    try {
-      final uri = Uri.parse(clean);
-      if (uri.host.isEmpty) return null;
-      return clean;
-    } catch (_) {
+    final clean = normalizeUpdateProxyUrl(raw);
+    if (clean.isEmpty) return null;
+    final uri = Uri.tryParse(clean);
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
       return null;
     }
+    return clean;
   }
 
   void _submit() {

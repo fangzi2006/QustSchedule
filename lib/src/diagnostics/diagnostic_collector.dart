@@ -50,8 +50,50 @@ class DiagnosticSnapshot {
     final stats = model.academic.grades.isEmpty
         ? null
         : model.academic.gradeStats;
+
+    final personalIds = <String>{
+      if (s.studentId.trim().isNotEmpty) s.studentId.trim(),
+      if (s.username.trim().isNotEmpty) s.username.trim(),
+    };
+    final personalNames = <String>{
+      if (s.studentName.trim().isNotEmpty) s.studentName.trim(),
+    };
+    if (redactPersonalInfo) {
+      final rawPrefs = model.prefs.raw.toDebugJson(redact: false);
+      final rawAccounts = rawPrefs['lastAccounts'];
+      if (rawAccounts is Map) {
+        for (final v in rawAccounts.values) {
+          if (v is String && v.trim().isNotEmpty) personalIds.add(v.trim());
+        }
+      }
+      final rawNames = rawPrefs['lastStudentNames'];
+      if (rawNames is Map) {
+        for (final v in rawNames.values) {
+          if (v is String && v.trim().isNotEmpty) personalNames.add(v.trim());
+        }
+      }
+    }
+
+    String scrubText(String value) => redactPersonalInfo
+        ? redactPersonalIdentifiers(
+            value,
+            studentIds: personalIds,
+            studentNames: personalNames,
+          )
+        : redactSensitiveText(value);
+
+    Map<String, Object?> scrubEvent(DiagnosticEvent e) {
+      final json = e.toJson();
+      if (!redactPersonalInfo) return json;
+      return redactPersonalInJson(
+        json,
+        studentIds: personalIds,
+        studentNames: personalNames,
+      ) as Map<String, Object?>;
+    }
+
     String? rawOrNull(String? v) =>
-        (includeRawBodies && v != null) ? redactSensitiveText(v) : null;
+        (includeRawBodies && v != null) ? scrubText(v) : null;
 
     return <String, Object?>{
       'exportedAt': DateTime.now().toIso8601String(),
@@ -61,7 +103,7 @@ class DiagnosticSnapshot {
         'schoolBaseUrl': model.session.schoolBaseUrl,
         'status': model.status.name,
         'errorCode': model.errorCode,
-        'message': redactSensitiveText(model.message),
+        'message': scrubText(model.message),
         'studentId': redactPersonalInfo
             ? redactStudentId(model.session.studentId)
             : model.session.studentId,
@@ -132,29 +174,28 @@ class DiagnosticSnapshot {
           <String, Object?>{
             'timestampMs': ?r.timestampMs,
             'method': r.method,
-            'url': redactSensitiveText(r.url),
+            'url': scrubText(r.url),
             'status': r.status,
             'purpose': r.purpose.name,
             'durationMs': ?r.durationMs,
             'contentType': ?r.contentType,
             'responseBytes': ?r.responseBytes,
-            if (r.redirectTo != null)
-              'redirectTo': redactSensitiveText(r.redirectTo!),
+            if (r.redirectTo != null) 'redirectTo': scrubText(r.redirectTo!),
             'issue': ?r.issue,
             'errorCode': ?r.errorCode,
             if (r.errorMessage != null)
-              'errorMessage': redactSensitiveText(r.errorMessage!),
-            if (r.bodyPreview != null)
-              'bodyPreview': redactSensitiveText(r.bodyPreview!),
+              'errorMessage': scrubText(r.errorMessage!),
+            if (r.bodyPreview != null) 'bodyPreview': scrubText(r.bodyPreview!),
           },
       ],
       'events': <String, Object?>{
         'currentSession': <Map<String, Object?>>[
-          for (final e in model.diagnostics.events) e.toJson(),
+          for (final e in model.diagnostics.events) scrubEvent(e),
         ],
         if (includePreviousSession)
           'previousSession': <Map<String, Object?>>[
-            for (final e in model.diagnostics.previousSessionEvents) e.toJson(),
+            for (final e in model.diagnostics.previousSessionEvents)
+              scrubEvent(e),
           ],
       },
       if (includeRawBodies)

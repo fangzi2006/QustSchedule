@@ -95,15 +95,23 @@ String resolveUrl(String base, String relative) {
       ? relative
       : (pathPart ?? '/').replaceAll(_lastPathSegmentRe, '') + relative;
   final suffix = _queryOrFragmentRe.firstMatch(path)?.group(0) ?? '';
+  final rawPath = path.replaceAll(_queryOrFragmentRe, '');
+  final hadTrailingSlash = rawPath.endsWith('/') ||
+      rawPath == '.' ||
+      rawPath == '..' ||
+      rawPath.endsWith('/.') ||
+      rawPath.endsWith('/..');
   final pieces = <String>[''];
-  for (final piece in path.replaceAll(_queryOrFragmentRe, '').split('/')) {
+  for (final piece in rawPath.split('/')) {
     if (piece == '..') {
       if (pieces.length > 1) pieces.removeLast();
     } else if (piece.isNotEmpty && piece != '.') {
       pieces.add(piece);
     }
   }
-  final resolvedPath = pieces.length == 1 ? '/' : pieces.join('/');
+  final resolvedPath = pieces.length == 1
+      ? '/'
+      : '${pieces.join('/')}${hadTrailingSlash ? '/' : ''}';
   return '$scheme://$host$resolvedPath$suffix';
 }
 

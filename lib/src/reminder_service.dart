@@ -118,7 +118,7 @@ class ReminderService {
     final payloadJson = computed.payloadJson;
     if (payloadJson == null) return _lastResult;
     final plan = computed.plan;
-    final result = await _gateway.sync(payloadJson);
+    final result = await _gateway.sync(payloadJson, forceRearm: force);
     if (_queue.isDisposed || epoch != _queue.epoch) return result;
     _cancelled = false;
     _lastResult = result;

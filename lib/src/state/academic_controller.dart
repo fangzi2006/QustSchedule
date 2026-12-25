@@ -76,6 +76,7 @@ class AcademicController extends ChangeNotifier {
 
   String _academicTermId = '';
   String _loadedAcademicTerm = '';
+  String _loadedAcademicGradesTerm = '';
 
   /// 当前内存中的 `exams` / `grades` 实际归属的学期 ID。
   String get loadedAcademicTerm => _loadedAcademicTerm;
@@ -248,6 +249,7 @@ class AcademicController extends ChangeNotifier {
           exams: cachedExams?.items ?? const <ExamItem>[],
           grades: cachedGrades?.items ?? const <GradeItem>[],
           isNotEvaluated: cachedGrades?.isNotEvaluated ?? false,
+          gradesLoaded: includeGrades && cachedGrades != null,
         );
         notifyListeners();
       } else if (_loadedAcademicTerm.isNotEmpty &&
@@ -258,6 +260,7 @@ class AcademicController extends ChangeNotifier {
           exams: const <ExamItem>[],
           grades: const <GradeItem>[],
           isNotEvaluated: false,
+          gradesLoaded: false,
         );
         notifyListeners();
       }
@@ -267,15 +270,19 @@ class AcademicController extends ChangeNotifier {
   /// 异步补齐指定学期的离线成绩缓存（不阻塞冷启动课表首帧）。
   Future<void> restoreCachedGrades(String termId) async {
     if (termId.isEmpty) return;
-    final seq = _academicLoadSeq;
+    final resetEpoch = _resetEpoch;
     final syncRev = _networkSyncedRevision;
     try {
       final cachedGrades = await _gradesCache.load(termId);
       if (_disposed ||
-          seq != _academicLoadSeq ||
+          resetEpoch != _resetEpoch ||
           syncRev != _networkSyncedRevision ||
           _sessionBlocked ||
-          cachedGrades == null) {
+          cachedGrades == null ||
+          _loadedAcademicGradesTerm == termId) {
+        return;
+      }
+      if (academicTermId != termId) {
         return;
       }
       if (_loadedAcademicTerm.isNotEmpty && _loadedAcademicTerm != termId) {
@@ -289,6 +296,7 @@ class AcademicController extends ChangeNotifier {
         exams: existingExams,
         grades: cachedGrades.items,
         isNotEvaluated: cachedGrades.isNotEvaluated,
+        gradesLoaded: true,
       );
       notifyListeners();
     } catch (_) {}
@@ -440,14 +448,21 @@ class AcademicController extends ChangeNotifier {
       }
 
       if (silentAutoSync) {
-        if (_loadedAcademicTerm != target &&
-            academicTermId == target &&
+        final needsTermHydration = _loadedAcademicTerm != target;
+        final needsGradesHydration =
+            existingGrades != null && _loadedAcademicGradesTerm != target;
+        if (academicTermId == target &&
+            (needsTermHydration || needsGradesHydration) &&
             (existingExams != null || existingGrades != null)) {
           _applySnapshot(
             termId: target,
-            exams: existingExams?.items ?? const <ExamItem>[],
-            grades: existingGrades?.items ?? const <GradeItem>[],
-            isNotEvaluated: existingGrades?.isNotEvaluated ?? false,
+            exams: needsTermHydration
+                ? (existingExams?.items ?? const <ExamItem>[])
+                : _exams,
+            grades: existingGrades?.items ?? _grades,
+            isNotEvaluated: existingGrades?.isNotEvaluated ?? _isNotEvaluated,
+            gradesLoaded:
+                existingGrades != null || _loadedAcademicGradesTerm == target,
           );
           notifyListeners();
         }
@@ -458,6 +473,7 @@ class AcademicController extends ChangeNotifier {
             exams: const <ExamItem>[],
             grades: const <GradeItem>[],
             isNotEvaluated: false,
+            gradesLoaded: false,
           );
         }
         final bool wasLoading = _academicLoading;
@@ -502,6 +518,7 @@ class AcademicController extends ChangeNotifier {
         if (outcome.grades != null) _grades = outcome.grades!;
         if (outcome.grades != null || outcome.notEvaluated) {
           _isNotEvaluated = outcome.notEvaluated;
+          _loadedAcademicGradesTerm = target;
         }
         _loadedAcademicTerm = target;
         _academicError = null;
@@ -617,11 +634,17 @@ class AcademicController extends ChangeNotifier {
     required List<ExamItem> exams,
     required List<GradeItem> grades,
     required bool isNotEvaluated,
+    bool gradesLoaded = true,
   }) {
     _exams = exams;
     _grades = grades;
     _isNotEvaluated = isNotEvaluated;
     _loadedAcademicTerm = termId;
+    if (gradesLoaded) {
+      _loadedAcademicGradesTerm = termId;
+    } else if (_loadedAcademicGradesTerm == termId) {
+      _loadedAcademicGradesTerm = '';
+    }
     _academicError = null;
     _academicNeedsRelogin = false;
     _syncCurrentTermExams(termId, exams);
@@ -714,6 +737,7 @@ class AcademicController extends ChangeNotifier {
     _grades = const <GradeItem>[];
     _isNotEvaluated = false;
     _loadedAcademicTerm = '';
+    _loadedAcademicGradesTerm = '';
     _clearCurrentTermExams();
     await _examCache.clear();
     await _gradesCache.clear();
@@ -733,6 +757,7 @@ class AcademicController extends ChangeNotifier {
     _knownTerms = null;
     _academicTermId = '';
     _loadedAcademicTerm = '';
+    _loadedAcademicGradesTerm = '';
     _exams = const <ExamItem>[];
     _grades = const <GradeItem>[];
     _clearCurrentTermExams();
@@ -762,6 +787,9 @@ class AcademicController extends ChangeNotifier {
       _scheduleTermId = termId;
       _academicTermId = termId;
       _loadedAcademicTerm = termId;
+      if (grades != null || isNotEvaluated) {
+        _loadedAcademicGradesTerm = termId;
+      }
       if (exams != null) {
         _syncCurrentTermExams(termId, exams);
       }

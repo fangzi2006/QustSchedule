@@ -141,6 +141,73 @@ String redactSensitiveText(String text) {
   );
 }
 
+/// 在 [redactSensitiveText] 基础上进一步将已知学号与真实姓名替换为脱敏掩码。
+String redactPersonalIdentifiers(
+  String text, {
+  Iterable<String> studentIds = const <String>[],
+  Iterable<String> studentNames = const <String>[],
+}) {
+  var result = redactSensitiveText(text);
+  if (result.isEmpty) return result;
+  final sortedIds =
+      studentIds
+          .map((e) => e.trim())
+          .where((e) => e.length >= 3)
+          .toSet()
+          .toList()
+        ..sort((a, b) => b.length.compareTo(a.length));
+  for (final id in sortedIds) {
+    result = result.replaceAll(id, redactStudentId(id));
+  }
+  final sortedNames =
+      studentNames
+          .map((e) => e.trim())
+          .where((e) => e.length >= 2)
+          .toSet()
+          .toList()
+        ..sort((a, b) => b.length.compareTo(a.length));
+  for (final name in sortedNames) {
+    result = result.replaceAll(name, redactStudentName(name));
+  }
+  return result;
+}
+
+/// 递归对 JSON 结构中的字符串值应用个人学号/姓名与敏感凭据脱敏。
+Object? redactPersonalInJson(
+  Object? value, {
+  Iterable<String> studentIds = const <String>[],
+  Iterable<String> studentNames = const <String>[],
+}) {
+  if (value is String) {
+    return redactPersonalIdentifiers(
+      value,
+      studentIds: studentIds,
+      studentNames: studentNames,
+    );
+  }
+  if (value is Map) {
+    return <String, Object?>{
+      for (final e in value.entries)
+        '${e.key}': redactPersonalInJson(
+          e.value,
+          studentIds: studentIds,
+          studentNames: studentNames,
+        ),
+    };
+  }
+  if (value is List) {
+    return <Object?>[
+      for (final item in value)
+        redactPersonalInJson(
+          item,
+          studentIds: studentIds,
+          studentNames: studentNames,
+        ),
+    ];
+  }
+  return value;
+}
+
 Object? _redactValue(String key, Object? value) {
   final k = key.trim().toLowerCase();
   if (_sensitiveKeys.contains(k) ||

@@ -8,6 +8,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qustschedule/src/app_model.dart';
+import 'package:qustschedule/src/debounced_sync_queue.dart';
 import 'package:qustschedule/src/preferences_repository.dart';
 import 'package:qustschedule/src/reminder_gateway.dart';
 import 'package:qustschedule/src/reminder_planner.dart';
@@ -660,6 +661,55 @@ void main() {
         await gw.showToast('ignored');
       },
     );
+
+    test(
+      'ReminderService.syncNow(force: true) 向网关透传 forceRearm=true',
+      () async {
+        final model = buildModel(preferences: Preferences.inMemory());
+        addTearDown(model.dispose);
+        model.hydrateForTest(
+          schedule: sampleSchedule('2026-2027-1'),
+          termStart: DateTime(2026, 9, 7),
+        );
+        await model.prefs.setReminderEnabled(true);
+        final gateway = FakeReminderGateway();
+        final service = ReminderService(
+          model: model,
+          gateway: gateway,
+          now: () => _now,
+        );
+        addTearDown(service.dispose);
+
+        await service.syncNow(force: false);
+        await service.syncNow(force: true);
+        expect(gateway.syncedForceFlags, <bool>[false, true]);
+      },
+    );
+
+    test('DebouncedSyncQueue 重入 cancelAll 清理中途排程定时器且不泄漏未捕获异常', () async {
+      final cancelGate = Completer<void>();
+      var syncCount = 0;
+      var resetCount = 0;
+      final queue = DebouncedSyncQueue<int>(
+        debounce: const Duration(milliseconds: 20),
+        fallbackResult: -1,
+        onSync: (force, epoch) async => ++syncCount,
+        onCancel: () => cancelGate.future,
+      );
+      addTearDown(queue.dispose);
+
+      final c1 = queue.cancelAll(onResetState: () => resetCount++);
+      // 取消在途时触发一次防抖 schedule，随后重入第二次 cancelAll 必须把定时器清掉
+      queue.schedule();
+      final c2 = queue.cancelAll(onResetState: () => resetCount++);
+      expect(identical(c1, c2), isTrue);
+      expect(resetCount, 2);
+
+      cancelGate.complete();
+      await c1;
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(syncCount, 0);
+    });
   });
 }
 
@@ -667,8 +717,12 @@ class _ThrowingSyncReminderGateway extends FakeReminderGateway {
   final Completer<void> failGate = Completer<void>();
 
   @override
-  Future<ReminderSyncResult> sync(String payloadJson) async {
+  Future<ReminderSyncResult> sync(
+    String payloadJson, {
+    bool forceRearm = false,
+  }) async {
     syncedPayloads.add(payloadJson);
+    syncedForceFlags.add(forceRearm);
     await failGate.future;
     return syncResult;
   }
@@ -681,9 +735,13 @@ class _OrderedReminderGateway extends FakeReminderGateway {
   final List<Completer<void>> cancelGates = <Completer<void>>[];
 
   @override
-  Future<ReminderSyncResult> sync(String payloadJson) async {
+  Future<ReminderSyncResult> sync(
+    String payloadJson, {
+    bool forceRearm = false,
+  }) async {
     ops.add('sync:start');
     syncedPayloads.add(payloadJson);
+    syncedForceFlags.add(forceRearm);
     if (syncGates.isNotEmpty) {
       await syncGates.removeAt(0).future;
     }
