@@ -2536,5 +2536,49 @@ void main() {
         expect(find.text('2026 年 9 月'), findsNothing);
       },
     );
+
+    testWidgets('showSemesterDatePicker 切换 4/5/6 行月份时高度固定、翻月按钮不跳动', (
+      tester,
+    ) async {
+      // 2026-11 为 6 行，2026-12 为 5 行，2027-02 为 4 行。
+      await tester.pumpWidget(
+        wrap(
+          Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => showSemesterDatePicker(
+                  context,
+                  initialDate: DateTime(2026, 11, 15),
+                  termStart: DateTime(2026, 9, 7),
+                  hasCourseOnDate: (_) => false,
+                ),
+                child: const Text('open-fixed-height-calendar'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('open-fixed-height-calendar'));
+      await tester.pumpAndSettle();
+      expect(find.text('2026 年 11 月'), findsOneWidget);
+
+      final nextBtn = find.byTooltip('下个月');
+      final initialTopY = tester.getTopLeft(nextBtn).dy;
+
+      // 11 月 (6 行) -> 12 月 (5 行)
+      await tester.tap(nextBtn);
+      await tester.pumpAndSettle();
+      expect(find.text('2026 年 12 月'), findsOneWidget);
+      expect(tester.getTopLeft(nextBtn).dy, initialTopY);
+
+      // 12 月 (5 行) -> 1 月 (5 行) -> 2 月 (4 行)
+      await tester.tap(nextBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(nextBtn);
+      await tester.pumpAndSettle();
+      expect(find.text('2027 年 2 月'), findsOneWidget);
+      expect(tester.getTopLeft(nextBtn).dy, initialTopY);
+    });
   });
 }

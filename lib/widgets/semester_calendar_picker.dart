@@ -229,6 +229,7 @@ class _CalendarMonthGrid extends StatelessWidget {
   static const double _minCellHeight = 40.0;
   static const double _rowBottomGap = 4.0;
   static const int _columns = 7;
+  static const int _fixedRowCount = 6;
 
   @override
   Widget build(BuildContext context) {
@@ -330,67 +331,73 @@ class _CalendarMonthGrid extends StatelessWidget {
     }
 
     final rowStride = cellHeight + _rowBottomGap;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapUp: (details) {
-          final box = context.findRenderObject() as RenderBox?;
-          final gridWidth = (box?.size.width ?? 0) - _weekColWidth;
-          final cellWidth = gridWidth / _columns;
-          if (cellWidth <= 0) return;
-          final dx = details.localPosition.dx - _weekColWidth;
-          if (dx < 0) return;
-          final col = (dx / cellWidth).floor();
-          final rowIdx = (details.localPosition.dy / rowStride).floor();
-          if (col < 0 ||
-              col >= _columns ||
-              rowIdx < 0 ||
-              rowIdx >= rows.length) {
-            return;
-          }
-          final localY = details.localPosition.dy - rowIdx * rowStride;
-          if (localY > cellHeight) return;
-          final picked = rows[rowIdx][col];
-          if (picked != null &&
-              !(restrictToTermWeeks && rowWeeks[rowIdx] == 0)) {
-            onSelectDate(picked);
-          }
-        },
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            for (var r = 0; r < rows.length; r++)
-              Padding(
-                padding: const EdgeInsets.only(bottom: _rowBottomGap),
-                child: Row(
-                  children: <Widget>[
-                    SizedBox(
-                      width: _weekColWidth,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          rowWeeks[r] > 0 ? '第${rowWeeks[r]}周' : '',
-                          textAlign: TextAlign.center,
-                          maxLines: 1,
-                          style: weekLabelStyle,
+    return SizedBox(
+      height: _fixedRowCount * rowStride,
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (details) {
+              final box = context.findRenderObject() as RenderBox?;
+              final gridWidth = (box?.size.width ?? 0) - _weekColWidth;
+              final cellWidth = gridWidth / _columns;
+              if (cellWidth <= 0) return;
+              final dx = details.localPosition.dx - _weekColWidth;
+              if (dx < 0) return;
+              final col = (dx / cellWidth).floor();
+              final rowIdx = (details.localPosition.dy / rowStride).floor();
+              if (col < 0 ||
+                  col >= _columns ||
+                  rowIdx < 0 ||
+                  rowIdx >= rows.length) {
+                return;
+              }
+              final localY = details.localPosition.dy - rowIdx * rowStride;
+              if (localY > cellHeight) return;
+              final picked = rows[rowIdx][col];
+              if (picked != null &&
+                  !(restrictToTermWeeks && rowWeeks[rowIdx] == 0)) {
+                onSelectDate(picked);
+              }
+            },
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (var r = 0; r < rows.length; r++)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: _rowBottomGap),
+                    child: Row(
+                      children: <Widget>[
+                        SizedBox(
+                          width: _weekColWidth,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              rowWeeks[r] > 0 ? '第${rowWeeks[r]}周' : '',
+                              textAlign: TextAlign.center,
+                              maxLines: 1,
+                              style: weekLabelStyle,
+                            ),
+                          ),
                         ),
-                      ),
+                        for (final date in rows[r])
+                          Expanded(
+                            child: date == null
+                                ? SizedBox(height: cellHeight)
+                                : buildDayCell(
+                                    date,
+                                    disabled:
+                                        restrictToTermWeeks && rowWeeks[r] == 0,
+                                  ),
+                          ),
+                      ],
                     ),
-                    for (final date in rows[r])
-                      Expanded(
-                        child: date == null
-                            ? SizedBox(height: cellHeight)
-                            : buildDayCell(
-                                date,
-                                disabled:
-                                    restrictToTermWeeks && rowWeeks[r] == 0,
-                              ),
-                      ),
-                  ],
-                ),
-              ),
-          ],
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );
