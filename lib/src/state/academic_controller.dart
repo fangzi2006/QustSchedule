@@ -621,7 +621,7 @@ class AcademicController extends ChangeNotifier {
         _academicNeedsRelogin = !silentAutoSync && outcome.needsRelogin;
       }
 
-      final changeMsg = _diffChangeMessage(
+      final changeSummary = summarizeAcademicSyncChanges(
         existingExams: existingExams?.items,
         freshExams: outcome.exams,
         existingGrades: existingGrades?.items,
@@ -642,10 +642,14 @@ class AcademicController extends ChangeNotifier {
 
       if (_sessionBlocked) {
         if (viewingNow) _hints.clearAcademicHint();
-      } else if (changeMsg != null &&
+      } else if (changeSummary != null &&
           (silentAutoSync || outcome.error == null)) {
         if (viewingNow) _hints.clearAcademicHint();
-        _hints.showAcademicUpdateHint(changeMsg);
+        _hints.showAcademicUpdateHint(
+          changeSummary.title,
+          details: changeSummary.details,
+          duration: changeSummary.suggestedDuration,
+        );
       } else if (viewingNow) {
         if (outcome.error != null) {
           if (!silentAutoSync && outcome.needsRelogin) {
@@ -890,45 +894,6 @@ class AcademicController extends ChangeNotifier {
       }
     }
     notifyListeners();
-  }
-
-  static String? _diffChangeMessage({
-    required List<ExamItem>? existingExams,
-    required List<ExamItem>? freshExams,
-    required List<GradeItem>? existingGrades,
-    required List<GradeItem>? freshGrades,
-    required bool hasOldExams,
-    required bool hasOldGrades,
-    required bool isDebugCleared,
-  }) {
-    final bool examsChanged =
-        (hasOldExams || isDebugCleared) &&
-        freshExams != null &&
-        !listEquals(existingExams ?? const <ExamItem>[], freshExams);
-    final bool gradesChanged =
-        (hasOldGrades || isDebugCleared) &&
-        freshGrades != null &&
-        !_coreGradeListsEqual(
-          existingGrades ?? const <GradeItem>[],
-          freshGrades,
-        );
-
-    if (examsChanged && gradesChanged) {
-      return '学业数据有更新';
-    } else if (examsChanged) {
-      return '考试安排有更新';
-    } else if (gradesChanged) {
-      return '成绩有更新';
-    }
-    return null;
-  }
-
-  static bool _coreGradeListsEqual(List<GradeItem> a, List<GradeItem> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (!isSameCoreGrade(a[i], b[i])) return false;
-    }
-    return true;
   }
 
   @override

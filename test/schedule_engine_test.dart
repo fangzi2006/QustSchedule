@@ -2051,6 +2051,199 @@ void main() {
       );
     });
   });
+
+  group('summarizeScheduleSyncChanges（同步变动气泡摘要）', () {
+    test('无基准/跨学期/顺序抖动返回 null；变动仅展示科目与维度且超 3 项折叠', () {
+      final e1 = _entry(
+        id: 'e1',
+        jxbId: 'J1',
+        name: '高等数学',
+        teacher: '张老师',
+        location: 'A101',
+        day: 1,
+        start: 1,
+        end: 2,
+        weeks: const <int>[1, 2],
+      );
+      final e2 = _entry(
+        id: 'e2',
+        jxbId: 'J2',
+        name: '大学物理',
+        teacher: '李老师',
+        location: 'B202',
+        day: 2,
+        start: 3,
+        end: 4,
+        weeks: const <int>[1, 2],
+      );
+      final e3 = _entry(
+        id: 'e3',
+        jxbId: 'J3',
+        name: '大学体育',
+        day: 4,
+        start: 5,
+        end: 6,
+        weeks: const <int>[1],
+      );
+      const r1 = ScheduleRemark(
+        practical: true,
+        content: '金工实习 1-2周',
+        courseName: '金工实习',
+      );
+      final prev = Schedule(
+        termId: termId,
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[e1, e2, e3],
+        remarks: const <ScheduleRemark>[r1],
+      );
+
+      expect(
+        summarizeScheduleSyncChanges(previous: null, fetched: prev),
+        isNull,
+      );
+      expect(
+        summarizeScheduleSyncChanges(
+          previous: prev,
+          fetched: Schedule(
+            termId: '2026-2027-2',
+            maxWeeks: 18,
+            entries: <ScheduleEntry>[e1],
+          ),
+        ),
+        isNull,
+      );
+      expect(
+        summarizeScheduleSyncChanges(
+          previous: prev,
+          fetched: Schedule(
+            termId: termId,
+            maxWeeks: 18,
+            entries: <ScheduleEntry>[e3, e1, e2],
+            remarks: const <ScheduleRemark>[r1],
+          ),
+        ),
+        isNull,
+      );
+
+      final single = summarizeScheduleSyncChanges(
+        previous: prev,
+        fetched: Schedule(
+          termId: termId,
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[
+            _entry(
+              id: 'e1',
+              jxbId: 'J1',
+              name: '高等数学',
+              teacher: '张老师',
+              location: 'C303',
+              day: 1,
+              start: 1,
+              end: 2,
+              weeks: const <int>[1, 2],
+            ),
+            e2,
+            e3,
+          ],
+          remarks: const <ScheduleRemark>[r1],
+        ),
+      )!;
+      expect(single.title, '课表有更新');
+      expect(single.details, <String>['高等数学 · 地点变动']);
+
+      final multi = summarizeScheduleSyncChanges(
+        previous: prev,
+        fetched: Schedule(
+          termId: termId,
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[
+            _entry(
+              id: 'e1',
+              jxbId: 'J1',
+              name: '高等数学',
+              teacher: '王老师',
+              location: 'C303',
+              day: 1,
+              start: 1,
+              end: 2,
+              weeks: const <int>[1, 2],
+            ),
+            _entry(
+              id: 'e2',
+              jxbId: 'J2',
+              name: '大学物理',
+              teacher: '李老师',
+              location: 'B202',
+              day: 3,
+              start: 1,
+              end: 2,
+              weeks: const <int>[1, 2, 3],
+            ),
+            _entry(
+              id: 'e4',
+              jxbId: 'J4',
+              name: '数据结构',
+              day: 5,
+              start: 1,
+              end: 2,
+              weeks: const <int>[1],
+            ),
+          ],
+          remarks: const <ScheduleRemark>[
+            ScheduleRemark(
+              practical: true,
+              content: '金工实习 3-4周',
+              courseName: '金工实习',
+            ),
+            ScheduleRemark(
+              practical: false,
+              content: '形势与政策讲座',
+              courseName: '形势与政策',
+            ),
+          ],
+        ),
+      )!;
+      expect(multi.title, '课表有 6 项变动');
+      expect(multi.details, <String>[
+        '高等数学 · 地点、教师变动',
+        '大学物理 · 时间、周次变动',
+        '数据结构 · 新增课程',
+        '…等共 6 项',
+      ]);
+      expect(multi.details.join(' '), isNot(contains('C303')));
+
+      final conflict = SyncConflictRecord(
+        id: 'c1',
+        kind: SyncConflictKind.fieldConflict,
+        courseUid: 'u1',
+        title: '高等数学',
+        summary: '冲突',
+        detectedAt: DateTime(2026, 9, 1),
+      );
+      final withConflict = summarizeScheduleSyncChanges(
+        previous: prev,
+        fetched: prev,
+        reconcile: SyncReconcileResult(
+          overlay: ScheduleOverlay(accountKey: 'a', termId: termId),
+          newConflicts: <SyncConflictRecord>[conflict],
+        ),
+      )!;
+      expect(withConflict.isConflict, isTrue);
+      expect(withConflict.title, '教务有 1 项变动与你的修改冲突');
+      expect(withConflict.details, <String>['点右上角菜单查看']);
+
+      final converged = summarizeScheduleSyncChanges(
+        previous: prev,
+        fetched: prev,
+        reconcile: SyncReconcileResult(
+          overlay: ScheduleOverlay(accountKey: 'a', termId: termId),
+          convergedCount: 2,
+        ),
+      )!;
+      expect(converged.title, '课表已更新');
+      expect(converged.details, <String>['已自动同步你的 2 项修改']);
+    });
+  });
 }
 
 class _FailingOverlayStore extends InMemoryScheduleOverlayStore {

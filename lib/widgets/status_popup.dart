@@ -56,7 +56,8 @@ class StatusPopup extends StatelessWidget {
             ? const SizedBox.shrink(key: ValueKey<String>('status-none'))
             : _Bubble(
                 key: ValueKey<String>(
-                  'status-${scope.name}-${data.text}-${data.error}',
+                  'status-${scope.name}-${data.text}-'
+                  '${data.details.join('|')}-${data.error}',
                 ),
                 data: data,
                 canRetry: scope == HintScope.academic
@@ -133,6 +134,7 @@ class StatusPopup extends StatelessWidget {
           final error = model.hints.systemGlobalHintIsError;
           return _PopupData(
             text: model.hints.systemGlobalHint,
+            details: model.hints.systemGlobalHintDetails,
             busy: !error,
             error: error,
           );
@@ -148,7 +150,10 @@ class StatusPopup extends StatelessWidget {
           return const _PopupData(text: '连接中...', busy: true);
         }
         if (model.hints.academicUpdateHint.isNotEmpty) {
-          return _PopupData(text: model.hints.academicUpdateHint);
+          return _PopupData(
+            text: model.hints.academicUpdateHint,
+            details: model.hints.academicUpdateHintDetails,
+          );
         }
         return null;
 
@@ -161,6 +166,7 @@ class StatusPopup extends StatelessWidget {
           final error = model.hints.scheduleHintIsError;
           return _PopupData(
             text: model.hints.scheduleHint,
+            details: model.hints.scheduleHintDetails,
             busy: model.scheduleState.refreshing && !error,
             error: error,
           );
@@ -176,6 +182,7 @@ class StatusPopup extends StatelessWidget {
           final error = model.hints.academicHintIsError;
           return _PopupData(
             text: model.hints.academicHint,
+            details: model.hints.academicHintDetails,
             busy: model.academic.academicLoading && !error,
             error: error,
             showActions: error && model.academic.academicNeedsRelogin,
@@ -189,12 +196,14 @@ class StatusPopup extends StatelessWidget {
 class _PopupData {
   const _PopupData({
     required this.text,
+    this.details = const <String>[],
     this.busy = false,
     this.error = false,
     this.showActions = false,
   });
 
   final String text;
+  final List<String> details;
   final bool busy;
   final bool error;
   final bool showActions;
@@ -223,10 +232,14 @@ class _Bubble extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final colors = AppColors.of(context);
     final error = data.error;
+    final hasDetails = data.details.isNotEmpty;
     final accent = error ? scheme.error : colors.success;
 
     return Container(
-      constraints: const BoxConstraints(minWidth: 0, maxWidth: 200),
+      constraints: BoxConstraints(
+        minWidth: 0,
+        maxWidth: hasDetails ? 240 : 200,
+      ),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLowest,
         borderRadius: BorderRadius.circular(18),
@@ -256,31 +269,69 @@ class _Bubble extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  if (data.busy)
-                    const SizedBox(
-                      width: 13,
-                      height: 13,
-                      child: CircularProgressIndicator(strokeWidth: 1.7),
-                    )
-                  else
-                    Icon(
-                      error
-                          ? Icons.error_outline_rounded
-                          : Icons.check_circle_outline_rounded,
-                      size: 15,
-                      color: accent,
-                    ),
+                  Padding(
+                    padding: EdgeInsets.only(top: hasDetails ? 1 : 0),
+                    child: data.busy
+                        ? const SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(strokeWidth: 1.7),
+                          )
+                        : Icon(
+                            error
+                                ? Icons.error_outline_rounded
+                                : Icons.check_circle_outline_rounded,
+                            size: 15,
+                            color: accent,
+                          ),
+                  ),
                   const SizedBox(width: 8),
                   Flexible(
-                    child: Text(
-                      data.text,
-                      softWrap: true,
-                      style: TextStyle(
-                        fontSize: 12,
-                        height: 1.35,
-                        color: error ? scheme.error : scheme.onSurface,
-                      ),
-                    ),
+                    child: hasDetails
+                        ? Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                data.text,
+                                softWrap: true,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.35,
+                                  color: error
+                                      ? scheme.error
+                                      : scheme.onSurface,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              for (var i = 0; i < data.details.length; i++)
+                                Padding(
+                                  padding: EdgeInsets.only(top: i == 0 ? 0 : 2),
+                                  child: Text(
+                                    data.details[i],
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      height: 1.35,
+                                      color: error
+                                          ? scheme.error.withValues(alpha: 0.85)
+                                          : scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          )
+                        : Text(
+                            data.text,
+                            softWrap: true,
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.35,
+                              color: error ? scheme.error : scheme.onSurface,
+                            ),
+                          ),
                   ),
                 ],
               ),

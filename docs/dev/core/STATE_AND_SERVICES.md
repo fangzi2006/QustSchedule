@@ -16,7 +16,7 @@
 | 提示气泡 | `lib/src/state/hint_notice_controller.dart` | `HintNoticeController`, `HintScope`, `describeError()`, `isReloginRequired()` | 四槽隔离（`systemGlobalHint`/`academicUpdateHint`/`scheduleHint`/`academicHint`）、喜报遮挡延后计时、`storageNoticeEvent`、`humanizeError` |
 | 课表服务 | `lib/src/schedule_service.dart` | `ScheduleService` | Cookie 优先抓取；按 `termId` 分桶 `_inFlightByTerm`；`_createClient`/`ensureIdentity` 跨 `await` 版本/释放校验；`SESSION_EXPIRED` 单 flight 重登 (`_reloginFlight`) + `_sessionVersion`、达阈值即刻翻 `_breakerOpen` 并埋点、`readSavedCredentials()`/`_fallbackAccountKeys()` |
 | 测试门面 | `lib/src/backends.dart` | `ScheduleBackend`, `ZfBackend`, `defaultBackendFactory` | 收窄 `ZhengfangClient` 供 DI 与单测替换 |
-| 学业服务 | `lib/src/academic_service.dart` | `AcademicService`, `GradeStats` | 抓取/缓存考试与成绩；`notEvaluated` 保留旧成绩；原生 `jd` 加权 GPA |
+| 学业服务 | `lib/src/academic_service.dart` | `AcademicService`, `GradeStats`, `GradeSortField`, `sortGrades()` | 抓取/缓存考试与成绩；`notEvaluated` 保留旧成绩；原生 `jd` 加权 GPA；成绩字段排序 |
 | 课表缓存 | `lib/src/schedule_cache.dart` | `CachedSchedule`, `ScheduleCache`, `FileScheduleCache`, `LateScheduleCache` | `zf-schedule-cache.json` (`baseUrl`/`fetchedAt`/`schedule`/`remarks`) |
 | 学业缓存 | `lib/src/academic_cache.dart` | `CachedTermExams`, `ExamCache`, `FileExamCache`, `CachedTermGrades`, `GradesCache`, `FileGradesCache`, `InMemory*`, `Late*` | 按 `termId` 分桶持久化 `zf-exam-cache.json` / `zf-grades-cache.json` (`SafeJsonFile.updateJson`) |
 | 学期筛选 | `lib/src/term_selector_helper.dart` | `parseEnrollmentYear`, `estimateCurrentAcademicYear`, `filterTerms`, `resolveSemesterCode`, `formatTermPrimaryLabel` | 学号推入学年；过滤入学前/未来/短学期 (`xqm=16`)；映射「大一~大五 上/下学期」 |

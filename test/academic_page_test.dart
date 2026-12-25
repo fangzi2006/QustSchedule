@@ -71,7 +71,7 @@ void main() {
 
     expect(find.text('学业概览'), findsOneWidget);
     expect(find.text('考试安排'), findsOneWidget);
-    expect(find.text('成绩与绩点'), findsOneWidget);
+    expect(find.text('成绩查询'), findsOneWidget);
     expect(find.text('暂无考试安排数据'), findsOneWidget);
     expect(find.text('暂无成绩数据'), findsOneWidget);
   });
@@ -1700,5 +1700,114 @@ void main() {
     expect(backend.gradeDetailsCount, 1);
     expect(find.text('补考'), findsOneWidget);
     expect(find.text('69'), findsOneWidget);
+  });
+
+  testWidgets('AcademicPage 成绩排序按字段与方向实时重排，单科时隐藏', (tester) async {
+    tester.view.physicalSize = const Size(800, 1800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final model = _buildTestModel();
+    addTearDown(model.dispose);
+
+    model.academic.hydrateForTest(
+      termId: '2026-2027-1',
+      exams: const <ExamItem>[],
+      grades: const <GradeItem>[
+        GradeItem(
+          courseName: '单门课程',
+          courseCode: 'ONE1',
+          credit: 2.0,
+          rawScore: '80',
+          termId: '2026-2027-1',
+        ),
+      ],
+    );
+    await tester.pumpWidget(_wrap(AcademicPage(model: model)));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('grade-sort-field-button')), findsNothing);
+
+    model.academic.hydrateForTest(
+      termId: '2026-2027-1',
+      exams: const <ExamItem>[],
+      grades: const <GradeItem>[
+        GradeItem(
+          courseName: '大学英语',
+          courseCode: 'ENG1',
+          credit: 2.0,
+          gradePoint: 3.0,
+          rawScore: '80',
+          courseNature: '必修',
+          termId: '2026-2027-1',
+        ),
+        GradeItem(
+          courseName: '高等数学',
+          courseCode: 'MATH1',
+          credit: 5.0,
+          gradePoint: 4.5,
+          rawScore: '95',
+          courseNature: '必修',
+          termId: '2026-2027-1',
+        ),
+        GradeItem(
+          courseName: '音乐鉴赏',
+          courseCode: 'ART1',
+          credit: 1.0,
+          gradePoint: 4.0,
+          rawScore: '90',
+          courseNature: '选修',
+          termId: '2026-2027-1',
+        ),
+      ],
+    );
+    await tester.pumpAndSettle();
+
+    final fieldBtn = find.byKey(const Key('grade-sort-field-button'));
+    final dirBtn = find.byKey(const Key('grade-sort-direction-button'));
+    expect(fieldBtn, findsOneWidget);
+    expect(dirBtn, findsNothing);
+
+    await tester.tap(fieldBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('成绩'));
+    await tester.pumpAndSettle();
+
+    expect(dirBtn, findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('高等数学')).dy,
+      lessThan(tester.getTopLeft(find.text('音乐鉴赏')).dy),
+    );
+    expect(
+      tester.getTopLeft(find.text('音乐鉴赏')).dy,
+      lessThan(tester.getTopLeft(find.text('大学英语')).dy),
+    );
+
+    await tester.tap(dirBtn);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text('大学英语')).dy,
+      lessThan(tester.getTopLeft(find.text('高等数学')).dy),
+    );
+
+    // 菜单中再次点击当前已选字段也可直接翻转方向（升序 -> 降序）
+    await tester.tap(fieldBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('成绩').last);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text('高等数学')).dy,
+      lessThan(tester.getTopLeft(find.text('大学英语')).dy),
+    );
+
+    await tester.tap(fieldBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('默认排序'));
+    await tester.pumpAndSettle();
+    expect(dirBtn, findsNothing);
+    expect(
+      tester.getTopLeft(find.text('大学英语')).dy,
+      lessThan(tester.getTopLeft(find.text('高等数学')).dy),
+    );
   });
 }
