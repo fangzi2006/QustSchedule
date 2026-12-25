@@ -91,10 +91,10 @@ class GradeStats {
   }
 }
 
-/// 稳定标识单条成绩记录（兼顾有/无 `classSectionId` 的新旧缓存，且隔离同课正常考与补考）。
+/// 稳定标识单条成绩记录（不含 `classSectionId`，兼顾新旧缓存且隔离同课正常考与补考）。
 String gradeDetailKey(GradeItem grade) =>
-    '${grade.termId ?? ''}|${grade.classSectionId}|'
-    '${grade.courseCode}|${grade.courseName}|${grade.examNature}';
+    '${grade.termId ?? ''}|${grade.courseCode}|'
+    '${grade.courseName}|${grade.examNature}';
 
 /// 判断两条成绩的核心展示字段是否一致（忽略分项明细与内部 ID 元数据）。
 bool isSameCoreGrade(GradeItem a, GradeItem b) =>

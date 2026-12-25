@@ -237,15 +237,34 @@ class _AcademicPageState extends State<AcademicPage> {
     }
   }
 
+  Future<void> _refreshTermAndSyncExpanded() async {
+    await model.academic.refreshAcademicData();
+    if (!mounted || _expandedGradeKeys.isEmpty) return;
+    for (final grade in model.academic.grades) {
+      if (_expandedGradeKeys.contains(gradeDetailKey(grade)) &&
+          grade.components == null &&
+          grade.classSectionId.isNotEmpty &&
+          !model.academic.isGradeDetailLoading(grade)) {
+        unawaited(model.academic.loadGradeDetails(grade));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: _pageListenable,
       builder: (context, _) {
         final currentTermId = model.academic.academicTermId;
-        if (_expandedGradesTerm != currentTermId) {
-          _expandedGradesTerm = currentTermId;
-          _expandedGradeKeys.clear();
+        final effectiveGradesTerm = model.academic.loadedAcademicTerm.isNotEmpty
+            ? model.academic.loadedAcademicTerm
+            : currentTermId;
+        if (effectiveGradesTerm.isNotEmpty &&
+            _expandedGradesTerm != effectiveGradesTerm) {
+          if (_expandedGradesTerm.isNotEmpty) {
+            _expandedGradeKeys.clear();
+          }
+          _expandedGradesTerm = effectiveGradesTerm;
         }
         final terms = model.scheduleState.terms?.items ?? const <Term>[];
         final currentTermStart =
@@ -280,7 +299,7 @@ class _AcademicPageState extends State<AcademicPage> {
                   tooltip: '刷新学业数据',
                   onPressed: model.academic.academicLoading
                       ? null
-                      : () => model.academic.refreshAcademicData(),
+                      : () => unawaited(_refreshTermAndSyncExpanded()),
                 ),
               ),
             ],
@@ -354,9 +373,8 @@ class _AcademicPageState extends State<AcademicPage> {
                             ),
                             onRefreshTerm: model.academic.academicLoading
                                 ? null
-                                : () => unawaited(
-                                    model.academic.refreshAcademicData(),
-                                  ),
+                                : () =>
+                                      unawaited(_refreshTermAndSyncExpanded()),
                           ),
                         ],
                       ),
@@ -1483,25 +1501,31 @@ class _GradeListTile extends StatelessWidget {
               ),
             ),
           ),
-          AnimatedCrossFade(
-            duration: const Duration(milliseconds: 220),
-            reverseDuration: const Duration(milliseconds: 180),
-            sizeCurve: Curves.easeOutCubic,
-            firstCurve: Curves.easeOut,
-            secondCurve: Curves.easeOut,
-            crossFadeState: expanded
-                ? CrossFadeState.showSecond
-                : CrossFadeState.showFirst,
-            firstChild: const SizedBox(width: double.infinity),
-            secondChild: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-              child: _GradeComponentsPanel(
-                grade: grade,
-                loading: detailLoading,
-                error: detailError,
-                onRetry: onRetry,
-                onRefreshTerm: onRefreshTerm,
-              ),
+          ClipRect(
+            child: AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              reverseDuration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: expanded
+                  ? TweenAnimationBuilder<double>(
+                      tween: Tween<double>(begin: 0.0, end: 1.0),
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOut,
+                      builder: (context, opacity, child) =>
+                          Opacity(opacity: opacity, child: child),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                        child: _GradeComponentsPanel(
+                          grade: grade,
+                          loading: detailLoading,
+                          error: detailError,
+                          onRetry: onRetry,
+                          onRefreshTerm: onRefreshTerm,
+                        ),
+                      ),
+                    )
+                  : const SizedBox(width: double.infinity, height: 0),
             ),
           ),
         ],
@@ -1583,15 +1607,15 @@ class _GradeComponentsPanel extends StatelessWidget {
     final tileBorder = scheme.outlineVariant.withValues(alpha: 0.35);
 
     Widget body;
-    if (loading) {
-      body = _buildLoadingSkeleton(tileBg, tileBorder);
-    } else if (error != null) {
+    if (error != null) {
       body = _buildNoticeBar(
         context,
         tileBg: tileBg,
         tileBorder: tileBorder,
         needsTermRefresh: grade.classSectionId.isEmpty,
       );
+    } else if (loading || grade.components == null) {
+      body = _buildLoadingSkeleton(tileBg, tileBorder);
     } else {
       final items = _visibleGradeComponents(grade);
       if (items.isEmpty) {
@@ -1749,24 +1773,34 @@ class _GradeComponentsPanel extends StatelessWidget {
             } else {
               columns = 2;
             }
-            final itemWidth = (maxWidth - spacing * (columns - 1)) / columns;
+            final rowCount = (items.length + columns - 1) ~/ columns;
 
-            return Wrap(
-              spacing: spacing,
-              runSpacing: spacing,
+            return Column(
+              mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                for (var i = 0; i < items.length; i++)
-                  SizedBox(
-                    width: itemWidth,
-                    child: _GradeComponentChip(
-                      component: items[i],
-                      dotColor: hasDistributionBar
-                          ? palette[i % palette.length]
-                          : null,
-                      backgroundColor: tileBg,
-                      borderColor: tileBorder,
-                    ),
+                for (var r = 0; r < rowCount; r++) ...<Widget>[
+                  if (r > 0) const SizedBox(height: spacing),
+                  Row(
+                    children: <Widget>[
+                      for (var c = 0; c < columns; c++) ...<Widget>[
+                        if (c > 0) const SizedBox(width: spacing),
+                        if (r * columns + c < items.length)
+                          Expanded(
+                            child: _GradeComponentChip(
+                              component: items[r * columns + c],
+                              dotColor: hasDistributionBar
+                                  ? palette[(r * columns + c) % palette.length]
+                                  : null,
+                              backgroundColor: tileBg,
+                              borderColor: tileBorder,
+                            ),
+                          )
+                        else
+                          const Spacer(),
+                      ],
+                    ],
                   ),
+                ],
               ],
             );
           },

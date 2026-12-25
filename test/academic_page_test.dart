@@ -1575,4 +1575,130 @@ void main() {
     await tester.pumpAndSettle();
     expect(backend.gradeDetailsCount, 2);
   });
+
+  testWidgets('AcademicPage 老缓存缺 jxb_id 点开展示刷新引导，点刷新后保持展开并直接呈现分项', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 1800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final gradesCache = InMemoryGradesCache();
+    await gradesCache.save('2026-2027-1', const <GradeItem>[
+      GradeItem(
+        courseName: '操作系统',
+        courseCode: 'OS201',
+        credit: 3.5,
+        gradePoint: 4.0,
+        rawScore: '90',
+        examNature: '正常考试',
+        termId: '2026-2027-1',
+      ),
+    ]);
+
+    final backend = FakeBackend();
+    backend.examsBehavior = (_, _) async => const <ExamItem>[];
+    backend.gradesBehavior = (_, _) async => const <GradeItem>[
+      GradeItem(
+        courseName: '操作系统',
+        courseCode: 'OS201',
+        credit: 3.5,
+        gradePoint: 4.0,
+        rawScore: '90',
+        examNature: '正常考试',
+        termId: '2026-2027-1',
+        classSectionId: 'JXB_OS',
+      ),
+    ];
+    backend.gradeBreakdownsBehavior = (_, _) async =>
+        const <String, List<GradeComponent>>{
+          '2026-2027-1|JXB_OS': <GradeComponent>[
+            GradeComponent(name: '实验', weight: '30%', score: '95'),
+            GradeComponent(name: '期末', weight: '70%', score: '88'),
+            GradeComponent(name: '总评', score: '90'),
+          ],
+        };
+
+    final model = _buildTestModel(backend: backend, gradesCache: gradesCache);
+    addTearDown(model.dispose);
+    await model.academic.loadAcademicData(termId: '2026-2027-1');
+
+    await tester.pumpWidget(_wrap(AcademicPage(model: model)));
+    await tester.pumpAndSettle();
+
+    // 1. 老缓存无 jxb_id：展开后提示刷新成绩，不发单科网络请求
+    await tester.tap(find.text('操作系统'));
+    await tester.pumpAndSettle();
+    expect(find.text('刷新成绩'), findsOneWidget);
+    expect(backend.gradeDetailsCount, 0);
+
+    // 2. 点击「刷新成绩」：补全 jxb_id 与批量分项后卡片保持展开，直接看到分项且不重复展示总评
+    await tester.tap(find.text('刷新成绩'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('实验'), findsOneWidget);
+    expect(find.text('30%'), findsOneWidget);
+    expect(find.text('95'), findsOneWidget);
+    expect(find.text('总评'), findsNothing);
+  });
+
+  testWidgets('AcademicPage 老缓存补考课点开刷新后自动续拉单科分项，不卡骨架', (tester) async {
+    tester.view.physicalSize = const Size(800, 1800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final gradesCache = InMemoryGradesCache();
+    await gradesCache.save('2026-2027-1', const <GradeItem>[
+      GradeItem(
+        courseName: '军事理论',
+        courseCode: 'MIL101',
+        credit: 1.0,
+        gradePoint: 0.0,
+        rawScore: '46',
+        examNature: '补考一',
+        termId: '2026-2027-1',
+      ),
+    ]);
+
+    final backend = FakeBackend();
+    backend.examsBehavior = (_, _) async => const <ExamItem>[];
+    backend.gradesBehavior = (_, _) async => const <GradeItem>[
+      GradeItem(
+        courseName: '军事理论',
+        courseCode: 'MIL101',
+        credit: 1.0,
+        gradePoint: 0.0,
+        rawScore: '46',
+        examNature: '补考一',
+        termId: '2026-2027-1',
+        classSectionId: 'JXB_MIL_MK',
+      ),
+    ];
+    backend.gradeBreakdownsBehavior = (_, _) async =>
+        const <String, List<GradeComponent>>{};
+    backend.gradeDetailsBehavior = (_, _) async => const <GradeComponent>[
+      GradeComponent(name: '补考', score: '69'),
+      GradeComponent(name: '总评', score: '46'),
+    ];
+
+    final model = _buildTestModel(backend: backend, gradesCache: gradesCache);
+    addTearDown(model.dispose);
+    await model.academic.loadAcademicData(termId: '2026-2027-1');
+
+    await tester.pumpWidget(_wrap(AcademicPage(model: model)));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('军事理论'));
+    await tester.pumpAndSettle();
+    expect(find.text('刷新成绩'), findsOneWidget);
+
+    await tester.tap(find.text('刷新成绩'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    expect(backend.gradeDetailsCount, 1);
+    expect(find.text('补考'), findsOneWidget);
+    expect(find.text('69'), findsOneWidget);
+  });
 }
