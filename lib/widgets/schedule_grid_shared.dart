@@ -11,9 +11,12 @@ import 'package:flutter/rendering.dart'
 import 'package:zf_academic/zf_academic.dart';
 
 import '../src/schedule_engine/projection_engine.dart';
+import '../src/term_calendar.dart' show dateOf;
 import '../src/timetable.dart' show SectionTime, formatClock, sectionOfPeriod;
 import '../theme/app_theme.dart';
-import 'course_tile.dart' show CourseBlock, CourseBlockLayoutSnapshot;
+import '../theme/course_palette.dart';
+import 'course_tile.dart'
+    show CourseBlock, CourseBlockLayoutSnapshot, CourseBlockStyleSpec;
 
 /// 左侧时间列固定宽度：刚好容纳 `08:00` 5 字符，并配合 FittedBox 防止大字号折行。
 const double kScheduleTimeColumnWidth = 34;
@@ -701,6 +704,374 @@ class ScheduleGridPainter extends CustomPainter {
       oldDelegate.lineColor != lineColor ||
       oldDelegate.timeColumnWidth != timeColumnWidth ||
       oldDelegate.timeAxis != timeAxis;
+}
+
+/// 跨多周飞掠专用的超轻 Canvas 掠过页（供主周课表与其他学期课表共用）。
+///
+/// 仅 1 个 `CustomPaint`、0 `Scrollable` / 0 `GestureDetector` / 0 `RepaintBoundary` 分配；
+/// 复用真实周投影、缓存时间轴画笔、精确表头高度与 `CoursePalette`，在 ~0.25ms 内绘出真实数据格局。
+class ScheduleFlybyProxy extends StatelessWidget {
+  const ScheduleFlybyProxy({
+    super.key,
+    required this.resolved,
+    required this.rows,
+    required this.rowHeight,
+    required this.headerHeight,
+    required this.timeAxis,
+    required this.styleSpec,
+    this.termStart,
+    this.currentWeekOfToday,
+  });
+
+  final ResolvedWeekView resolved;
+  final int rows;
+  final double rowHeight;
+  final double headerHeight;
+  final ScheduleTimeAxisSpec timeAxis;
+  final CourseBlockStyleSpec styleSpec;
+  final DateTime? termStart;
+  final int? currentWeekOfToday;
+
+  @visibleForTesting
+  static void clearFlybyCacheForTest() => _ScheduleFlybyPainter.clearCache();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = AppColors.of(context);
+    return CustomPaint(
+      painter: _ScheduleFlybyPainter(
+        resolved: resolved,
+        rows: rows,
+        rowHeight: rowHeight,
+        headerHeight: headerHeight,
+        timeAxis: timeAxis,
+        styleSpec: styleSpec,
+        backgroundColor: theme.scaffoldBackgroundColor,
+        lineColor: colors.gridLine,
+        onSurfaceColor: theme.colorScheme.onSurface,
+        hintColor: theme.hintColor,
+        primaryColor: theme.colorScheme.primary,
+        successColor: colors.success,
+        termStart: termStart,
+        currentWeekOfToday: currentWeekOfToday,
+      ),
+    );
+  }
+}
+
+class _ScheduleFlybyPainter extends CustomPainter {
+  _ScheduleFlybyPainter({
+    required this.resolved,
+    required this.rows,
+    required this.rowHeight,
+    required this.headerHeight,
+    required this.timeAxis,
+    required this.styleSpec,
+    required this.backgroundColor,
+    required this.lineColor,
+    required this.onSurfaceColor,
+    required this.hintColor,
+    required this.primaryColor,
+    required this.successColor,
+    required this.termStart,
+    required this.currentWeekOfToday,
+  });
+
+  final ResolvedWeekView resolved;
+  final int rows;
+  final double rowHeight;
+  final double headerHeight;
+  final ScheduleTimeAxisSpec timeAxis;
+  final CourseBlockStyleSpec styleSpec;
+  final Color backgroundColor;
+  final Color lineColor;
+  final Color onSurfaceColor;
+  final Color hintColor;
+  final Color primaryColor;
+  final Color successColor;
+  final DateTime? termStart;
+  final int? currentWeekOfToday;
+
+  static const List<String> _dayLabels = <String>[
+    '周一',
+    '周二',
+    '周三',
+    '周四',
+    '周五',
+    '周六',
+    '周日',
+  ];
+  static const CourseColor _examColor = CourseColor(
+    Color(0xFFFFF1E6),
+    Color(0xFF9A3412),
+  );
+  static const int _maxTextCacheEntries = 160;
+  static final LinkedHashMap<
+    (String, int, int, TextStyle, TextScaler, TextDirection, Locale?),
+    TextPainter
+  >
+  _textCache =
+      LinkedHashMap<
+        (String, int, int, TextStyle, TextScaler, TextDirection, Locale?),
+        TextPainter
+      >();
+
+  static void clearCache() {
+    for (final tp in _textCache.values) {
+      tp.dispose();
+    }
+    _textCache.clear();
+  }
+
+  TextPainter _resolveText(
+    String text, {
+    required TextStyle style,
+    required double maxWidth,
+    required int maxLines,
+  }) {
+    final widthMilli = (maxWidth * 100).round();
+    final key = (
+      text,
+      widthMilli,
+      maxLines,
+      style,
+      styleSpec.textScaler,
+      styleSpec.textDirection,
+      styleSpec.locale,
+    );
+    final cached = _textCache.remove(key);
+    if (cached != null) {
+      _textCache[key] = cached;
+      return cached;
+    }
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textAlign: TextAlign.center,
+      textDirection: styleSpec.textDirection,
+      textScaler: styleSpec.textScaler,
+      locale: styleSpec.locale,
+      maxLines: maxLines,
+      ellipsis: '…',
+    )..layout(maxWidth: maxWidth);
+    if (_textCache.length >= _maxTextCacheEntries) {
+      _textCache.remove(_textCache.keys.first)?.dispose();
+    }
+    _textCache[key] = tp;
+    return tp;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRect(Offset.zero & size, Paint()..color = backgroundColor);
+    if (size.width <= kScheduleTimeColumnWidth || size.height <= 0) return;
+
+    final dayWidth = (size.width - kScheduleTimeColumnWidth) / 7;
+    final effectiveHeaderH = headerHeight > 0
+        ? math.min(headerHeight, size.height)
+        : (termStart == null ? 30.0 : 38.0);
+    _paintHeader(canvas, dayWidth, effectiveHeaderH);
+
+    final gridTop = effectiveHeaderH;
+    final viewportGridH = size.height - gridTop;
+    if (viewportGridH <= 0 || rows <= 0 || rowHeight <= 0) return;
+
+    canvas.save();
+    canvas.clipRect(Rect.fromLTWH(0, gridTop, size.width, viewportGridH));
+    canvas.translate(0, gridTop);
+
+    if (resolved.items.isEmpty && resolved.dayBanners.isEmpty) {
+      final emptyTp = _resolveText(
+        '第 ${resolved.week} 周没有课',
+        style: styleSpec.baseTextStyle.merge(
+          TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w500,
+            color: hintColor,
+          ),
+        ),
+        maxWidth: size.width - 64,
+        maxLines: 1,
+      );
+      emptyTp.paint(
+        canvas,
+        Offset(
+          (size.width - emptyTp.width) / 2,
+          (viewportGridH - emptyTp.height) / 2,
+        ),
+      );
+      canvas.restore();
+      return;
+    }
+
+    ScheduleGridPainter(
+      rows: rows,
+      rowHeight: rowHeight,
+      lineColor: lineColor,
+      timeAxis: timeAxis,
+    ).paint(canvas, Size(size.width, rows * rowHeight));
+
+    final placements = computeWeekBlockPlacements(
+      resolved,
+      rows: rows,
+      rowHeight: rowHeight,
+    );
+    final cellWidth = math.max(24.0, dayWidth - 4);
+    final fillPaint = Paint()..style = PaintingStyle.fill;
+    final borderPaint = Paint()..style = PaintingStyle.stroke;
+
+    for (final p in placements) {
+      if (p.top > viewportGridH || p.top + p.outerHeight < 0) continue;
+      final item = p.item;
+      final color = item.isExam ? _examColor : CoursePalette.of(item.name);
+      final left = kScheduleTimeColumnWidth + 2 + (p.day - 1) * dayWidth;
+      final rect = Rect.fromLTWH(left, p.top, cellWidth, p.outerHeight);
+      final rrect = RRect.fromRectAndCorners(
+        rect,
+        topLeft: p.tuckTop > 0 ? Radius.zero : const Radius.circular(8),
+        topRight: p.tuckTop > 0 ? Radius.zero : const Radius.circular(8),
+        bottomLeft: p.tuckBottom > 0 ? Radius.zero : const Radius.circular(8),
+        bottomRight: p.tuckBottom > 0 ? Radius.zero : const Radius.circular(8),
+      );
+      final borderWidth = CourseBlock.borderWidthFor(
+        hasSyncConflict: p.hasSyncConflict,
+        isExam: item.isExam,
+      );
+      fillPaint.color = color.background;
+      canvas.drawRRect(rrect, fillPaint);
+      borderPaint
+        ..strokeWidth = borderWidth
+        ..color = p.hasSyncConflict
+            ? styleSpec.warningStrong
+            : item.isExam
+            ? color.foreground.withValues(alpha: 0.42)
+            : color.border;
+      canvas.drawRRect(rrect.deflate(borderWidth / 2), borderPaint);
+
+      final innerW = cellWidth - 6 - borderWidth * 2;
+      final innerTop = p.top + 3 + borderWidth + p.tuckTop;
+      final innerH =
+          p.outerHeight - 6 - borderWidth * 2 - p.tuckTop - p.tuckBottom;
+      if (innerW > 4 && innerH > 8) {
+        final titleTp = _resolveText(
+          item.name,
+          style: styleSpec.titleBaseStyle.copyWith(color: color.foreground),
+          maxWidth: innerW,
+          maxLines: innerH >= 36 ? 2 : 1,
+        );
+        if (titleTp.height <= innerH + 2) {
+          titleTp.paint(
+            canvas,
+            Offset(
+              left + (cellWidth - titleTp.width) / 2,
+              innerTop + (innerH - titleTp.height) / 2,
+            ),
+          );
+        }
+      }
+    }
+
+    canvas.restore();
+  }
+
+  void _paintHeader(Canvas canvas, double dayWidth, double height) {
+    final start = termStart;
+    final today = start == null ? null : DateTime.now();
+    final showToday =
+        start != null &&
+        currentWeekOfToday != null &&
+        resolved.week == currentWeekOfToday;
+    final contentHeight = math.max(0.0, height - 4);
+    for (var day = 1; day <= 7; day++) {
+      final colLeft = kScheduleTimeColumnWidth + (day - 1) * dayWidth;
+      final date = start == null ? null : dateOf(start, resolved.week, day);
+      final isToday =
+          showToday &&
+          date != null &&
+          today != null &&
+          date.year == today.year &&
+          date.month == today.month &&
+          date.day == today.day;
+      if (isToday && contentHeight > 4) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(colLeft + 1, 0, dayWidth - 2, contentHeight),
+            const Radius.circular(10),
+          ),
+          Paint()..color = primaryColor.withValues(alpha: 0.20),
+        );
+      }
+
+      final dayTp = _resolveText(
+        _dayLabels[day - 1],
+        style: styleSpec.baseTextStyle.merge(
+          TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w500,
+            color: isToday ? primaryColor : onSurfaceColor,
+          ),
+        ),
+        maxWidth: dayWidth - 2,
+        maxLines: 1,
+      );
+      if (date == null) {
+        dayTp.paint(
+          canvas,
+          Offset(
+            colLeft + (dayWidth - dayTp.width) / 2,
+            (contentHeight - dayTp.height) / 2,
+          ),
+        );
+      } else {
+        final dateTp = _resolveText(
+          '${date.month}/${date.day}',
+          style: styleSpec.baseTextStyle.merge(
+            TextStyle(
+              fontSize: 9,
+              height: 1.3,
+              color: isToday ? primaryColor : hintColor,
+            ),
+          ),
+          maxWidth: dayWidth - 2,
+          maxLines: 1,
+        );
+        final blockH = dayTp.height + dateTp.height;
+        final top = math.max(2.0, (contentHeight - blockH) / 2);
+        dayTp.paint(
+          canvas,
+          Offset(colLeft + (dayWidth - dayTp.width) / 2, top),
+        );
+        dateTp.paint(
+          canvas,
+          Offset(colLeft + (dayWidth - dateTp.width) / 2, top + dayTp.height),
+        );
+      }
+
+      final banner = resolved.dayBanners[day];
+      if (banner != null && banner.hasBadge) {
+        canvas.drawCircle(
+          Offset(colLeft + dayWidth / 2, contentHeight - 3),
+          2.5,
+          Paint()
+            ..color = banner.isHoliday
+                ? successColor
+                : primaryColor.withValues(alpha: 0.75),
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ScheduleFlybyPainter oldDelegate) =>
+      !identical(oldDelegate.resolved, resolved) ||
+      oldDelegate.rows != rows ||
+      oldDelegate.rowHeight != rowHeight ||
+      oldDelegate.headerHeight != headerHeight ||
+      oldDelegate.timeAxis != timeAxis ||
+      oldDelegate.styleSpec.titleBaseStyle != styleSpec.titleBaseStyle ||
+      oldDelegate.styleSpec.textScaler != styleSpec.textScaler ||
+      oldDelegate.backgroundColor != backgroundColor ||
+      oldDelegate.lineColor != lineColor;
 }
 
 /// 实践课程 / 其他课程备注区（来自教务 `sjkList`）。

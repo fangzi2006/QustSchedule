@@ -25,10 +25,10 @@
 | `lib/widgets/floating_dock.dart` | `FloatingDockItem`, `FloatingDockMetrics`, `FloatingDock`, `FloatingDockState` | 58dp 胶囊、单 `Ticker` 五通道物理引擎、Q1=A 全圆角 `RRect` 单层透镜、`InheritedNotifier` 高度订阅、`DockHitRegion` | `dock_transition_test`, `auth_and_shell_widget_test`, `rebuild_scope_test` |
 | `lib/widgets/tactile_button.dart` | `TactileSurfaceStyle`, `TactileSurfaceScope`, `TactileSurfaceButton`, `TactileIconButton`, `TactileBackButton`, `TactileActionVariant`, `TactileActionButton`, `TactileAppBar`, `TactileOptionPill` | 单 `Ticker` 懒物理引擎、纯白无描边轻柔阴影与 `TactileSurfaceScope` 四层合绘、`MenuAnchorHandle` 点对点交互、轻量操作按钮、单一语义选项胶囊 | `ui_components_widget_test`, `dock_transition_test` |
 | `lib/widgets/app_menu.dart` | `AppMenuItem`, `AppMenuScopeController`, `AppMenuScope`, `showAppMenu()`, `RenderMenuMorphBox`, `isRouteActiveForAppMenu()` | 单阶段布局定位、单 `Ticker` 七通道引擎、同按钮原地反转、固定 sigma 解析式 RRect 阴影、单 `RepaintBoundary`、零全局单例、`OverlayState` `Expando` 隔离 | `dock_transition_test`, `rebuild_scope_test`, `ui_components_widget_test`, `schedule_menu_and_appearance_widget_test` |
-| `lib/widgets/week_pager.dart` | `WeekPagerController`, `_WeekPagerPosition`, `_IgnoredHold`, `_DeferredDrag` | 锚点单页翻页、`1/3` 阈值、不冻结在途、零死区延迟拖 | `schedule_grid_widget_test` |
+| `lib/widgets/week_pager.dart` | `WeekPager`, `WeekPagerController` | 虚拟物理轨道、单 `Ticker` 懒物理引擎、锚点单页/`1/3` 阈值、跨多周轻量掠过页 + 轻页缘边影、`Offstage` 离屏隔离与错峰单帧挂邻页 | `schedule_grid_widget_test` |
 | `lib/widgets/course_tile.dart` | `CourseBlockStyleSpec`, `CourseBlockLayoutSnapshot`, `CourseBlock`, `_BlockPlan` | `letterSpacing: 0` + 周级样式上提与常见分支树拍平、4 步预算求解、`1e-4` 容差、1536 方案 LRU + 1024 字段测量缓存、`borderWidthFor()`、`prewarmEntry()` | `schedule_grid_widget_test`, `rebuild_scope_test` |
 | `lib/widgets/course_detail_sheet.dart` | `kDayLabels`, `compressWeeks()`, `showEntryDetails()`, `showResolvedCourseDetails()`, `showGroupedCourseDetails()`, `showReadOnlyOverlapSheet()` | 课程/归类/只读重叠/考试详情抽屉（含考核方式与课程性质）、周次压缩、落稳延迟单层 `SelectionArea`（仅覆盖正文/字段区，入场零 `SelectableRegion`/`ProcessText` 开销） | `schedule_grid_widget_test`, `term_calendar_test`, `term_schedule_page_test`, `ui_components_widget_test` |
-| `lib/widgets/schedule_grid_shared.dart` | `kScheduleTimeColumnWidth`, `WeekBlockPlacement`, `computeWeekBlockPlacements()`, `ScheduleTimeAxisSpec`, `ScheduleWeekPrewarmer`, `ScheduleGridPainter`, `ScheduleRemarksSection` | 主周课表与其他学期课表共享的网格与缓存时间轴合并画笔、两级全学期预热调度器、叠卡排布与实践/其他备注组件 | `schedule_grid_widget_test`, `term_schedule_page_test` |
+| `lib/widgets/schedule_grid_shared.dart` | `kScheduleTimeColumnWidth`, `WeekBlockPlacement`, `computeWeekBlockPlacements()`, `ScheduleTimeAxisSpec`, `ScheduleWeekPrewarmer`, `ScheduleGridPainter`, `ScheduleFlybyProxy`, `ScheduleRemarksSection` | 主周课表与其他学期课表共享的网格与缓存时间轴合并画笔、两级全学期预热调度器、跨多周轻量 Canvas 掠过页、叠卡排布与实践/其他备注组件 | `schedule_grid_widget_test`, `term_schedule_page_test` |
 | `lib/widgets/app_bottom_sheet.dart` | `showAppModalBottomSheet()`, `ScrollableBottomSheetFrame` | `showDragHandle: true` 底部弹窗、80% 屏高上限安全区滚动容器 | `ui_components_widget_test` |
 | `lib/widgets/app_snack_bar.dart` | `AppSnackBarType`, `buildAppSnackBar()`, `showAppSnackBar()` | 单行 `999dp`/多行 `20dp` 悬浮胶囊、`aboveDock` 避让、清前条防排队 | `ui_components_widget_test` |
 | `lib/widgets/status_popup.dart` | `StatusPopup` | 右上角非阻塞气泡、三作用域退避、重试/重登/调试栏 | `schedule_grid_widget_test`, `rebuild_scope_test` |
@@ -188,16 +188,16 @@
   - `_MenuBarrier`：`_RenderMenuBarrier.hitTest` 调 `DockRegionRegistry.hitTest(pos, route: modalRoute)`（经 `DockRegionScope` 注入）——落在 Dock 内返回 `false` 放行切页，同时 `_handleGlobalPointer` 同步收起菜单；其余菜单外区域全部拦截并 `onDismiss()`。
   - **失活与覆盖即刻清理**：`active` 失活、路由被上层覆盖（`isRouteCovered`）或 `TickerMode` 停帧时同步清理（构帧期自动延迟 `OverlayEntry`/`LocalHistoryEntry` 宿主卸载且首帧 `shellOpacity == 0` 零闪烁）；`allowConcurrentClose` 且 `tickersEnabled` 时允许伴随底部抽屉并发收起。
 
-### 4.4 `WeekPager` 与邻近周预热
+### 4.4 `WeekPager` 虚拟物理轨道与两级全学期预热
 
-- **`WeekPagerController` / `_WeekPagerPosition`**（`lib/widgets/week_pager.dart`）：
-  1. **锚点单页**：`_snapPixels(v)` 以起手页 `_gestureOrigin` 为锚；快滑（`v != 0`）目标 `origin ± 1`（已拖超 1 页则 `current.roundToDouble()`）；慢松（`v == 0`）超 `_kFlipFraction = 1/3` 翻页。
-  2. **`_IgnoredHold`**：重写 `hold()` 不冻结在途翻页动画/惯性，防连滑吞页。
-  3. **`_DeferredDrag`**：静止时 `threshold = 0`（配 `DragStartBehavior.down` 零起拖死区）；在途时 `threshold = kTouchSlop`，达阈值一次性补回位移。
-  4. **落页节奏**：手势落页 `_kSnapSpring = SpringDescription.withDurationAndBounce(170ms, bounce: 0)`；程序翻页 `_flipDuration = 180ms`（`Curves.easeOut`）。
-- **双轨周次 + 相邻周预缓存 + 两级全学期空闲预热**（`schedule_page.dart` / `term_schedule_page.dart`）：
-  - `onPageChanged` 仅改 `_shownWeek`（局部刷新 `_WeekBar` & `_TodayFab`），停稳 `_settleToPage()` 才置 `_syncingFromPage = true` 写 `model.scheduleState.goToWeek(week)`。
-  - `ScheduleWeekPrewarmer`（`schedule_grid_shared.dart` 共用调度器）：`_WeekView` / `_TermWeekView` 采集 `CourseBlockLayoutSnapshot`（复用周级 `CourseBlockStyleSpec` 预归一化样式），仅在 `TickerMode` 活跃且非外观拖动期静止 `90ms` 后按由近及远（`±1` 优先，继而全学期 `1..maxWeek`）每帧 post-frame 切片预热（`chunkSize = 3` 门或 `1.5ms` 即让出帧并 `ensureVisualUpdate()`）；按 `(scopeKey, maxWeek, layoutSnapshot)` 记录已热集合避免重复预热；`±1` 周预热完成后自动开启 `PageView.builder(allowImplicitScrolling: true)` 预缓存相邻 1 周（不增加冷启动首帧建周开销）；网格画笔合并缓存时间轴 `ScheduleTimeAxisSpec`（LRU 驱逐显式 `.dispose()`）并去除内层冗余全屏 `RepaintBoundary`；拖拽/翻页/外观滑块拖动或离屏立即取消预热。
+- **`WeekPager` / `WeekPagerController`**（`lib/widgets/week_pager.dart`）：
+  1. **逻辑周次与物理轨道解耦**：以有序槽位 `_track` + 归一化 `_trackPos` + `ValueKey<int>(page)` 原地复用真页，单 `Ticker` 懒物理引擎（静止 0 `Ticker`，`TickerMode` 失活即收敛停帧）；窗口缩放自动保页居中。
+  2. **手势一次一页**：`HorizontalDragGestureRecognizer(DragStartBehavior.down)` 起手零死区，按下不拖天然不打断在途动画；快滑以起手页为锚严格翻 1 页（连滑无缝追加、槽位硬封顶 `<= 3`），慢松 `1/3` 阈值吸附，`170ms` 无过冲落页弹簧；支持横向滚轮。
+  3. **跨多周轻量飞掠**：单周 `180ms easeOut`；跨 2/3/4~6/7+ 周分别采样 `1/2/3/4` 个轻量 `ScheduleFlybyProxy` Canvas 掠过页（`230/270/310/340ms`，先快后慢 `Cubic(0.16, 0.90, 0.26, 1.0)` + 运动期 `10dp` 轻页缘边影），全程仅挂载 1 个目标真页、0 中间重型 Widget 建毁、落地 0 重建；飞掠中途手指拖拽自动将在屏掠过页原地升级为真页。
+  4. **离屏隔离与错峰预挂**：非在屏槽位由 `Offstage` 严格隔离绘制/命中/语义（兼享 `RenderOffstage` 紧约束预布局）；开启 `neighborPreloadEnabled` 后每空闲帧最多补挂 1 个邻页。
+- **双轨周次 + 两级全学期空闲预热**（`schedule_page.dart` / `term_schedule_page.dart`）：
+  - `onShownPageChanged` 仅改 `_shownWeek`（局部刷新 `_WeekBar` & `_TodayFab`），停稳 `onSettledPageChanged` 才置 `_syncingFromPage = true` 写 `model.scheduleState.goToWeek(week)`。
+  - `ScheduleWeekPrewarmer`（`schedule_grid_shared.dart` 共用调度器）：`_WeekView` / `_TermWeekView` 采集 `CourseBlockLayoutSnapshot`（复用周级 `CourseBlockStyleSpec` 预归一化样式），仅在 `TickerMode` 活跃且非外观拖动期静止 `90ms` 后按由近及远（`±1` 优先，继而全学期 `1..maxWeek`）每帧 post-frame 切片预热（`chunkSize = 3` 门或 `1.5ms` 即让出帧并 `ensureVisualUpdate()`）；按 `(scopeKey, maxWeek, layoutSnapshot)` 记录已热集合避免重复预热；`±1` 周预热完成后自动开启 `WeekPager(neighborPreloadEnabled: true)` 错峰挂邻页；网格画笔合并缓存时间轴 `ScheduleTimeAxisSpec`（LRU 驱逐显式 `.dispose()`）并去除内层冗余全屏 `RepaintBoundary`；`ScheduleFlybyProxy` 复用实测表头高度、缓存时间轴与 160 槽位文本 LRU（淘汰显式 `.dispose()`）；拖拽/翻页/外观滑块拖动或离屏立即取消预热。
   - **单周槽位 `_WeekPageSlot`**：局部监听 `appearanceNotifier` 与 `appearanceDragging`，外观滑块拖动期仅重排可见周，离屏缓存邻周推迟至松手或切入时一次性对齐。
 
 ### 4.5 `CourseBlock` 排版预算求解器（`lib/widgets/course_tile.dart`）

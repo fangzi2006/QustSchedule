@@ -1,450 +1,1040 @@
-/// 课表翻页的滚动行为：**一次滑动只翻一页**，只认拖拽，落页更快。
+/// 课表虚拟轨道翻页组件（`WeekPager` + `WeekPagerController`）。
 ///
-/// 替换默认 [PageController] 后，框架的拖拽物理与页码吸附仍然照用，改四件事：
-///  1. 松手后的落点以"起手那一页"为锚（[_WeekPagerPosition.goBallistic]），
-///     而不是按当前位置的小数位推算 —— 这是"滑一下翻一页"的关键；
-///  2. 指针按下不再冻结正在跑的翻页（[_WeekPagerPosition.hold]）；
-///  3. 拖拽等到真的移动了才接管（[_DeferredDrag]），静止时零死区；
-///  4. 落页弹簧调快（[_kSnapSpring]），停稳时间大约从 640ms 缩到 250ms。
+/// 核心架构（逻辑周次与物理轨道解耦）：
+///  1. **单 `Ticker` 懒物理引擎**：静止时 0 `Ticker` 运转；`TickerMode` 失活时立即收敛停帧；
+///  2. **手势一次一页**：以起手页为锚，快滑严格翻相邻 1 页、慢松 `1/3` 阈值吸附、`170ms`
+///     无过冲落页弹簧；`HorizontalDragGestureRecognizer(DragStartBehavior.down)` 起手零死区，
+///     按下不拖拽天然不打断在途翻页动画；
+///  3. **多页飞掠质感 + 严格 O(1) 真实页**：跨 2 周及以上跳转时仅挂载 1 个真实目标页，
+///     中间插入 `1~4` 个超轻 Canvas 掠过页（[flybyBuilder]）配先快后慢阻尼曲线与极轻页缘边影，
+///     全程 0 中间重型 Widget 建毁、落地 `ValueKey` 原地复用 0 重建；中途手指拖拽即时升级为真页；
+///  4. **离屏严格 `Offstage` 隔离 + 错峰单帧挂邻页**：静止期离屏邻页已完成布局但 0 绘制、
+///     0 命中、0 语义泄漏；开启邻周预挂时每帧最多补挂 1 页，消除单帧双页尖峰。
 library;
 
+import 'dart:async' show Completer;
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show precisionErrorTolerance;
-import 'package:flutter/gestures.dart' show Drag, kTouchSlop;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, visibleForTesting;
+import 'package:flutter/gestures.dart'
+    show
+        DragEndDetails,
+        DragStartBehavior,
+        DragStartDetails,
+        DragUpdateDetails,
+        HorizontalDragGestureRecognizer,
+        PointerDeviceKind,
+        PointerScrollEvent,
+        PointerSignalEvent,
+        kMinFlingVelocity,
+        kTouchSlop;
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart'
+    show SpringDescription, SpringSimulation, Tolerance;
+import 'package:flutter/scheduler.dart' show Ticker;
 
-/// 落页弹簧：按"感知时长"定义（≈ 收敛所需时间），比框架默认（约 260ms）利落
-/// 一档；`bounce: 0` 表示无过冲 —— 不会冲过头再弹回来才对正。
-/// 翻页节奏的另一半是页面里的 `_flipDuration`（点箭头 / 回到本周的动画）。
+/// 手势落页弹簧：170ms 无过冲，收敛利落。
 final SpringDescription _kSnapSpring = SpringDescription.withDurationAndBounce(
   duration: const Duration(milliseconds: 170),
   bounce: 0,
 );
 
-/// 慢速松手时"算一次翻页"的最小拖行距离（占一页的比例）。
-///
-/// 框架默认是二分之一：跨页要先拖过半页才认，手指会觉得"翻不动"。
-/// 调到三分之一，慢拖也能轻松翻页；仍然是"最多一页"，不会连翻。
+const Tolerance _kPosTolerance = Tolerance(distance: 1e-3, velocity: 1e-2);
+
+/// 慢速松手触发翻页的最小拖行比例（1/3 页）。
 const double _kFlipFraction = 1 / 3;
 
-/// 课表页的翻页控制器。
-///
-/// ## 为什么不能直接用 [PageController] 的落点
-/// `PageView` 的吸附目标算的是"**当前**位置 + 半页再取整"：
-///
-/// ```dart
-/// double page = position.pixels / viewport;
-/// if (velocity > tolerance.velocity) page += 0.5;
-/// return page.roundToDouble() * viewport;
-/// ```
-///
-/// 它默认"手势本身几乎没把页面拖动"，只靠 +0.5 决定翻不翻。可实际滑动时手指
-/// 已经把页面拖走了：手机上横扫半个屏幕就有 0.4~0.6 页，宽窗口下更夸张。
-/// 于是 `0.6 + 0.5 = 1.1 → 1`（正常）但只要拖过 1.0 页就变成 `1.0 + 0.5 = 1.5 → 2`，
-/// 一次滑动直接跳过一页 —— 这就是"滑一下翻两页 / 跳页"的来源。
-///
-/// 这里改成以**起手页**为锚：快速滑动固定走相邻一页，方向跟手；
-/// 只有慢慢松开（速度被识别为 0）时才就近吸附，和框架一致。
-///
-/// ## 为什么要换掉 `hold()`
-/// [Scrollable] 在指针**按下**的瞬间就调用 `position.hold()`，把当前活动
-/// （翻页动画或甩动惯性）停掉、位置冻在半页上；如果这一下没形成拖拽，抬手时
-/// `hold.cancel()` 又按 0 速度重新落点，页面从半页"退回"来。用户连续快滑时，
-/// 第二下手指落下正好踩在这里 —— 上一页的翻页被打断、落点被改写，
-/// 表现出来就是"滑了一下却没翻页"。
-///
-/// 因此位置层把这些行为按"只有拖拽能改变位置"重写：按下/抬起不碰位置，
-/// 只有真的拖起来（[_DeferredDrag]）才接管。
-///
-/// `PageController` 内部会把位置强转成私有的 `_PagePosition`，所以
-/// [attach]、[page]、[animateToPage]、[jumpToPage] 要一起接管。
-class WeekPagerController extends PageController {
-  WeekPagerController({super.initialPage});
+/// 单步程序化翻页时长与曲线。
+const Duration _kSingleFlipDuration = Duration(milliseconds: 180);
+const Curve _kSingleFlipCurve = Curves.easeOut;
 
-  /// 只支持"一页占满视口"（[PageController.viewportFraction] 恒为 1）：
-  /// 页码与像素的换算依赖这个前提。
-  _WeekPagerPosition? get _pager {
-    if (positions.length != 1) return null;
-    final ScrollPosition position = positions.first;
-    return position is _WeekPagerPosition ? position : null;
+/// 跨多周飞掠非对称阻尼曲线：前段高速掠过中间页，后段丝滑制动停靠真实目标页。
+const Curve _kFlybyCurve = Cubic(0.16, 0.90, 0.26, 1.0);
+
+/// 支持触控、鼠标拖拽、触控板与手写笔（与 `AppScrollBehavior` 一致）。
+const Set<PointerDeviceKind> _kPagerDragDevices = <PointerDeviceKind>{
+  PointerDeviceKind.touch,
+  PointerDeviceKind.mouse,
+  PointerDeviceKind.trackpad,
+  PointerDeviceKind.stylus,
+  PointerDeviceKind.invertedStylus,
+};
+
+typedef _TrackSlot = ({int page, bool isProxy});
+
+/// 课表虚拟轨道翻页控制器。
+class WeekPagerController {
+  WeekPagerController({this.initialPage = 0});
+
+  final int initialPage;
+  _WeekPagerState? _state;
+
+  bool get hasClients => _state != null;
+
+  /// 当前连续逻辑页码（0-based，与 `week - 1` 同口径；未挂载时返回 null）。
+  double? get page => _state?._logicalPage;
+
+  /// 是否正处于手势拖拽、弹簧吸附或程序翻页动画中。
+  bool get isMoving => _state?._isMoving ?? false;
+
+  @visibleForTesting
+  int get debugTrackLength => _state?._track.length ?? 0;
+
+  @visibleForTesting
+  int get debugRealSlotCount =>
+      _state?._track.where((s) => !s.isProxy).length ?? 0;
+
+  @visibleForTesting
+  int get debugProxySlotCount =>
+      _state?._track.where((s) => s.isProxy).length ?? 0;
+
+  @visibleForTesting
+  bool get debugNeighborPreloadEnabled =>
+      _state?._neighborPreloadEnabled ?? false;
+
+  /// 平滑翻至目标页（0-based）。跨多周时自动启用轻量掠过页展现多页飞掠质感。
+  Future<void> animateToPage(int page) =>
+      _state?._animateToPage(page) ?? Future<void>.value();
+
+  /// 瞬间切至目标页（0-based）。
+  void jumpToPage(int page) => _state?._jumpToPage(page);
+
+  void dispose() {
+    _state = null;
+  }
+}
+
+/// 逻辑周次与物理槽位解耦的课表翻页容器。
+class WeekPager extends StatefulWidget {
+  const WeekPager({
+    super.key,
+    required this.controller,
+    required this.itemCount,
+    required this.itemBuilder,
+    this.flybyBuilder,
+    this.neighborPreloadEnabled = false,
+    this.onShownPageChanged,
+    this.onSettledPageChanged,
+    this.onMotionChanged,
+    this.onViewportHeightChanged,
+  });
+
+  final WeekPagerController controller;
+  final int itemCount;
+  final Widget Function(BuildContext context, int page) itemBuilder;
+
+  /// 跨多周跳转时用于绘制中间掠过页的轻量构建器；为 null 时退化为单屏直滑。
+  final Widget Function(BuildContext context, int page)? flybyBuilder;
+
+  /// 是否开启静止态相邻 1 周预挂（冷启动首帧传 false，预热完 ±1 周后置 true，错峰单帧挂载）。
+  final bool neighborPreloadEnabled;
+
+  /// 视图主导页跨过中点或程序跳转定标时回调（用于实时更新顶栏，不写落定状态）。
+  final ValueChanged<int>? onShownPageChanged;
+
+  /// 手势或动画彻底停稳后回调（用于回写落定周次）。
+  final ValueChanged<int>? onSettledPageChanged;
+
+  /// 运动态切换回调（`true` 暂停空闲预热，`false` 恢复空闲预热）。
+  final ValueChanged<bool>? onMotionChanged;
+
+  /// 视口总高度变化回调（供周视图精确推导表头高度，零硬编码对齐掠过页）。
+  final ValueChanged<double>? onViewportHeightChanged;
+
+  @override
+  State<WeekPager> createState() => _WeekPagerState();
+}
+
+class _WeekPagerState extends State<WeekPager>
+    with SingleTickerProviderStateMixin {
+  late List<_TrackSlot> _track;
+  late final ValueNotifier<double> _trackPos;
+  late final ValueNotifier<bool> _movingNotifier = ValueNotifier<bool>(false);
+  late final Listenable _slotMotionSignal = Listenable.merge(<Listenable>[
+    _trackPos,
+    _movingNotifier,
+  ]);
+
+  Ticker? _ticker;
+  SpringSimulation? _spring;
+  Duration? _lastTickElapsed;
+
+  bool _curvedActive = false;
+  double _curvedFrom = 0.0;
+  double _curvedTo = 0.0;
+  Duration _curvedDuration = _kSingleFlipDuration;
+  Curve _curvedCurve = _kSingleFlipCurve;
+  Completer<void>? _animCompleter;
+
+  bool _dragging = false;
+  bool _dragPending = false;
+  double _dragPendingDx = 0.0;
+  int? _gestureOriginPage;
+  int? _headingToPage;
+  int? _animatingToPage;
+  int _settledPage = 0;
+  int _lastReportedShownPage = -1;
+  double _viewportWidth = 0.0;
+  double _lastReportedViewportHeight = -1.0;
+
+  bool _neighborMountScheduled = false;
+  int _neighborMountGen = 0;
+  ValueListenable<TickerModeData>? _tickerModeNotifier;
+  bool _tickersEnabled = true;
+
+  bool get _neighborPreloadEnabled => widget.neighborPreloadEnabled;
+
+  bool get _isAnimating => _spring != null || _curvedActive;
+
+  bool get _isMoving => _dragging || _isAnimating;
+
+  int get _lastPage => math.max(0, widget.itemCount - 1);
+
+  double get _logicalPage {
+    if (_track.isEmpty) return 0.0;
+    final pos = _trackPos.value.clamp(0.0, (_track.length - 1).toDouble());
+    final lowIdx = pos.floor();
+    final highIdx = pos.ceil();
+    if (lowIdx == highIdx) return _track[lowIdx].page.toDouble();
+    final t = pos - lowIdx;
+    final p =
+        _track[lowIdx].page + (_track[highIdx].page - _track[lowIdx].page) * t;
+    final rounded = p.roundToDouble();
+    return (p - rounded).abs() < 1e-4 ? rounded : p;
   }
 
   @override
-  ScrollPosition createScrollPosition(
-    ScrollPhysics physics,
-    ScrollContext context,
-    ScrollPosition? oldPosition,
-  ) {
-    return _WeekPagerPosition(
-      physics: physics,
-      context: context,
-      initialPage: initialPage,
-      oldPosition: oldPosition,
-    );
-  }
-
-  @override
-  void attach(ScrollPosition position) {
-    try {
-      super.attach(position);
-    } on TypeError {
-      // `PageController.attach` 先做正事（登记 position、转发通知），最后一句
-      // 才把 position 强转成私有的 `_PagePosition` 去设 viewportFraction，
-      // 我们的实现不是那个类型，这里注定失败。登记已完成，忽略即可；
-      // 万一将来 Flutter 调整顺序导致没登记，下面的断言会立刻炸出来。
-      assert(
-        positions.contains(position),
-        '自定义 ScrollPosition 未被登记：Flutter 内部 attach 流程可能变了',
-      );
+  void initState() {
+    super.initState();
+    final start = widget.controller.initialPage.clamp(0, _lastPage);
+    _settledPage = start;
+    _lastReportedShownPage = start;
+    _track = <_TrackSlot>[(page: start, isProxy: false)];
+    _trackPos = ValueNotifier<double>(0.0);
+    widget.controller._state = this;
+    if (widget.neighborPreloadEnabled) {
+      _scheduleStaggeredNeighborMount();
     }
   }
 
-  /// 未挂载 / 还没布局时返回 null，而不是像父类那样断言后强转。
   @override
-  double? get page => _pager?.page;
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextTicker = TickerMode.getValuesNotifier(context);
+    if (!identical(nextTicker, _tickerModeNotifier)) {
+      _tickerModeNotifier?.removeListener(_onTickerModeChanged);
+      _tickerModeNotifier = nextTicker;
+      _tickerModeNotifier!.addListener(_onTickerModeChanged);
+      _tickersEnabled = nextTicker.value.enabled;
+      if (!_tickersEnabled) {
+        _settleImmediatelyForDisabledTickers();
+      }
+    }
+  }
 
   @override
-  Future<void> animateToPage(
-    int page, {
+  void didUpdateWidget(covariant WeekPager oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      if (oldWidget.controller._state == this) {
+        oldWidget.controller._state = null;
+      }
+      widget.controller._state = this;
+    }
+    if (widget.itemCount != oldWidget.itemCount) {
+      final clamped = _settledPage.clamp(0, _lastPage);
+      if (clamped != _settledPage || _track.any((s) => s.page > _lastPage)) {
+        _jumpToPage(clamped);
+      }
+    }
+    if (widget.neighborPreloadEnabled && !oldWidget.neighborPreloadEnabled) {
+      _scheduleStaggeredNeighborMount();
+    }
+  }
+
+  @override
+  void dispose() {
+    _tickerModeNotifier?.removeListener(_onTickerModeChanged);
+    _cancelNeighborMount();
+    _stopMotion(completeAnim: true);
+    _ticker?.dispose();
+    _ticker = null;
+    if (widget.controller._state == this) {
+      widget.controller._state = null;
+    }
+    _trackPos.dispose();
+    _movingNotifier.dispose();
+    super.dispose();
+  }
+
+  void _onTickerModeChanged() {
+    if (!mounted) return;
+    final enabled = _tickerModeNotifier?.value.enabled ?? true;
+    if (enabled == _tickersEnabled) return;
+    _tickersEnabled = enabled;
+    if (!enabled) {
+      _cancelNeighborMount();
+      _settleImmediatelyForDisabledTickers();
+    } else if (widget.neighborPreloadEnabled && !_isMoving) {
+      _scheduleStaggeredNeighborMount();
+    }
+  }
+
+  void _settleImmediatelyForDisabledTickers() {
+    if (!_isMoving && !_dragPending) return;
+    final target = (_animatingToPage ?? _headingToPage ?? _dominantPage())
+        .clamp(0, _lastPage);
+    _dragging = false;
+    _dragPending = false;
+    _dragPendingDx = 0.0;
+    _stopMotion(completeAnim: true);
+    _finishAtPage(target);
+  }
+
+  int _dominantPage() {
+    if (_track.isEmpty) return 0;
+    final idx = _trackPos.value.round().clamp(0, _track.length - 1);
+    return _track[idx].page;
+  }
+
+  void _setMoving(bool moving) {
+    if (_movingNotifier.value == moving) return;
+    _movingNotifier.value = moving;
+    widget.onMotionChanged?.call(moving);
+  }
+
+  void _reportShownPage(int page) {
+    if (page == _lastReportedShownPage) return;
+    _lastReportedShownPage = page;
+    widget.onShownPageChanged?.call(page);
+  }
+
+  void _ensureTickerRunning() {
+    _ticker ??= createTicker(_onTick);
+    _lastTickElapsed = null;
+    if (!_ticker!.isActive) {
+      _ticker!.start();
+    }
+  }
+
+  void _stopMotion({required bool completeAnim}) {
+    _spring = null;
+    _curvedActive = false;
+    _lastTickElapsed = null;
+    _ticker?.stop();
+    if (completeAnim) {
+      final completer = _animCompleter;
+      _animCompleter = null;
+      if (completer != null && !completer.isCompleted) {
+        completer.complete();
+      }
+    }
+  }
+
+  void _onTick(Duration elapsed) {
+    if (!mounted) {
+      _stopMotion(completeAnim: true);
+      return;
+    }
+    if (_curvedActive) {
+      final start = _lastTickElapsed ??= elapsed;
+      final dt = elapsed - start;
+      final totalUs = _curvedDuration.inMicroseconds;
+      final t = totalUs <= 0
+          ? 1.0
+          : (dt.inMicroseconds / totalUs).clamp(0.0, 1.0);
+      final curved = _curvedCurve.transform(t);
+      _trackPos.value = _curvedFrom + (_curvedTo - _curvedFrom) * curved;
+      if (t >= 1.0) {
+        final target = (_animatingToPage ?? _dominantPage()).clamp(
+          0,
+          _lastPage,
+        );
+        _stopMotion(completeAnim: true);
+        _finishAtPage(target);
+      }
+      return;
+    }
+
+    final spring = _spring;
+    if (spring != null) {
+      final start = _lastTickElapsed ??= elapsed;
+      final seconds = (elapsed - start).inMicroseconds / 1e6;
+      final pos = spring.x(seconds);
+      _trackPos.value = pos.clamp(0.0, (_track.length - 1).toDouble());
+      if (_animatingToPage == null) {
+        _reportShownPage(_dominantPage());
+      }
+      if (spring.isDone(seconds)) {
+        final target = (_headingToPage ?? _dominantPage()).clamp(0, _lastPage);
+        _stopMotion(completeAnim: true);
+        _finishAtPage(target);
+      }
+    }
+  }
+
+  static int _flybyCountForDelta(int absDelta) {
+    if (absDelta <= 1) return 0;
+    if (absDelta == 2) return 1;
+    if (absDelta == 3) return 2;
+    if (absDelta <= 6) return 3;
+    return 4;
+  }
+
+  static Duration _flybyDurationForCount(int proxyCount) =>
+      switch (proxyCount) {
+        0 => _kSingleFlipDuration,
+        1 => const Duration(milliseconds: 230),
+        2 => const Duration(milliseconds: 270),
+        3 => const Duration(milliseconds: 310),
+        _ => const Duration(milliseconds: 340),
+      };
+
+  Future<void> _animateToPage(int rawTarget) {
+    if (!mounted || widget.itemCount <= 0) return Future<void>.value();
+    final target = rawTarget.clamp(0, _lastPage);
+
+    if (!_dragging && !_isAnimating && _settledPage == target) {
+      return Future<void>.value();
+    }
+    if (_animatingToPage == target && _animCompleter != null) {
+      return _animCompleter!.future;
+    }
+
+    if (!_tickersEnabled) {
+      _jumpToPage(target);
+      return Future<void>.value();
+    }
+
+    _cancelNeighborMount();
+    _dragging = false;
+    _dragPending = false;
+    _dragPendingDx = 0.0;
+    _gestureOriginPage = null;
+
+    final prevIdx = _trackPos.value.round().clamp(0, _track.length - 1);
+    final prevSlot = _track[prevIdx];
+    final prevPage = prevSlot.page;
+    final frac = _trackPos.value - prevIdx;
+    final absDelta = (target - prevPage).abs();
+
+    // 高频连点单步箭头：全真实槽位、硬封顶 ≤ 3，屏外尾槽原地替换防队列积压。
+    final isRapidSingleStep =
+        _isAnimating &&
+        _track.every((s) => !s.isProxy) &&
+        absDelta >= 1 &&
+        absDelta <= 2;
+
+    _stopMotion(completeAnim: true);
+    final completer = _animCompleter = Completer<void>();
+    _animatingToPage = target;
+    _headingToPage = target;
+    _reportShownPage(target);
+    _setMoving(true);
+
+    if (isRapidSingleStep) {
+      final nextTrack = List<_TrackSlot>.of(_track);
+      var pos = _trackPos.value;
+      if (target > prevPage) {
+        while (pos >= 1.0 && nextTrack.length > 1) {
+          nextTrack.removeAt(0);
+          pos -= 1.0;
+        }
+        var targetIdx = nextTrack.indexWhere((s) => s.page == target);
+        if (targetIdx == -1) {
+          if (nextTrack.length >= 3 && (nextTrack.length - 1) - pos >= 1.0) {
+            nextTrack[nextTrack.length - 1] = (page: target, isProxy: false);
+          } else {
+            nextTrack.add((page: target, isProxy: false));
+          }
+          targetIdx = nextTrack.length - 1;
+        }
+        setState(() {
+          _track = nextTrack;
+          _trackPos.value = pos.clamp(0.0, (nextTrack.length - 1).toDouble());
+        });
+        _startCurvedAnimation(
+          from: _trackPos.value,
+          to: targetIdx.toDouble(),
+          duration: _kSingleFlipDuration,
+          curve: _kSingleFlipCurve,
+        );
+      } else {
+        while (pos <= nextTrack.length - 2 && nextTrack.length > 1) {
+          nextTrack.removeLast();
+        }
+        var targetIdx = nextTrack.indexWhere((s) => s.page == target);
+        if (targetIdx == -1) {
+          if (nextTrack.length >= 3 && pos >= 1.0) {
+            nextTrack[0] = (page: target, isProxy: false);
+          } else {
+            nextTrack.insert(0, (page: target, isProxy: false));
+            pos += 1.0;
+          }
+          targetIdx = 0;
+        }
+        setState(() {
+          _track = nextTrack;
+          _trackPos.value = pos.clamp(0.0, (nextTrack.length - 1).toDouble());
+        });
+        _startCurvedAnimation(
+          from: _trackPos.value,
+          to: targetIdx.toDouble(),
+          duration: _kSingleFlipDuration,
+          curve: _kSingleFlipCurve,
+        );
+      }
+      return completer.future;
+    }
+
+    // 普通单周或跨多周跳转：若目标已在相邻真实槽位，直接滑过去；否则构建首尾真页 + K 掠过页轨道。
+    final existingIdx = _track.indexWhere(
+      (s) => s.page == target && !s.isProxy,
+    );
+    if (absDelta <= 1 && existingIdx != -1) {
+      _startCurvedAnimation(
+        from: _trackPos.value,
+        to: existingIdx.toDouble(),
+        duration: _kSingleFlipDuration,
+        curve: _kSingleFlipCurve,
+      );
+      return completer.future;
+    }
+
+    final proxyCount = widget.flybyBuilder == null
+        ? 0
+        : _flybyCountForDelta(absDelta);
+    final low = math.min(prevPage, target);
+    final high = math.max(prevPage, target);
+    final sampled = <int>[];
+    if (proxyCount > 0) {
+      for (var i = 1; i <= proxyCount; i++) {
+        final p = (low + (high - low) * i / (proxyCount + 1)).round();
+        if (p > low && p < high && (sampled.isEmpty || sampled.last != p)) {
+          sampled.add(p);
+        }
+      }
+    }
+
+    final nextTrack = <_TrackSlot>[
+      if (low == prevPage) prevSlot else (page: low, isProxy: false),
+      for (final p in sampled) (page: p, isProxy: true),
+      if (high != low)
+        (high == prevPage ? prevSlot : (page: high, isProxy: false)),
+    ];
+    final startIdx = target > prevPage ? 0 : nextTrack.length - 1;
+    final endIdx = target > prevPage ? nextTrack.length - 1 : 0;
+    final startPos = (startIdx + frac).clamp(
+      0.0,
+      (nextTrack.length - 1).toDouble(),
+    );
+
+    setState(() {
+      _track = nextTrack;
+      _trackPos.value = startPos;
+    });
+    _startCurvedAnimation(
+      from: startPos,
+      to: endIdx.toDouble(),
+      duration: _flybyDurationForCount(sampled.length),
+      curve: sampled.isEmpty ? _kSingleFlipCurve : _kFlybyCurve,
+    );
+    return completer.future;
+  }
+
+  void _startCurvedAnimation({
+    required double from,
+    required double to,
     required Duration duration,
     required Curve curve,
   }) {
-    final pager = _pager;
-    if (pager == null) return Future<void>.value();
-    if (!pager.hasViewportDimension || pager.viewportDimension <= 0) {
-      pager.pendingPage = page.toDouble();
-      return Future<void>.value();
-    }
-    // 记下"正在去哪一页"：动画途中手指接管时，这一页就是新的起手页。
-    pager.gestureOrigin = null;
-    pager.headingTo = page.toDouble();
-    return pager.animateTo(
-      pager.pixelsForPage(page.toDouble()),
-      duration: duration,
-      curve: curve,
-    );
-  }
-
-  @override
-  void jumpToPage(int page) {
-    final pager = _pager;
-    if (pager == null) return;
-    if (!pager.hasViewportDimension || pager.viewportDimension <= 0) {
-      pager.pendingPage = page.toDouble();
+    if ((to - from).abs() < 1e-4) {
+      final target = (_animatingToPage ?? _dominantPage()).clamp(0, _lastPage);
+      _stopMotion(completeAnim: true);
+      _finishAtPage(target);
       return;
     }
-    // 瞬移没有"在途目标"，清掉免得下一次手势拿它当起手页。
-    pager.gestureOrigin = null;
-    pager.headingTo = null;
-    pager.jumpTo(pager.pixelsForPage(page.toDouble()));
-  }
-}
-
-/// 一次手势 = 一页的翻页位置。
-class _WeekPagerPosition extends ScrollPositionWithSingleContext
-    implements PageMetrics {
-  _WeekPagerPosition({
-    required super.physics,
-    required super.context,
-    required this.initialPage,
-    super.oldPosition,
-  }) : _pendingPage = initialPage.toDouble(),
-       super(initialPixels: null, keepScrollOffset: false);
-
-  final int initialPage;
-
-  /// 视口尺寸未知（或为 0）时先记住页序号，等有尺寸了再换算成像素。
-  double _pendingPage;
-
-  set pendingPage(double value) => _pendingPage = value;
-
-  /// 这次手势从哪一页起手（松手算落点时用）。
-  double? _gestureOrigin;
-
-  set gestureOrigin(double? value) => _gestureOrigin = value;
-
-  /// 正在吸附 / 动画去往的页；不在途中时为 null。
-  double? _headingTo;
-
-  set headingTo(double? value) => _headingTo = value;
-
-  @override
-  double get viewportFraction => 1.0;
-
-  @override
-  double? get page {
-    if (!hasPixels) return null;
-    // 尺寸为 0 时返回 0 而不是 null：`PageView` 会把 onPageChanged 的 metrics
-    // 强转成 PageMetrics 后直接 `page!.round()`，null 会炸。
-    if (viewportDimension <= 0) return 0;
-    return pageForPixels(pixels);
+    _curvedActive = true;
+    _curvedFrom = from;
+    _curvedTo = to;
+    _curvedDuration = duration;
+    _curvedCurve = curve;
+    _ensureTickerRunning();
   }
 
-  /// 像素 → 页码。整页附近取整，免得浮点误差让"停在第 3 周"变成 2.9999。
-  double pageForPixels(double pixels) {
-    final double page = pixels / viewportDimension;
-    final double rounded = page.roundToDouble();
-    return (page - rounded).abs() < 1e-4 ? rounded : page;
+  void _jumpToPage(int rawTarget) {
+    if (!mounted || widget.itemCount <= 0) return;
+    final target = rawTarget.clamp(0, _lastPage);
+    _cancelNeighborMount();
+    _dragging = false;
+    _dragPending = false;
+    _dragPendingDx = 0.0;
+    _gestureOriginPage = null;
+    _stopMotion(completeAnim: true);
+    _finishAtPage(target);
   }
 
-  double pixelsForPage(double page) => page * viewportDimension;
+  void _finishAtPage(int target) {
+    _animatingToPage = null;
+    _headingToPage = null;
+    _settledPage = target;
 
-  /// 最后一页的序号。
-  int get _lastPage => (maxScrollExtent / viewportDimension).round();
-
-  @override
-  bool applyViewportDimension(double viewportDimension) {
-    final double? previous = hasViewportDimension
-        ? this.viewportDimension
-        : null;
-    if (viewportDimension == previous) return true;
-    final bool result = super.applyViewportDimension(viewportDimension);
-
-    // 尺寸变化（旋转 / 拖动窗口）时保持"正在看第几周"不变，而不是保持像素。
-    final double page = hasPixels && previous != null && previous > 0
-        ? pixels / previous
-        : _pendingPage;
-    _pendingPage = page;
-    final double next = viewportDimension > 0 ? page * viewportDimension : 0;
-    if (!hasPixels || (next - pixels).abs() > precisionErrorTolerance) {
-      correctPixels(next);
-      return false;
+    // 原地保留目标真实页与已挂载的紧邻真实页，释放所有临时掠过页与远端旧页。
+    final nextTrack = <_TrackSlot>[];
+    for (final slot in _track) {
+      if (!slot.isProxy &&
+          (slot.page == target ||
+              slot.page == target - 1 ||
+              slot.page == target + 1)) {
+        if (!nextTrack.any((s) => s.page == slot.page)) {
+          nextTrack.add(slot);
+        }
+      }
     }
-    return result;
-  }
-
-  @override
-  PageMetrics copyWith({
-    double? minScrollExtent,
-    double? maxScrollExtent,
-    double? pixels,
-    double? viewportDimension,
-    AxisDirection? axisDirection,
-    double? viewportFraction,
-    double? devicePixelRatio,
-  }) {
-    return PageMetrics(
-      minScrollExtent:
-          minScrollExtent ??
-          (hasContentDimensions ? this.minScrollExtent : null),
-      maxScrollExtent:
-          maxScrollExtent ??
-          (hasContentDimensions ? this.maxScrollExtent : null),
-      pixels: pixels ?? (hasPixels ? this.pixels : null),
-      viewportDimension:
-          viewportDimension ??
-          (hasViewportDimension ? this.viewportDimension : null),
-      axisDirection: axisDirection ?? this.axisDirection,
-      viewportFraction: viewportFraction ?? this.viewportFraction,
-      devicePixelRatio: devicePixelRatio ?? this.devicePixelRatio,
-    );
-  }
-
-  /// 按下不冻结位置（原因见类注释）。
-  ///
-  /// 返回一个什么都不做的控制器，但 `cancel()` 必须回调 `holdCancelCallback`：
-  /// `Scrollable` 靠它清空自己的 `_hold`，抬手时还有 `assert(_hold == null)`。
-  @override
-  ScrollHoldController hold(VoidCallback holdCancelCallback) {
-    return _IgnoredHold(holdCancelCallback);
-  }
-
-  @override
-  Drag drag(DragStartDetails details, VoidCallback dragCancelCallback) {
-    // 静止时没有任何东西需要保护：手指一动就接管（零死区，最跟手）。
-    // 动画 / 惯性还在跑时要先攒够 kTouchSlop，否则一次纯按住就会把活动停掉。
-    final bool inFlight =
-        activity is DrivenScrollActivity || activity is BallisticScrollActivity;
-    return _DeferredDrag(
-      () => _beginDrag(details, dragCancelCallback),
-      dragCancelCallback,
-      threshold: inFlight ? kTouchSlop : 0,
-    );
-  }
-
-  /// 真正接管位置：走框架原本那套（`ScrollDragController` + `DragScrollActivity`）。
-  /// 抽成方法是为了能在闭包里对 `super` 发调用。
-  Drag _beginDrag(DragStartDetails details, VoidCallback onCanceled) {
-    // 起手页：如果上一次翻页还在吸附途中，就用它要落的那一页 ——
-    // 连滑两下时，第二下应该从"第一下要落的页"继续，而不是从半页继续，
-    // 否则第二下会被算成"原地不动"，看起来就像丢了一页。
-    // 但落差超过一页半就不认它（比如点了箭头连跳好几周、途中又被手接管），
-    // 那种情况下按当前页算，免得手一拨就飞出好几页。
-    final double? current = page;
-    final double? heading = _headingTo;
-    _gestureOrigin =
-        heading != null && current != null && (heading - current).abs() <= 1.5
-        ? heading
-        : current?.roundToDouble();
-    _headingTo = null;
-    return super.drag(details, onCanceled);
-  }
-
-  /// 松手后的落点：**以起手页为锚，一次手势只走一页**。
-  @override
-  void goBallistic(double velocity) {
-    final double? target = _snapPixels(velocity);
-    if (target == null) {
-      super.goBallistic(velocity);
-      return;
+    if (!nextTrack.any((s) => s.page == target)) {
+      nextTrack.add((page: target, isProxy: false));
     }
-    final Tolerance tolerance = physics.toleranceFor(this);
-    if ((target - pixels).abs() < tolerance.distance) {
-      // 已经在这一页上，不用再跑动画。
-      goIdle();
-      return;
-    }
-    _headingTo = target / viewportDimension;
-    beginActivity(
-      BallisticScrollActivity(
-        this,
-        ScrollSpringSimulation(
-          _kSnapSpring,
-          pixels,
-          target,
-          velocity,
-          tolerance: tolerance,
-        ),
-        context.vsync,
-        shouldIgnorePointer,
-      ),
-    );
-  }
+    nextTrack.sort((a, b) => a.page.compareTo(b.page));
+    final targetIdx = nextTrack.indexWhere((s) => s.page == target);
 
-  /// 落点（像素）；返回 null 表示交给框架自己处理。
-  double? _snapPixels(double velocity) {
-    if (!hasPixels || !hasViewportDimension || viewportDimension <= 0) {
-      return null;
-    }
-    final int last = _lastPage;
-    final double current = pixels / viewportDimension;
-    // 没有起手页记录（滚轮、尺寸变化触发的吸附）就按当前页算。
-    final double origin = (_gestureOrigin ?? current.roundToDouble()).clamp(
-      0,
-      last.toDouble(),
-    );
-    _gestureOrigin = null;
-
-    double target;
-    if (velocity == 0) {
-      // 慢慢松开：拖过一页的 [_kFlipFraction] 就往那一页落，不到就回原页。
-      // 先数"整页"，再看零头 —— 长距离慢拖照样跟手，不会被这里按住。
-      final double travel = current - origin;
-      final int wholePages = travel.truncate();
-      final double remainder = (travel - wholePages).abs();
-      final int extraPage = remainder >= _kFlipFraction
-          ? travel.sign.toInt()
-          : 0;
-      target = origin + wholePages + extraPage;
+    final trackChanged =
+        nextTrack.length != _track.length ||
+        !List<int>.generate(
+          nextTrack.length,
+          (i) => i,
+        ).every((i) => nextTrack[i] == _track[i]);
+    if (trackChanged) {
+      setState(() {
+        _track = nextTrack;
+        _trackPos.value = targetIdx.toDouble();
+      });
     } else {
-      // 快速滑动：只翻到相邻一页，方向跟手。
-      final double oneStep = origin + (velocity > 0 ? 1 : -1);
-      // 手已经把页面拖过一页以上时，不往回拽（物理上几乎做不到，但别写出
-      // 一个"松手把页面拉回去"的怪行为）。
-      target = velocity > 0
-          ? math.max(current.roundToDouble(), oneStep)
-          : math.min(current.roundToDouble(), oneStep);
+      _trackPos.value = targetIdx.toDouble();
     }
-    return target.clamp(0, last.toDouble()) * viewportDimension;
+
+    _setMoving(false);
+    _reportShownPage(target);
+    widget.onSettledPageChanged?.call(target);
+    if (widget.neighborPreloadEnabled) {
+      _scheduleStaggeredNeighborMount();
+    }
   }
-}
 
-/// 被忽略的 hold：只在抬手 / 取消时把 `Scrollable` 的 `_hold` 置空，不碰滚动。
-///
-/// `ScrollHoldController` 只有 `cancel()`；`Scrollable` 在起拖时会直接把
-/// `_hold` 置空（不调 dispose），抬手时调 `cancel()`，两种路径下位置都不动。
-class _IgnoredHold implements ScrollHoldController {
-  _IgnoredHold(this._onReleased);
+  // ---------------------------------------------------------------------------
+  // 错峰单帧邻页挂载（每帧最多挂 1 页，杜绝冷启动/落稳单帧双页尖峰）
+  // ---------------------------------------------------------------------------
 
-  final VoidCallback _onReleased;
-  bool _released = false;
-
-  @override
-  void cancel() {
-    if (_released) return;
-    _released = true;
-    _onReleased();
+  void _cancelNeighborMount() {
+    _neighborMountGen++;
+    _neighborMountScheduled = false;
   }
-}
 
-/// 只在"手指真的移动了"之后才接管位置的拖拽。
-///
-/// `Scrollable` 判定"这一下是拖拽"比"手真的移动了"宽松得多：手势竞技场里只剩
-/// 拖拽识别器一个成员时（翻页动画期间整个内容被 `IgnorePointer`，正好是这种
-/// 情况），手指落下就被判赢、随即 `onStart`。直接交给框架的话，一次纯按住就会
-/// 新建 `DragScrollActivity`、把正在跑的翻页 dispose 掉，抬手再
-/// `goBallistic(0)` 吸附回最近一页 —— 用户看到的就是"按一下就抽搐/回弹"。
-///
-/// 接管时机因此分两种（阈值见 [threshold]）：
-///  - **位置静止**：手指一动就接管，零死区，正常滑动跟手到 1:1；
-///  - **动画/惯性在跑**：累计位移过了 [kTouchSlop] 才接管，避免一次按住
-///    就把页面钉在半页上。
-/// 接管那一刻会把已走掉的位移补上，所以不会出现"页面永远落后手指一截"。
-/// 全程没动时一个活动都不新建，抬手也不触发 `goBallistic`，
-/// 所以既不会掐断翻页，也不会往回弹。
-class _DeferredDrag implements Drag {
-  _DeferredDrag(this._beginDrag, this._onCanceled, {required this.threshold});
-
-  /// 真正接管的动作：带着最初的 start details 调一次框架的 `position.drag()`。
-  final Drag Function() _beginDrag;
-
-  /// 接管前要先走掉的位移（逻辑像素）。0 = 手指一动就接管。
-  final double threshold;
-
-  /// `Scrollable` 传进来的 `_disposeDrag`：没接管过时得由我们自己调，
-  /// 否则 `Scrollable._drag` 一直非空，下一次按下会撞断言。
-  final VoidCallback _onCanceled;
-
-  Drag? _drag;
-
-  /// 累计位移（带符号，与框架 `_globalDistanceMoved` 同口径）：
-  /// 来回抖动的净位移不算数，按住时的细微抖动不会把翻页抢过去。
-  double _moved = 0;
-
-  @override
-  void update(DragUpdateDetails details) {
-    final drag = _drag;
-    if (drag != null) {
-      drag.update(details);
+  void _scheduleStaggeredNeighborMount() {
+    if (!mounted ||
+        !_tickersEnabled ||
+        !widget.neighborPreloadEnabled ||
+        _isMoving ||
+        widget.itemCount <= 1 ||
+        _neighborMountScheduled) {
       return;
     }
-    _moved += details.primaryDelta ?? 0;
-    if (_moved == 0 || _moved.abs() < threshold) return;
+    final missing = _nextMissingNeighbor();
+    if (missing == null) return;
+    _neighborMountScheduled = true;
+    final gen = _neighborMountGen;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (gen != _neighborMountGen) return;
+      _neighborMountScheduled = false;
+      if (!mounted ||
+          !_tickersEnabled ||
+          !widget.neighborPreloadEnabled ||
+          _isMoving) {
+        return;
+      }
+      final nextPage = _nextMissingNeighbor();
+      if (nextPage == null) return;
+      final nextTrack = List<_TrackSlot>.of(_track);
+      var pos = _trackPos.value;
+      if (nextPage < _settledPage) {
+        nextTrack.insert(0, (page: nextPage, isProxy: false));
+        pos += 1.0;
+      } else {
+        nextTrack.add((page: nextPage, isProxy: false));
+      }
+      setState(() {
+        _track = nextTrack;
+        _trackPos.value = pos;
+      });
+      // 若另一侧邻页仍未挂载，推迟至下一帧再补挂，严格遵守每帧 ≤ 1 页。
+      if (_nextMissingNeighbor() != null) {
+        _scheduleStaggeredNeighborMount();
+      }
+    });
+  }
 
-    final double pending = _moved;
-    _moved = 0;
-    final Drag started = _drag = _beginDrag();
-    // 把接管之前已经走掉的那段位移补上，补完就是 1:1，手指到哪页面到哪。
-    started.update(
-      DragUpdateDetails(
-        globalPosition: details.globalPosition,
-        localPosition: details.localPosition,
-        delta: Offset(pending, 0),
-        primaryDelta: pending,
-        sourceTimeStamp: details.sourceTimeStamp,
-        kind: details.kind,
+  int? _nextMissingNeighbor() {
+    final next = _settledPage + 1;
+    if (next <= _lastPage && !_track.any((s) => s.page == next && !s.isProxy)) {
+      return next;
+    }
+    final prev = _settledPage - 1;
+    if (prev >= 0 && !_track.any((s) => s.page == prev && !s.isProxy)) {
+      return prev;
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 横向拖拽手势与中途接管
+  // ---------------------------------------------------------------------------
+
+  void _onDragStart(DragStartDetails details) {
+    if (!mounted || widget.itemCount <= 1) return;
+    // 动画/惯性在途且内容被 IgnorePointer 时，竞技场仅剩横向拖拽会因按下立刻判赢；
+    // 先暂存等待真正移动满 kTouchSlop 再接管，避免“按一下就打断翻页并回弹”。
+    if (_isAnimating) {
+      _dragPending = true;
+      _dragPendingDx = 0.0;
+      return;
+    }
+    _dragPending = false;
+    _dragPendingDx = 0.0;
+    _engageDrag();
+  }
+
+  void _engageDrag() {
+    _cancelNeighborMount();
+
+    // 以起手页为锚：连滑途中优先继承上一划正在去往的页（落差 ≤ 1.5 页内）。
+    final curLogical = _logicalPage;
+    final heading = _headingToPage;
+    final dominant = _dominantPage();
+    _gestureOriginPage = heading != null && (heading - curLogical).abs() <= 1.5
+        ? heading
+        : dominant;
+
+    _stopMotion(completeAnim: true);
+    _animatingToPage = null;
+    _headingToPage = null;
+    _dragging = true;
+    _setMoving(true);
+
+    // 若手指在跨多周飞掠中途接管，把当前在屏的掠过页原地升级为真实交互页，零位置跳变。
+    final pos = _trackPos.value.clamp(0.0, (_track.length - 1).toDouble());
+    final lowIdx = pos.floor();
+    final highIdx = pos.ceil();
+    final hasVisibleProxy = _track[lowIdx].isProxy || _track[highIdx].isProxy;
+    if (hasVisibleProxy) {
+      final promoted = <_TrackSlot>[
+        (page: _track[lowIdx].page, isProxy: false),
+        if (highIdx != lowIdx) (page: _track[highIdx].page, isProxy: false),
+      ];
+      setState(() {
+        _track = promoted;
+        _trackPos.value = pos - lowIdx;
+      });
+    }
+  }
+
+  void _onDragUpdate(DragUpdateDetails details) {
+    if (_viewportWidth <= 0) return;
+    final primaryDelta = details.primaryDelta ?? 0.0;
+    if (primaryDelta == 0.0) return;
+
+    if (_dragPending) {
+      _dragPendingDx += primaryDelta;
+      if (_dragPendingDx.abs() < kTouchSlop) return;
+      final pendingDx = _dragPendingDx;
+      _dragPending = false;
+      _dragPendingDx = 0.0;
+      _engageDrag();
+      _applyDragDelta(pendingDx);
+      return;
+    }
+    if (!_dragging) return;
+    _applyDragDelta(primaryDelta);
+  }
+
+  void _applyDragDelta(double primaryDelta) {
+    final deltaPages = -primaryDelta / _viewportWidth;
+    final nextPos = _trackPos.value + deltaPages;
+
+    // 按拖拽方向懒补挂相邻真实页（并裁剪相反方向已出屏的远端页，保持槽位 ≤ 3）。
+    if (deltaPages > 0) {
+      final rightPage = _track.last.page;
+      if (nextPos > _track.length - 1 && rightPage < _lastPage) {
+        final nextTrack = List<_TrackSlot>.of(_track);
+        var adjustedPos = nextPos;
+        while (nextTrack.length >= 3 && adjustedPos >= 1.0) {
+          nextTrack.removeAt(0);
+          adjustedPos -= 1.0;
+        }
+        nextTrack.add((page: rightPage + 1, isProxy: false));
+        setState(() {
+          _track = nextTrack;
+          _trackPos.value = adjustedPos.clamp(
+            0.0,
+            (nextTrack.length - 1).toDouble(),
+          );
+        });
+        _reportShownPage(_dominantPage());
+        return;
+      }
+    } else if (deltaPages < 0) {
+      final leftPage = _track.first.page;
+      if (nextPos < 0.0 && leftPage > 0) {
+        final nextTrack = List<_TrackSlot>.of(_track);
+        var adjustedPos = nextPos;
+        while (nextTrack.length >= 3 && adjustedPos <= nextTrack.length - 2) {
+          nextTrack.removeLast();
+        }
+        nextTrack.insert(0, (page: leftPage - 1, isProxy: false));
+        adjustedPos += 1.0;
+        setState(() {
+          _track = nextTrack;
+          _trackPos.value = adjustedPos.clamp(
+            0.0,
+            (nextTrack.length - 1).toDouble(),
+          );
+        });
+        _reportShownPage(_dominantPage());
+        return;
+      }
+    }
+
+    _trackPos.value = nextPos.clamp(0.0, (_track.length - 1).toDouble());
+    _reportShownPage(_dominantPage());
+  }
+
+  void _onDragEnd(DragEndDetails details) {
+    if (_dragPending) {
+      _dragPending = false;
+      _dragPendingDx = 0.0;
+      return;
+    }
+    if (!_dragging) return;
+    _dragging = false;
+    final vx = details.velocity.pixelsPerSecond.dx;
+    _snapAfterDrag(vx);
+  }
+
+  void _onDragCancel() {
+    if (_dragPending) {
+      _dragPending = false;
+      _dragPendingDx = 0.0;
+      return;
+    }
+    if (!_dragging) return;
+    _dragging = false;
+    _snapAfterDrag(0.0);
+  }
+
+  void _snapAfterDrag(double velocityPxPerSec) {
+    final curLogical = _logicalPage;
+    final origin = (_gestureOriginPage ?? curLogical.round()).clamp(
+      0,
+      _lastPage,
+    );
+    _gestureOriginPage = null;
+
+    // 若手指在跨多周飞掠中途接管，轨道两端可能是非连续采样周（如 [4, 7]），
+    // 直接按当前可见双槽位就近/按速度吸附，避免算出中间未挂载页导致轨道乱序。
+    final isNonContiguousPair =
+        _track.length == 2 && (_track[1].page - _track[0].page).abs() > 1;
+    final int targetPage;
+    if (isNonContiguousPair) {
+      final int pickIdx;
+      if (velocityPxPerSec.abs() >= kMinFlingVelocity) {
+        pickIdx = velocityPxPerSec < 0 ? 1 : 0;
+      } else {
+        pickIdx = _trackPos.value >= 0.5 ? 1 : 0;
+      }
+      targetPage = _track[pickIdx].page.clamp(0, _lastPage);
+    } else if (velocityPxPerSec.abs() < kMinFlingVelocity) {
+      final travel = curLogical - origin;
+      final whole = travel.truncate();
+      final remainder = (travel - whole).abs();
+      final extra = remainder >= _kFlipFraction ? travel.sign.toInt() : 0;
+      targetPage = (origin + whole + extra).clamp(0, _lastPage);
+    } else {
+      final dir = velocityPxPerSec < 0 ? 1 : -1;
+      final oneStep = origin + dir;
+      targetPage =
+          (dir > 0
+                  ? math.max(curLogical.round(), oneStep)
+                  : math.min(curLogical.round(), oneStep))
+              .clamp(0, _lastPage);
+    }
+
+    var targetIdx = _track.indexWhere((s) => s.page == targetPage);
+    if (targetIdx == -1) {
+      final nextTrack = List<_TrackSlot>.of(_track);
+      var pos = _trackPos.value;
+      var insertIdx = nextTrack.indexWhere((s) => s.page > targetPage);
+      if (insertIdx == -1) insertIdx = nextTrack.length;
+      nextTrack.insert(insertIdx, (page: targetPage, isProxy: false));
+      if (insertIdx <= pos) pos += 1.0;
+      targetIdx = insertIdx;
+      setState(() {
+        _track = nextTrack;
+        _trackPos.value = pos;
+      });
+    }
+
+    final startPos = _trackPos.value;
+    final endPos = targetIdx.toDouble();
+    if ((endPos - startPos).abs() < _kPosTolerance.distance ||
+        !_tickersEnabled) {
+      _finishAtPage(targetPage);
+      return;
+    }
+
+    final vPages = _viewportWidth > 0
+        ? -velocityPxPerSec / _viewportWidth
+        : 0.0;
+    _headingToPage = targetPage;
+    _spring = SpringSimulation(
+      _kSnapSpring,
+      startPos,
+      endPos,
+      vPages,
+      tolerance: _kPosTolerance,
+    );
+    _ensureTickerRunning();
+  }
+
+  void _onPointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || _dragging || widget.itemCount <= 1) {
+      return;
+    }
+    final dx = event.scrollDelta.dx;
+    if (dx.abs() < 24.0 || dx.abs() <= event.scrollDelta.dy.abs()) return;
+    final base = _animatingToPage ?? _headingToPage ?? _settledPage;
+    final next = (base + (dx > 0 ? 1 : -1)).clamp(0, _lastPage);
+    if (next != base) {
+      _animateToPage(next);
+    }
+  }
+
+  void _reportViewportHeight(double height) {
+    if ((height - _lastReportedViewportHeight).abs() < 0.5) return;
+    _lastReportedViewportHeight = height;
+    widget.onViewportHeightChanged?.call(height);
+  }
+
+  Widget _buildTrackSlot(
+    BuildContext context,
+    int slotIndex,
+    _TrackSlot slot,
+    double width,
+  ) {
+    final Widget content = slot.isProxy
+        ? ExcludeSemantics(child: widget.flybyBuilder!(context, slot.page))
+        : RepaintBoundary(child: widget.itemBuilder(context, slot.page));
+
+    return Positioned.fill(
+      key: ValueKey<int>(slot.isProxy ? -slot.page - 1 : slot.page),
+      child: AnimatedBuilder(
+        animation: _slotMotionSignal,
+        child: content,
+        builder: (context, child) {
+          final delta = slotIndex - _trackPos.value;
+          final onstage = delta.abs() < 1.0 - 1e-4;
+          final isCurrent = !_isMoving && delta.abs() < 1e-3;
+          final showEdgeShadow =
+              _isMoving &&
+              onstage &&
+              slotIndex > 0 &&
+              delta > -0.98 &&
+              delta < 0.98;
+          return Transform.translate(
+            offset: Offset(delta * width, 0.0),
+            child: Offstage(
+              offstage: !onstage,
+              child: IgnorePointer(
+                ignoring: !isCurrent,
+                child: TickerMode(
+                  enabled: isCurrent,
+                  child: CustomPaint(
+                    foregroundPainter: showEdgeShadow
+                        ? const _PagerEdgeShadowPainter()
+                        : null,
+                    child: child,
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
       ),
     );
   }
 
   @override
-  void end(DragEndDetails details) {
-    final drag = _drag;
-    if (drag == null) {
-      _onCanceled();
-      return;
-    }
-    drag.end(details);
+  Widget build(BuildContext context) {
+    return ClipRect(
+      child: Listener(
+        onPointerSignal: _onPointerSignal,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            _viewportWidth = constraints.maxWidth;
+            _reportViewportHeight(constraints.maxHeight);
+            return RawGestureDetector(
+              behavior: HitTestBehavior.opaque,
+              gestures: <Type, GestureRecognizerFactory>{
+                HorizontalDragGestureRecognizer:
+                    GestureRecognizerFactoryWithHandlers<
+                      HorizontalDragGestureRecognizer
+                    >(
+                      () => HorizontalDragGestureRecognizer(
+                        debugOwner: this,
+                        supportedDevices: _kPagerDragDevices,
+                      ),
+                      (HorizontalDragGestureRecognizer instance) {
+                        instance.dragStartBehavior = DragStartBehavior.down;
+                        instance.onStart = _onDragStart;
+                        instance.onUpdate = _onDragUpdate;
+                        instance.onEnd = _onDragEnd;
+                        instance.onCancel = _onDragCancel;
+                      },
+                    ),
+              },
+              child: Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  for (var i = 0; i < _track.length; i++)
+                    _buildTrackSlot(
+                      context,
+                      i,
+                      _track[i],
+                      constraints.maxWidth,
+                    ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// 翻页运动期附加于页面左缘的极轻分隔边影（无 `MaskFilter.blur`、无 `saveLayer`）。
+class _PagerEdgeShadowPainter extends CustomPainter {
+  const _PagerEdgeShadowPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.height <= 0) return;
+    final rect = Rect.fromLTWH(0, 0, 10, size.height);
+    final paint = Paint()
+      ..shader = const LinearGradient(
+        colors: <Color>[Color(0x0B000000), Color(0x00000000)],
+      ).createShader(rect);
+    canvas.drawRect(rect, paint);
   }
 
   @override
-  void cancel() {
-    final drag = _drag;
-    if (drag == null) {
-      _onCanceled();
-      return;
-    }
-    drag.cancel();
-  }
+  bool shouldRepaint(covariant _PagerEdgeShadowPainter oldDelegate) => false;
 }

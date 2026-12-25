@@ -20,6 +20,7 @@ import 'package:qustschedule/widgets/app_menu.dart';
 import 'package:qustschedule/widgets/course_tile.dart';
 import 'package:qustschedule/widgets/floating_dock.dart';
 import 'package:qustschedule/widgets/tactile_button.dart';
+import 'package:qustschedule/widgets/week_pager.dart' show WeekPager;
 import 'package:zf_academic/zf_academic_io.dart';
 
 import 'support/widget_test_helpers.dart';
@@ -516,7 +517,7 @@ void main() {
       await tester.tap(find.byIcon(Icons.more_horiz_rounded));
       await tester.pumpAndSettle();
       await tester.flingFrom(
-        tester.getCenter(find.byType(PageView).first),
+        tester.getCenter(find.byType(WeekPager).first),
         const Offset(-300, 0),
         800,
       );
@@ -636,7 +637,7 @@ void main() {
       await mouse.addPointer(location: Offset.zero);
       await tester.pump();
 
-      final gridCenter = tester.getCenter(find.byType(PageView).first);
+      final gridCenter = tester.getCenter(find.byType(WeekPager).first);
       await mouse.moveTo(gridCenter);
       await tester.pump();
       await tester.sendEventToBinding(

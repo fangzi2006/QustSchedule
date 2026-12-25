@@ -1101,14 +1101,14 @@ class _TermWeekPager extends StatefulWidget {
 }
 
 class _TermWeekPagerState extends State<_TermWeekPager> {
-  static const Duration _flipDuration = Duration(milliseconds: 180);
-
   late final WeekPagerController _pagerController = WeekPagerController(
     initialPage: (widget.shownWeek.value - 1).clamp(0, widget.maxWeek - 1),
   );
-  int? _animatingTo;
-  bool _dragging = false;
+  bool _pagerMoving = false;
   bool _neighborCacheEnabled = false;
+  double _viewportHeight = 0.0;
+  double _measuredHeaderHeight = 0.0;
+  double _measuredRowHeight = 0.0;
   ValueListenable<TickerModeData>? _tickerModeNotifier;
   bool _tickersEnabled = true;
 
@@ -1117,12 +1117,12 @@ class _TermWeekPagerState extends State<_TermWeekPager> {
     canRun: () =>
         mounted &&
         _tickersEnabled &&
-        !_dragging &&
-        _animatingTo == null &&
+        !_pagerMoving &&
         widget.controller.schedule != null,
     currentWeekOf: () => widget.shownWeek.value,
     maxWeekOf: () => widget.maxWeek,
     scopeKeyOf: () => widget.controller.schedule,
+    onImmediateNeighborsReady: _enableNeighborCacheIfReady,
   );
 
   @override
@@ -1130,14 +1130,6 @@ class _TermWeekPagerState extends State<_TermWeekPager> {
     super.initState();
     widget.jumpRequest.addListener(_onJumpRequested);
     widget.shownWeek.addListener(_prewarmer.schedule);
-    // 首帧后启用相邻 1 周预缓存，消除首帧同步建多周开销并保证后续翻周丝滑。
-    if (widget.maxWeek > 1) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_neighborCacheEnabled) {
-          setState(() => _neighborCacheEnabled = true);
-        }
-      });
-    }
   }
 
   @override
@@ -1189,68 +1181,38 @@ class _TermWeekPagerState extends State<_TermWeekPager> {
     }
   }
 
+  void _enableNeighborCacheIfReady() {
+    if (_neighborCacheEnabled ||
+        !mounted ||
+        !_tickersEnabled ||
+        _pagerMoving ||
+        widget.maxWeek <= 1) {
+      return;
+    }
+    setState(() => _neighborCacheEnabled = true);
+  }
+
   void _onJumpRequested() {
     if (!mounted || !_pagerController.hasClients) return;
     final targetPage = (widget.jumpRequest.value.week - 1).clamp(
       0,
       widget.maxWeek - 1,
     );
-    if (_animatingTo == targetPage) return;
-    final currentPage = _pagerController.page;
-    if (!_dragging &&
-        _animatingTo == null &&
-        currentPage != null &&
-        (currentPage - targetPage).abs() < 0.02) {
-      return;
-    }
-    _dragging = false;
-    _animatingTo = targetPage;
     _prewarmer.cancel();
-    final future = _pagerController.animateToPage(
-      targetPage,
-      duration: _flipDuration,
-      curve: Curves.easeOut,
-    );
-    unawaited(
-      future.whenComplete(() {
-        if (!mounted || _animatingTo != targetPage) return;
-        _animatingTo = null;
-        _settleToPage();
-        _prewarmer.schedule();
-      }),
-    );
+    unawaited(_pagerController.animateToPage(targetPage));
   }
 
-  bool _onScrollNotification(ScrollNotification notification) {
-    if (notification.depth != 0) return false;
-    if (notification is ScrollStartNotification) {
+  void _onMotionChanged(bool moving) {
+    _pagerMoving = moving;
+    if (moving) {
       _prewarmer.cancel();
-      if (notification.dragDetails != null) {
-        _dragging = true;
-        _animatingTo = null;
-      }
-    } else if (notification is ScrollEndNotification) {
-      _dragging = false;
-      _settleToPage();
+    } else {
       _prewarmer.schedule();
     }
-    return false;
   }
 
-  void _onPageChanged(int index) {
-    if (_animatingTo != null) return;
-    final nextWeek = index + 1;
-    if (widget.shownWeek.value != nextWeek) {
-      widget.shownWeek.value = nextWeek;
-    }
-  }
-
-  void _settleToPage() {
-    if (!mounted || _dragging || _animatingTo != null) return;
-    if (!_pagerController.hasClients) return;
-    final page = _pagerController.page;
-    if (page == null) return;
-    final nextWeek = (page.round() + 1).clamp(1, widget.maxWeek);
+  void _onShownPageChanged(int index) {
+    final nextWeek = (index + 1).clamp(1, widget.maxWeek);
     if (widget.shownWeek.value != nextWeek) {
       widget.shownWeek.value = nextWeek;
     }
@@ -1258,32 +1220,65 @@ class _TermWeekPagerState extends State<_TermWeekPager> {
 
   @override
   Widget build(BuildContext context) {
-    return NotificationListener<ScrollNotification>(
-      onNotification: _onScrollNotification,
-      child: PageView.builder(
-        controller: _pagerController,
-        dragStartBehavior: DragStartBehavior.down,
-        allowImplicitScrolling: _neighborCacheEnabled,
-        itemCount: widget.maxWeek,
-        onPageChanged: _onPageChanged,
-        itemBuilder: (context, index) {
-          final week = index + 1;
-          return RepaintBoundary(
-            child: _TermWeekView(
-              key: ValueKey<int>(week),
-              model: widget.model,
-              controller: widget.controller,
-              week: week,
-              onLayoutSnapshot: (snapshot) {
-                if (week == widget.shownWeek.value ||
-                    !_prewarmer.hasLayoutSnapshot) {
-                  _prewarmer.reportLayoutSnapshot(snapshot);
-                }
-              },
-            ),
-          );
-        },
-      ),
+    return WeekPager(
+      controller: _pagerController,
+      itemCount: widget.maxWeek,
+      neighborPreloadEnabled: _neighborCacheEnabled,
+      onShownPageChanged: _onShownPageChanged,
+      onSettledPageChanged: _onShownPageChanged,
+      onMotionChanged: _onMotionChanged,
+      onViewportHeightChanged: (h) => _viewportHeight = h,
+      flybyBuilder: (context, index) {
+        final week = index + 1;
+        final rows = math.max(
+          widget.controller.dataMaxPeriod,
+          widget.model.prefs.sectionCount,
+        );
+        return ScheduleFlybyProxy(
+          resolved: widget.controller.rawWeekFor(week),
+          rows: rows,
+          rowHeight: _measuredRowHeight > 0
+              ? _measuredRowHeight
+              : widget.model.prefs.cellHeight,
+          headerHeight: _measuredHeaderHeight,
+          timeAxis: ScheduleTimeAxisSpec.of(
+            context,
+            sections: widget.model.prefs.activeSections,
+            timetableVersion: widget.model.prefs.timetableVersion,
+          ),
+          styleSpec: CourseBlockStyleSpec.of(
+            context,
+            textScale: widget.model.prefs.courseTextScale,
+          ),
+        );
+      },
+      itemBuilder: (context, index) {
+        final week = index + 1;
+        return _TermWeekView(
+          key: ValueKey<int>(week),
+          model: widget.model,
+          controller: widget.controller,
+          week: week,
+          onLayoutSnapshot: (snapshot) {
+            if (week == widget.shownWeek.value ||
+                !_prewarmer.hasLayoutSnapshot) {
+              _prewarmer.reportLayoutSnapshot(snapshot);
+            }
+          },
+          onGridMetricsChanged: (rowHeight, gridViewportHeight) {
+            if (week == widget.shownWeek.value || _measuredHeaderHeight <= 0) {
+              _measuredRowHeight = rowHeight;
+              if (_viewportHeight > 0) {
+                final next = math.max(
+                  0.0,
+                  _viewportHeight - gridViewportHeight,
+                );
+                if (next > 0) _measuredHeaderHeight = next;
+              }
+            }
+          },
+        );
+      },
     );
   }
 }
@@ -1295,12 +1290,15 @@ class _TermWeekView extends StatefulWidget {
     required this.controller,
     required this.week,
     this.onLayoutSnapshot,
+    this.onGridMetricsChanged,
   });
 
   final AppModel model;
   final TermScheduleController controller;
   final int week;
   final ValueChanged<CourseBlockLayoutSnapshot>? onLayoutSnapshot;
+  final void Function(double rowHeight, double gridViewportHeight)?
+  onGridMetricsChanged;
 
   @override
   State<_TermWeekView> createState() => _TermWeekViewState();
@@ -1408,6 +1406,10 @@ class _TermWeekViewState extends State<_TermWeekView> {
                           minHeight: minCellHeight,
                         )
                       : model.prefs.cellHeight;
+                  widget.onGridMetricsChanged?.call(
+                    rowHeight,
+                    constraints.maxHeight,
+                  );
                   final dayWidth =
                       (constraints.maxWidth - kScheduleTimeColumnWidth) / 7;
                   final styleSpec = CourseBlockStyleSpec.of(

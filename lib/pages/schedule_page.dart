@@ -781,17 +781,7 @@ class _WeekBar extends StatelessWidget {
   }
 }
 
-/// 每周一页。PageController 的生命周期交给这个 State：
-/// 外层用 key 触发重建，重建时旧 State 先 dispose，controller 不会带着
-/// 错误的 initialPage 继续用。
-///
-/// 翻页规则（实现在 [WeekPagerController]）：
-///  - **一次滑动 = 一页**：松手时以"起手页"为锚，快速滑动固定翻到相邻一页。
-///    框架默认按"当前位置 + 半页"取整，手把页面拖过一页就会跳过一页。
-///  - **慢慢松开就近吸附**：拖过半页才翻，没到半页回原页。
-///  - **按住不打断**：按下 / 抬起不改位置，只有真的拖起来才接管。
-///  - **手势期间不写 model**：跨过一页只更新 [shownWeek]（只重建顶栏），
-///    周次停稳后才写回 `model.scheduleState.week` —— 否则每翻一页都要整页重建一次。
+/// 每周一页：交由 [WeekPager] 统一管理虚拟轨道、手势单页吸附与跨多周轻量掠过动效。
 class _WeekPager extends StatefulWidget {
   const _WeekPager({
     super.key,
@@ -816,9 +806,6 @@ class _WeekPager extends StatefulWidget {
   State<_WeekPager> createState() => _WeekPagerState();
 }
 
-/// 翻页动画时长。比原来（220ms）更利落。
-const Duration _flipDuration = Duration(milliseconds: 180);
-
 class _WeekPagerState extends State<_WeekPager> {
   late final WeekPagerController _controller = WeekPagerController(
     initialPage: (widget.model.scheduleState.week - 1).clamp(
@@ -827,27 +814,23 @@ class _WeekPagerState extends State<_WeekPager> {
     ),
   );
 
-  /// 正在程序化滚向的页；null = 没有程序动画在跑。
-  ///
-  /// 用途有二：
-  ///  ① 连点箭头时，新目标会打断旧动画，但**同一目标**不再重复启动
-  ///     （重复 `animateToPage` 会让动画从头再演一次，看着一卡一卡）；
-  ///  ② 动画途中 `onPageChanged` 报的中间页不是用户意图，不能写进顶栏。
-  int? _animatingTo;
-
   /// 正在把页码回写成周次：此时 model 的通知来自我们自己，不是"外部要换周"。
   bool _syncingFromPage = false;
 
-  /// 手指正按着拖（含松手后的惯性直到完全停下）。
-  bool _dragging = false;
+  /// 翻页器是否正处于手势拖拽或翻页动画中。
+  bool _pagerMoving = false;
+
+  /// 实测视口高度、表头高度与有效单节行高（供跨多周掠过页亚像素对齐）。
+  double _viewportHeight = 0.0;
+  double _measuredHeaderHeight = 0.0;
+  double _measuredRowHeight = 0.0;
 
   late final ScheduleWeekPrewarmer _prewarmer = ScheduleWeekPrewarmer(
     resolveWeek: (week) => model.scheduleState.resolvedWeekFor(week),
     canRun: () =>
         mounted &&
         _tickersEnabled &&
-        !_dragging &&
-        _animatingTo == null &&
+        !_pagerMoving &&
         !widget.appearanceDragging.value &&
         model.scheduleState.schedule != null,
     currentWeekOf: () => widget.shownWeek.value,
@@ -858,8 +841,8 @@ class _WeekPagerState extends State<_WeekPager> {
     onImmediateNeighborsReady: _enableNeighborCacheIfReady,
   );
 
-  /// 是否已开启相邻 1 周预缓存（首帧保持 false 避免冷启动同步建三周，
-  /// 空闲预热完 ±1 周排版缓存后立即开启并常驻，消除后续翻周第 1 像素同步建周掉帧）。
+  /// 是否已开启相邻 1 周预挂（首帧保持 false 避免冷启动同步建三周，
+  /// 空闲预热完 ±1 周排版缓存后立即开启并错峰单帧补挂）。
   bool _neighborCacheEnabled = false;
   ValueListenable<TickerModeData>? _tickerModeNotifier;
   bool _tickersEnabled = true;
@@ -869,9 +852,6 @@ class _WeekPagerState extends State<_WeekPager> {
   @override
   void initState() {
     super.initState();
-    // 外部改了周次（点箭头 / 选周 / 回到本周）→ 动画翻过去。
-    // 订阅的是**周次通知源**而不是整个 model：内容变化与翻页无关，
-    // 而周次变化也不该拖着整张课表重建。
     model.scheduleState.weekNotifier.addListener(_onWeekChanged);
     widget.shownWeek.addListener(_prewarmer.schedule);
     widget.appearanceDragging.addListener(_onAppearanceDraggingChanged);
@@ -934,7 +914,6 @@ class _WeekPagerState extends State<_WeekPager> {
     if (enabled == _tickersEnabled) return;
     _tickersEnabled = enabled;
     if (!enabled) {
-      // 切去其他 Tab 或推入二级页时立即停止预热，避免离屏后台拉帧。
       _prewarmer.cancel();
     } else {
       _prewarmer.schedule();
@@ -945,8 +924,7 @@ class _WeekPagerState extends State<_WeekPager> {
     if (_neighborCacheEnabled ||
         !mounted ||
         !_tickersEnabled ||
-        _dragging ||
-        _animatingTo != null ||
+        _pagerMoving ||
         widget.appearanceDragging.value ||
         model.scheduleState.maxWeek <= 1) {
       return;
@@ -954,93 +932,39 @@ class _WeekPagerState extends State<_WeekPager> {
     setState(() => _neighborCacheEnabled = true);
   }
 
-  /// 外部改了周次（点箭头 / 选周 / 回到本周 / 校准）→ 动画滚到对应页。
-  ///
-  /// 刻意不用"动画进行中"的布尔锁（连点两下会被吞掉），靠 [_animatingTo]
-  /// 判断"是不是已经在去同一页的路上"：可打断、可续接，但不会重复启动。
+  /// 外部改了周次（点箭头 / 选周 / 回到本周 / 校准）→ 驱动虚拟轨道翻到目标页。
   void _onWeekChanged() {
-    // 这条通知是我们自己从页码回写的：没有新的翻页意图，别再反向驱动动画。
     if (_syncingFromPage) return;
     if (!mounted || !_controller.hasClients) return;
-
     final target = (model.scheduleState.week - 1).clamp(
       0,
       model.scheduleState.maxWeek - 1,
     );
-    if (_animatingTo == target) return;
-
-    final page = _controller.page;
-    final settled = !_dragging && _animatingTo == null;
-    // 已经停在那页上（位置比 round() 可信），不为半个像素再动一次。
-    if (settled && page != null && (page - target).abs() < 0.02) {
-      return;
-    }
-
-    _dragging = false;
-    _animatingTo = target;
     _prewarmer.cancel();
-
-    final animation = _controller.animateToPage(
-      target,
-      duration: _flipDuration,
-      curve: Curves.easeOut,
-    );
-
-    animation.whenComplete(() {
-      if (!mounted || _animatingTo != target) return;
-      _animatingTo = null;
-      // 动画被打断（拖拽接管）时，落点由手决定：以实际停下的页为准。
-      _settleToPage();
-      _prewarmer.schedule();
-    });
+    unawaited(_controller.animateToPage(target));
   }
 
-  /// 只处理翻页这一层的通知；`depth != 0` 是每页里那个竖向滚动（网格），
-  /// 跟翻页无关，交给它自己。
-  bool _onScrollNotification(ScrollNotification notification) {
-    if (notification.depth != 0) return false;
-    if (notification is ScrollStartNotification) {
+  void _onMotionChanged(bool moving) {
+    _pagerMoving = moving;
+    if (moving) {
       _prewarmer.cancel();
-      if (notification.dragDetails != null) {
-        _dragging = true;
-        // 真拖拽接管：程序动画的目标作废，否则拖到一半会被"拉回"原目标。
-        _animatingTo = null;
-      }
-    } else if (notification is ScrollEndNotification) {
-      // 拖拽 + 惯性彻底停下（按住不会走到这里，因为 hold 已被忽略）。
-      _dragging = false;
-      _settleToPage();
+    } else {
       _prewarmer.schedule();
     }
-    return false;
   }
 
-  /// 页面翻过一半时触发（`PageView.onPageChanged` 的口径是 round(page)）。
-  ///
-  /// 这里**只更新顶栏**，不碰 model：跨页是滑动过程中最密集的时刻，
-  /// 此时整页重建最容易掉帧。真正写回 `model.scheduleState.week` 的时机在 [_settleToPage]。
-  void _onPageChanged(int index) {
-    // 程序动画途中的中间页不代表用户意图：目标周早已写进顶栏了。
-    if (_animatingTo != null) return;
+  void _onShownPageChanged(int index) {
     final week = index + 1;
     if (widget.shownWeek.value != week) widget.shownWeek.value = week;
   }
 
-  /// 一切停下之后，以**实际页码**为准回写周次。
-  ///
-  /// 覆盖两种"手动手势压过程序意图"的结果：拖拽打断翻页动画、
-  /// 惯性落在相邻页。不回写的话周次会停在旧值，画面却在另一页。
-  void _settleToPage() {
-    if (!mounted || _dragging || _animatingTo != null) return;
-    final page = _controller.page;
-    if (page == null) return;
-    final week = page.round() + 1;
+  void _onSettledPageChanged(int index) {
+    if (!mounted) return;
+    final week = index + 1;
     if (widget.shownWeek.value != week) widget.shownWeek.value = week;
     if (week != model.scheduleState.week) _writeWeek(week);
   }
 
-  /// 把页码写成周次；期间 model 的通知要认成"自己发的"，
-  /// 否则 [_onModelChanged] 会为了跟上这次回写再启动一次动画，正好和手打架。
   void _writeWeek(int week) {
     _syncingFromPage = true;
     try {
@@ -1052,41 +976,67 @@ class _WeekPagerState extends State<_WeekPager> {
 
   @override
   Widget build(BuildContext context) {
-    return NotificationListener<ScrollNotification>(
-      onNotification: _onScrollNotification,
-      child: PageView.builder(
-        controller: _controller,
-        // 起拖位移从"手指按下那一点"算起。框架默认（start）会丢掉起拖阈值
-        // 那 ~18dp：慢慢拖时手已经走了一截页面才动，而且这段永远补不回来。
-        dragStartBehavior: DragStartBehavior.down,
-        // 相邻 1 周预缓存：首帧后启用，消除翻周第 1 像素同步建周掉帧。
-        allowImplicitScrolling: _neighborCacheEnabled,
-        itemCount: model.scheduleState.maxWeek,
-        onPageChanged: _onPageChanged,
-        itemBuilder: (context, index) {
-          final week = index + 1;
-          return RepaintBoundary(
-            child: _WeekPageSlot(
-              key: ValueKey<int>(week),
-              model: model,
-              week: week,
-              shownWeek: widget.shownWeek,
-              appearanceDragging: widget.appearanceDragging,
-              onLayoutSnapshot: (snapshot) {
-                if (week == widget.shownWeek.value ||
-                    !_prewarmer.hasLayoutSnapshot) {
-                  _prewarmer.reportLayoutSnapshot(snapshot);
-                }
-              },
-              onEffectiveCellHeightChanged: (height) {
-                if (week == widget.shownWeek.value) {
-                  widget.onEffectiveCellHeightChanged(height);
-                }
-              },
-            ),
-          );
-        },
-      ),
+    return WeekPager(
+      controller: _controller,
+      itemCount: model.scheduleState.maxWeek,
+      neighborPreloadEnabled: _neighborCacheEnabled,
+      onShownPageChanged: _onShownPageChanged,
+      onSettledPageChanged: _onSettledPageChanged,
+      onMotionChanged: _onMotionChanged,
+      onViewportHeightChanged: (h) => _viewportHeight = h,
+      flybyBuilder: (context, index) {
+        final week = index + 1;
+        return ScheduleFlybyProxy(
+          resolved: model.scheduleState.resolvedWeekFor(week),
+          rows: model.scheduleState.gridSectionCount,
+          rowHeight: _measuredRowHeight > 0
+              ? _measuredRowHeight
+              : model.prefs.cellHeight,
+          headerHeight: _measuredHeaderHeight,
+          timeAxis: ScheduleTimeAxisSpec.of(
+            context,
+            sections: model.prefs.activeSections,
+            timetableVersion: model.prefs.timetableVersion,
+          ),
+          styleSpec: CourseBlockStyleSpec.of(
+            context,
+            textScale: model.prefs.courseTextScale,
+          ),
+          termStart: model.scheduleState.termStart,
+          currentWeekOfToday: model.scheduleState.currentWeekOfToday,
+        );
+      },
+      itemBuilder: (context, index) {
+        final week = index + 1;
+        return _WeekPageSlot(
+          key: ValueKey<int>(week),
+          model: model,
+          week: week,
+          shownWeek: widget.shownWeek,
+          appearanceDragging: widget.appearanceDragging,
+          onLayoutSnapshot: (snapshot) {
+            if (week == widget.shownWeek.value ||
+                !_prewarmer.hasLayoutSnapshot) {
+              _prewarmer.reportLayoutSnapshot(snapshot);
+            }
+          },
+          onEffectiveCellHeightChanged: (height) {
+            if (week == widget.shownWeek.value) {
+              _measuredRowHeight = height;
+              widget.onEffectiveCellHeightChanged(height);
+            }
+          },
+          onGridViewportHeightChanged: (gridHeight, hasBanner) {
+            if (!hasBanner &&
+                _viewportHeight > 0 &&
+                (week == widget.shownWeek.value ||
+                    _measuredHeaderHeight <= 0)) {
+              final next = math.max(0.0, _viewportHeight - gridHeight);
+              if (next > 0) _measuredHeaderHeight = next;
+            }
+          },
+        );
+      },
     );
   }
 }
@@ -1102,6 +1052,7 @@ class _WeekPageSlot extends StatefulWidget {
     required this.appearanceDragging,
     required this.onLayoutSnapshot,
     required this.onEffectiveCellHeightChanged,
+    required this.onGridViewportHeightChanged,
   });
 
   final AppModel model;
@@ -1110,6 +1061,8 @@ class _WeekPageSlot extends StatefulWidget {
   final ValueListenable<bool> appearanceDragging;
   final ValueChanged<CourseBlockLayoutSnapshot> onLayoutSnapshot;
   final ValueChanged<double> onEffectiveCellHeightChanged;
+  final void Function(double gridViewportHeight, bool hasBanner)
+  onGridViewportHeightChanged;
 
   @override
   State<_WeekPageSlot> createState() => _WeekPageSlotState();
@@ -1193,6 +1146,7 @@ class _WeekPageSlotState extends State<_WeekPageSlot> {
       week: widget.week,
       onLayoutSnapshot: widget.onLayoutSnapshot,
       onEffectiveCellHeightChanged: widget.onEffectiveCellHeightChanged,
+      onGridViewportHeightChanged: widget.onGridViewportHeightChanged,
     );
   }
 }
@@ -1204,12 +1158,15 @@ class _WeekView extends StatelessWidget {
     required this.week,
     this.onLayoutSnapshot,
     this.onEffectiveCellHeightChanged,
+    this.onGridViewportHeightChanged,
   });
 
   final AppModel model;
   final int week;
   final ValueChanged<CourseBlockLayoutSnapshot>? onLayoutSnapshot;
   final ValueChanged<double>? onEffectiveCellHeightChanged;
+  final void Function(double gridViewportHeight, bool hasBanner)?
+  onGridViewportHeightChanged;
 
   /// 时间列宽度：只放 `08:00` 这种 5 个字符，34 刚好。
   static const double timeColumnWidth = kScheduleTimeColumnWidth;
@@ -1236,6 +1193,10 @@ class _WeekView extends StatelessWidget {
       final scrollBottomInset = dockOccupied + FloatingDock.scrollBottomGap;
       return LayoutBuilder(
         builder: (context, constraints) {
+          onGridViewportHeightChanged?.call(
+            constraints.maxHeight,
+            resolved.unplacedExams.isNotEmpty,
+          );
           final rows = model.scheduleState.gridSectionCount;
           final clearHeight = math.max(
             0.0,

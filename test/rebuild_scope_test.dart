@@ -618,7 +618,7 @@ void main() {
     );
 
     await tester.pumpWidget(MaterialApp(home: HomeShell(model: model)));
-    // 等待邻周空闲预热完成并开启 PageView allowImplicitScrolling，使第 2 周已挂载于 cacheExtent。
+    // 等待邻周空闲预热完成并开启 WeekPager 邻周错峰预挂，使第 2 周已挂载于离屏槽位。
     for (var i = 0; i < 10; i++) {
       await tester.pump(const Duration(milliseconds: 50));
     }

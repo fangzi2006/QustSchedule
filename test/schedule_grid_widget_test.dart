@@ -25,9 +25,11 @@ import 'package:qustschedule/widgets/course_tile.dart';
 import 'package:qustschedule/widgets/floating_dock.dart';
 import 'package:qustschedule/widgets/overlap_and_conflict_sheets.dart';
 import 'package:qustschedule/widgets/schedule_grid_shared.dart'
-    show ScheduleGridPainter;
+    show ScheduleFlybyProxy, ScheduleGridPainter;
 import 'package:qustschedule/widgets/semester_calendar_picker.dart';
 import 'package:qustschedule/widgets/tactile_button.dart';
+import 'package:qustschedule/widgets/week_pager.dart'
+    show WeekPager, WeekPagerController;
 import 'package:zf_academic/zf_academic_io.dart';
 
 import 'support/fake_backend.dart';
@@ -70,7 +72,7 @@ void main() {
       expect(previous.onPressed, isNull, reason: '第 1 周上一周按钮禁用');
 
       // 滑动翻到第 2 周：顶栏周次与日期范围同步更新
-      await tester.fling(find.byType(PageView), const Offset(-400, 0), 1000);
+      await tester.fling(find.byType(WeekPager), const Offset(-400, 0), 1000);
       await tester.pumpAndSettle();
       expect(find.text('第 2 周'), findsOneWidget);
       expect(find.text('3/9 – 3/15'), findsOneWidget);
@@ -462,12 +464,10 @@ void main() {
   });
 
   group('课表翻页（一次滑动一页）', () {
-    double pagerPage(WidgetTester tester) {
-      final state = tester.state<ScrollableState>(
-        find.byType(Scrollable).first,
-      );
-      return (state.position as PageMetrics).page!;
-    }
+    WeekPagerController pagerController(WidgetTester tester) =>
+        tester.widget<WeekPager>(find.byType(WeekPager)).controller;
+
+    double pagerPage(WidgetTester tester) => pagerController(tester).page!;
 
     Schedule weeklySchedule() => const Schedule(
       termId: '2026-2027-1',
@@ -515,37 +515,35 @@ void main() {
       final model = buildModel();
       await pumpPhone(tester, model);
 
-      final state = tester.state<ScrollableState>(
-        find.byType(Scrollable).first,
-      );
-      await tester.fling(find.byType(PageView), const Offset(-450, 0), 1200);
+      await tester.fling(find.byType(WeekPager), const Offset(-450, 0), 1200);
 
       var frames = 0;
       var last = -1.0;
       while (frames < 80) {
         await tester.pump(const Duration(milliseconds: 16));
         frames++;
-        final pixels = state.position.pixels;
-        if ((pixels - last).abs() < 0.01) break;
-        last = pixels;
+        final cur = pagerPage(tester);
+        if ((cur - last).abs() < 1e-4 && !pagerController(tester).isMoving) {
+          break;
+        }
+        last = cur;
       }
       await tester.pumpAndSettle();
 
-      expect(state.position.pixels, 400);
       expect(frames, lessThan(24), reason: '落页弹簧调快过');
       expect(pagerPage(tester), 1, reason: '一次滑动只走一页');
       expect(model.scheduleState.week, 2);
       expect(find.text('第 2 周'), findsOneWidget);
 
-      await tester.fling(find.byType(PageView), const Offset(450, 0), 1200);
+      await tester.fling(find.byType(WeekPager), const Offset(450, 0), 1200);
       await tester.pumpAndSettle();
       expect(pagerPage(tester), 0);
       expect(model.scheduleState.week, 1);
 
       // 连着滑两下，每下各翻一页
-      await tester.fling(find.byType(PageView), const Offset(-260, 0), 1200);
+      await tester.fling(find.byType(WeekPager), const Offset(-260, 0), 1200);
       await tester.pump(const Duration(milliseconds: 40));
-      await tester.fling(find.byType(PageView), const Offset(-260, 0), 1200);
+      await tester.fling(find.byType(WeekPager), const Offset(-260, 0), 1200);
       await tester.pumpAndSettle();
 
       expect(pagerPage(tester), 2, reason: '两下 = 两页');
@@ -558,7 +556,7 @@ void main() {
 
       // 1. 起拖无死区 + 慢拖不到三分之一回原页
       var gesture = await tester.startGesture(
-        tester.getCenter(find.byType(PageView)),
+        tester.getCenter(find.byType(WeekPager)),
         pointer: 6,
       );
       await gesture.moveBy(const Offset(-40, 0));
@@ -574,7 +572,7 @@ void main() {
 
       // 2. 过三分之一翻页，且途中只更新顶栏、停稳再写 model.scheduleState.week
       gesture = await tester.startGesture(
-        tester.getCenter(find.byType(PageView)),
+        tester.getCenter(find.byType(WeekPager)),
         pointer: 12,
       );
       for (var i = 0; i < 5; i++) {
@@ -597,7 +595,7 @@ void main() {
       await tester.pumpAndSettle();
 
       gesture = await tester.startGesture(
-        tester.getCenter(find.byType(PageView)),
+        tester.getCenter(find.byType(WeekPager)),
         pointer: 15,
       );
       await gesture.moveBy(const Offset(400, 0)); // 往回滑到第 14 周（空周）
@@ -631,7 +629,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 40));
 
       final gesture = await tester.startGesture(
-        tester.getCenter(find.byType(PageView)),
+        tester.getCenter(find.byType(WeekPager)),
         pointer: 7,
       );
       await tester.pump(const Duration(milliseconds: 40));
@@ -646,7 +644,7 @@ void main() {
       final model = buildModel();
       await pumpPhone(tester, model);
 
-      final grid = tester.state<ScrollableState>(find.byType(Scrollable).at(1));
+      final grid = tester.state<ScrollableState>(find.byType(Scrollable).first);
       expect(grid.position.pixels, 0);
       final before = tester.getRect(find.text('第一周课'));
 
@@ -668,72 +666,99 @@ void main() {
       expect(model.scheduleState.week, 1);
     });
 
-    testWidgets('跨多周跳转（含“今”回本周）以一致的 180ms 节奏连续平滑滚动至目标页', (tester) async {
-      final model = buildModel();
-      tester.view.physicalSize = const Size(400, 640);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
+    testWidgets(
+      '跨多周跳转（含“今”回本周）仅建 1 个目标真页 + 轻量 Canvas 掠过页，中途拖拽升级真页、连点槽位封顶 ≤ 3',
+      (tester) async {
+        ScheduleFlybyProxy.clearFlybyCacheForTest();
+        final model = buildModel();
+        tester.view.physicalSize = const Size(400, 640);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
 
-      model.hydrateForTest(
-        schedule: sparseSchedule(),
-        week: 1,
-        termStart: mondayOf(DateTime.now()),
-      );
-      await tester.pumpWidget(wrap(SchedulePage(model: model)));
-      await tester.pumpAndSettle();
-      expect(pagerPage(tester), 0);
+        model.hydrateForTest(
+          schedule: sparseSchedule(),
+          week: 1,
+          termStart: mondayOf(DateTime.now()),
+        );
+        await tester.pumpWidget(wrap(SchedulePage(model: model)));
+        await tester.pumpAndSettle();
+        expect(pagerPage(tester), 0);
 
-      // 1. 正向跨多周（第 1 周 -> 第 12 周）：180ms 内平滑滚向目标页且顶栏立即切至第 12 周
-      model.scheduleState.goToWeek(12);
-      await tester.pump();
-      expect(pagerPage(tester), 0);
-      expect(find.text('第 12 周'), findsOneWidget);
+        // 1. 正向跨多周（第 1 周 -> 第 12 周）：仅保留首尾 2 个真页 + 4 个轻量掠过页
+        model.scheduleState.goToWeek(12);
+        await tester.pump();
+        expect(pagerPage(tester), 0);
+        expect(find.text('第 12 周'), findsOneWidget);
+        expect(pagerController(tester).debugRealSlotCount, 2);
+        expect(pagerController(tester).debugProxySlotCount, 4);
+        expect(
+          find.byType(ScheduleFlybyProxy, skipOffstage: false),
+          findsNWidgets(4),
+        );
 
-      await tester.pump(const Duration(milliseconds: 90));
-      final forwardMid = pagerPage(tester);
-      expect(forwardMid, greaterThan(0.5));
-      expect(forwardMid, lessThan(11.0));
+        await tester.pump(const Duration(milliseconds: 110));
+        final forwardMid = pagerPage(tester);
+        expect(forwardMid, greaterThan(1.0));
+        expect(forwardMid, lessThan(11.0));
 
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pumpAndSettle();
-      expect(pagerPage(tester), 11);
-      expect(model.scheduleState.week, 12);
+        await tester.pumpAndSettle();
+        expect(pagerPage(tester), 11);
+        expect(model.scheduleState.week, 12);
+        expect(pagerController(tester).debugProxySlotCount, 0);
 
-      // 2. 点击右下角“今”按钮跨多周回到本周（第 12 周 -> 第 1 周）
-      await tester.tap(find.text('今'));
-      await tester.pump();
-      expect(pagerPage(tester), 11);
-      expect(find.text('第 1 周'), findsOneWidget);
+        // 2. 点击右下角“今”按钮跨多周回到本周（第 12 周 -> 第 1 周）
+        await tester.tap(find.text('今'));
+        await tester.pump();
+        expect(pagerPage(tester), 11);
+        expect(find.text('第 1 周'), findsOneWidget);
+        expect(pagerController(tester).debugRealSlotCount, 2);
+        expect(pagerController(tester).debugProxySlotCount, 4);
 
-      await tester.pump(const Duration(milliseconds: 90));
-      final backMid = pagerPage(tester);
-      expect(backMid, greaterThan(0.0));
-      expect(backMid, lessThan(10.5));
+        await tester.pump(const Duration(milliseconds: 110));
+        final backMid = pagerPage(tester);
+        expect(backMid, greaterThan(0.0));
+        expect(backMid, lessThan(10.0));
 
-      await tester.pumpAndSettle();
-      expect(pagerPage(tester), 0);
-      expect(model.scheduleState.week, 1);
+        await tester.pumpAndSettle();
+        expect(pagerPage(tester), 0);
+        expect(model.scheduleState.week, 1);
+        expect(pagerController(tester).debugProxySlotCount, 0);
 
-      // 3. 反向跨多周（第 12 周 -> 第 2 周）与跨 2 周（第 2 周 -> 第 4 周）
-      model.scheduleState.goToWeek(12);
-      await tester.pumpAndSettle();
-      model.scheduleState.goToWeek(2);
-      await tester.pump();
-      expect(pagerPage(tester), 11);
-      expect(find.text('第 2 周'), findsOneWidget);
+        // 3. 飞掠中途手指接管拖拽：在屏掠过页原地升级为真实交互页，零异常
+        model.scheduleState.goToWeek(12);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(pagerController(tester).debugProxySlotCount, greaterThan(0));
+        final grab = await tester.startGesture(
+          tester.getCenter(find.byType(WeekPager)),
+          pointer: 21,
+        );
+        await grab.moveBy(const Offset(-40, 0));
+        await tester.pump();
+        expect(pagerController(tester).debugProxySlotCount, 0);
+        await grab.up();
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
 
-      await tester.pumpAndSettle();
-      expect(pagerPage(tester), 1);
-      expect(model.scheduleState.week, 2);
-
-      model.scheduleState.goToWeek(4);
-      await tester.pump();
-      expect(pagerPage(tester), 1);
-
-      await tester.pump(const Duration(milliseconds: 190));
-      expect(pagerPage(tester), 3);
-      expect(model.scheduleState.week, 4);
-    });
+        // 4. 高频连点下一周箭头：真实槽位硬封顶 ≤ 3
+        model.scheduleState.goToWeek(1);
+        await tester.pumpAndSettle();
+        final nextBtn = find.widgetWithIcon(
+          IconButton,
+          Icons.chevron_right_rounded,
+        );
+        for (var i = 0; i < 5; i++) {
+          await tester.tap(nextBtn);
+          await tester.pump(const Duration(milliseconds: 35));
+          expect(
+            pagerController(tester).debugRealSlotCount,
+            lessThanOrEqualTo(3),
+          );
+        }
+        await tester.pumpAndSettle();
+        expect(model.scheduleState.week, 6);
+      },
+    );
   });
 
   group('周次与内容分开通知（性能契约）', () {
@@ -1307,7 +1332,7 @@ void main() {
       expect(todayFab(tester).opacity, 0);
 
       // 翻页动画途中点击"今"打断回到本周
-      await tester.fling(find.byType(PageView), const Offset(-260, 0), 1200);
+      await tester.fling(find.byType(WeekPager), const Offset(-260, 0), 1200);
       await tester.pump(const Duration(milliseconds: 40));
       expect(find.text('第 2 周'), findsOneWidget);
       expect(model.scheduleState.week, 1);
@@ -1468,7 +1493,7 @@ void main() {
       expect(CourseBlock.debugBlockPlanSolveCountForTest, baseline + 1);
 
       // 预热句柄尚未完成时轻微拖动页面后松手回弹停回第 1 周。
-      await tester.drag(find.byType(PageView), const Offset(-20, 0));
+      await tester.drag(find.byType(WeekPager), const Offset(-20, 0));
       await tester.pumpAndSettle();
       expect(model.scheduleState.week, 1);
       expect(
@@ -1612,24 +1637,24 @@ void main() {
       CourseBlock.clearBlockPlanCacheForTest();
       await tester.pumpWidget(wrap(SchedulePage(model: model)));
       await tester.pump();
-      // 冷启动首帧未启用邻周预缓存，仅构建第 1 周。
+      // 冷启动首帧未启用邻周预挂，仅构建第 1 周。
       expect(
-        tester.widget<PageView>(find.byType(PageView)).allowImplicitScrolling,
+        tester.widget<WeekPager>(find.byType(WeekPager)).neighborPreloadEnabled,
         isFalse,
       );
 
-      // 等待空闲预热完成后，自动启用相邻 1 周预缓存且第 2 周已挂载在 cacheExtent 中。
+      // 等待空闲预热完成后，自动启用相邻 1 周预挂且第 2 周已错峰挂载在离屏槽位中。
       for (var i = 0; i < 10; i++) {
         await tester.pump(const Duration(milliseconds: 50));
       }
       expect(
-        tester.widget<PageView>(find.byType(PageView)).allowImplicitScrolling,
+        tester.widget<WeekPager>(find.byType(WeekPager)).neighborPreloadEnabled,
         isTrue,
       );
       expect(
         find.text('信号与系统分析', skipOffstage: false),
         findsOneWidget,
-        reason: '第 2 周已提前挂载在 PageView cacheExtent 中，翻周第 1 像素零同步建周',
+        reason: '第 2 周已提前挂载在 WeekPager 离屏槽位中，翻周第 1 像素零同步建周',
       );
 
       // 翻到第 2 周：冲突课、考试卡、交错叠卡 100% 命中缓存（0 新增 solve）。
