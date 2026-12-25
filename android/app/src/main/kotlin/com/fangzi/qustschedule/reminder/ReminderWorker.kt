@@ -1,9 +1,7 @@
 package com.fangzi.qustschedule.reminder
 
 import android.content.BroadcastReceiver
-import android.util.Log
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import com.fangzi.qustschedule.common.SingleThreadWorker
 
 /**
  * 提醒模块共用的后台单线程执行器。
@@ -14,14 +12,10 @@ import java.util.concurrent.Executors
  */
 internal object ReminderWorker {
 
-    private const val TAG = "ReminderWorker"
-
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "qust-reminder-worker")
-    }
+    private val worker = SingleThreadWorker("qust-reminder-worker", "ReminderWorker")
 
     fun execute(task: Runnable) {
-        executor.execute(task)
+        worker.execute(task)
     }
 
     /**
@@ -33,20 +27,6 @@ internal object ReminderWorker {
         tag: String,
         block: () -> Unit,
     ) {
-        val pending = receiver.goAsync()
-        try {
-            executor.execute {
-                try {
-                    block()
-                } catch (error: Throwable) {
-                    Log.e(tag, "async broadcast failed", error)
-                } finally {
-                    pending.finish()
-                }
-            }
-        } catch (error: Throwable) {
-            Log.e(TAG, "failed to enqueue broadcast task for $tag", error)
-            pending.finish()
-        }
+        worker.runBroadcastAsync(receiver, tag, block)
     }
 }

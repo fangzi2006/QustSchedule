@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 
 import '../src/app_model.dart';
 import '../src/timetable.dart';
+import '../widgets/app_bottom_sheet.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/tactile_button.dart';
 import '../widgets/time_wheel_picker.dart';
@@ -138,26 +139,14 @@ class _TimetableEditPageState extends State<TimetableEditPage> {
     _confirmingLeave = true;
     var popped = false;
     try {
-      final leave = await showDialog<bool>(
+      final leave = await showAppConfirmDialog(
         context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('放弃修改？'),
-          content: Text(_isNew ? '这张作息表还没保存，离开后不会创建。' : '这张作息表有未保存的改动，离开后会丢失。'),
-          actions: <Widget>[
-            TactileActionButton(
-              variant: TactileActionVariant.text,
-              onPressed: () => Navigator.of(context).pop(false),
-              label: const Text('继续编辑'),
-            ),
-            TactileActionButton(
-              variant: TactileActionVariant.filled,
-              onPressed: () => Navigator.of(context).pop(true),
-              label: const Text('放弃'),
-            ),
-          ],
-        ),
+        title: '放弃修改？',
+        content: _isNew ? '这张作息表还没保存，离开后不会创建。' : '这张作息表有未保存的改动，离开后会丢失。',
+        cancelLabel: '继续编辑',
+        confirmLabel: '放弃',
       );
-      if (leave == true && mounted) {
+      if (leave && mounted) {
         popped = true;
         Navigator.of(context).pop();
       }
@@ -566,26 +555,13 @@ class _TimetableEditPageState extends State<TimetableEditPage> {
   Future<void> _delete() async {
     final draft = _draft;
     if (draft == null || _isNew) return;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppConfirmDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('删除作息表'),
-        content: Text('「${draft.name}」将被删除。'),
-        actions: <Widget>[
-          TactileActionButton(
-            variant: TactileActionVariant.text,
-            onPressed: () => Navigator.of(context).pop(false),
-            label: const Text('取消'),
-          ),
-          TactileActionButton(
-            variant: TactileActionVariant.filled,
-            onPressed: () => Navigator.of(context).pop(true),
-            label: const Text('删除'),
-          ),
-        ],
-      ),
+      title: '删除作息表',
+      content: '「${draft.name}」将被删除。',
+      confirmLabel: '删除',
     );
-    if (!mounted || confirmed != true) return;
+    if (!mounted || !confirmed) return;
     await model.prefs.deleteTimetable(draft.id);
     if (mounted) {
       setState(() => _dirty = false);

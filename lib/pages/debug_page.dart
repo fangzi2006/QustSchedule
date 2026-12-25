@@ -742,26 +742,12 @@ Future<void> _runDebugAction(
   (String title, String content)? confirm,
 }) async {
   if (confirm != null) {
-    final ok = await showDialog<bool>(
+    final ok = await showAppConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(confirm.$1),
-        content: Text(confirm.$2),
-        actions: <Widget>[
-          TactileActionButton(
-            variant: TactileActionVariant.text,
-            onPressed: () => Navigator.of(ctx).pop(false),
-            label: const Text('取消'),
-          ),
-          TactileActionButton(
-            variant: TactileActionVariant.filled,
-            onPressed: () => Navigator.of(ctx).pop(true),
-            label: const Text('确认'),
-          ),
-        ],
-      ),
+      title: confirm.$1,
+      content: confirm.$2,
     );
-    if (ok != true) return;
+    if (!ok) return;
   }
   try {
     await action();

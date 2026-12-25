@@ -39,6 +39,7 @@ import 'interaction_scope.dart'
         MenuDragHandoff,
         PageInteractionController,
         PageInteractionScope;
+import 'motion_primitives.dart' show MutableDoubleAnimation, rubberBandDelta;
 
 /// 当菜单触发按钮被点击或按住下拉展开时的回调。
 ///
@@ -402,36 +403,6 @@ class _TactileMotionEngine extends ChangeNotifier {
   }
 }
 
-/// 轻量可变标量 [Animation]：供 [FadeTransition] 直驱 `RenderAnimatedOpacity`，零 rebuild。
-class _MutableValueAnimation extends Animation<double>
-    with AnimationLocalListenersMixin, AnimationLocalStatusListenersMixin {
-  _MutableValueAnimation(this._value);
-
-  double _value;
-
-  @override
-  double get value => _value;
-
-  set value(double next) {
-    if (_value == next) return;
-    _value = next;
-    notifyListeners();
-  }
-
-  @override
-  AnimationStatus get status {
-    if (_value >= 1.0) return AnimationStatus.completed;
-    if (_value <= 0.0) return AnimationStatus.dismissed;
-    return AnimationStatus.forward;
-  }
-
-  @override
-  void didRegisterListener() {}
-
-  @override
-  void didUnregisterListener() {}
-}
-
 class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     with SingleTickerProviderStateMixin {
   static const double _kMorphFadeEnd = 0.32;
@@ -445,7 +416,7 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
   // 菜单触发器专属状态（非菜单普通按钮全为 null，0 分配、0 监听）。
   MenuAnchorHandle? _anchorHandle;
   bool _ownsAnchorHandle = false;
-  _MutableValueAnimation? _morphOpacityAnim;
+  MutableDoubleAnimation? _morphOpacityAnim;
   double _morphProgress = 0.0;
   bool _morphSyncScheduled = false;
   PageInteractionController? _pageInteraction;
@@ -500,7 +471,7 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
   }
 
   void _attachMenuTriggerResources() {
-    _morphOpacityAnim ??= _MutableValueAnimation(1.0);
+    _morphOpacityAnim ??= MutableDoubleAnimation(1.0);
     final external = widget.menuAnchorHandle;
     if (external != null) {
       _anchorHandle = external;
@@ -743,11 +714,6 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
     super.dispose();
   }
 
-  static double _rubberDelta(double delta, double maxPull) {
-    if (delta == 0) return 0;
-    return delta.sign * maxPull * (1.0 - math.exp(-delta.abs() / 36.0));
-  }
-
   void _onArenaRejected(int pointer) {
     if (_pointer == pointer && !_dragOpenedMenu) {
       _cancelPointer();
@@ -825,7 +791,7 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
       return;
     }
     _motion.setDragDirect(
-      Offset(_rubberDelta(delta.dx, 6.0), _rubberDelta(delta.dy, 7.0)),
+      Offset(rubberBandDelta(delta.dx, 6.0), rubberBandDelta(delta.dy, 7.0)),
     );
     if (_hasMenuTrigger &&
         !_dragOpenedMenu &&
@@ -919,7 +885,7 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
         ? _TactileSurfaceScopeInherited.maybeOf(context)
         : null;
     final morphOpacityAnim = hasMenuTrigger
-        ? (_morphOpacityAnim ??= _MutableValueAnimation(1.0))
+        ? (_morphOpacityAnim ??= MutableDoubleAnimation(1.0))
         : null;
 
     if (coordinator != null) {

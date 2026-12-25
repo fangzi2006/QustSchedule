@@ -25,6 +25,7 @@ import '../src/term_calendar.dart' show formatIsoDate;
 import '../src/timetable.dart' show formatMonthDayDate;
 import '../src/widget_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_bottom_sheet.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/calibrate_sheet.dart';
 import '../widgets/floating_dock.dart';
@@ -303,26 +304,13 @@ class _SettingsPageState extends State<SettingsPage> {
     if (_accountActionRunning) return;
     _accountActionRunning = true;
     try {
-      final confirmed = await showDialog<bool>(
+      final confirmed = await showAppConfirmDialog(
         context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('退出登录？'),
-          content: const Text('会清除当前会话与保存的学号密码，下次需要重新输入。'),
-          actions: <Widget>[
-            TactileActionButton(
-              variant: TactileActionVariant.text,
-              onPressed: () => Navigator.of(context).pop(false),
-              label: const Text('取消'),
-            ),
-            TactileActionButton(
-              variant: TactileActionVariant.filled,
-              onPressed: () => Navigator.of(context).pop(true),
-              label: const Text('退出'),
-            ),
-          ],
-        ),
+        title: '退出登录？',
+        content: '会清除当前会话与保存的学号密码，下次需要重新输入。',
+        confirmLabel: '退出',
       );
-      if (confirmed == true) {
+      if (confirmed) {
         await model.signOut();
         unawaited(reminders?.cancelAll());
         unawaited(desktopWidgets?.syncNow());

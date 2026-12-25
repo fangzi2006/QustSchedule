@@ -164,7 +164,7 @@ class _OverlapCourseRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final color = item.isExam
-        ? const CourseColor(Color(0xFFFFF1E6), Color(0xFF9A3412))
+        ? CoursePalette.exam
         : CoursePalette.of(item.name);
     final subtitleParts = <String>[
       if (item.isExam) ...<String>[

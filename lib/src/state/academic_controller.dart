@@ -2,7 +2,6 @@
 library;
 
 import 'dart:async';
-import 'dart:io' show SocketException;
 
 import 'package:flutter/foundation.dart';
 import 'package:zf_academic/zf_academic.dart';
@@ -573,9 +572,12 @@ class AcademicController extends ChangeNotifier {
       }
     } catch (e) {
       if (!silentAutoSync && isStillValid()) {
-        final needsRelogin = _isReloginRequiredError(e);
+        final needsRelogin = HintNoticeController.isReloginRequired(e);
         if (needsRelogin) _academicNeedsRelogin = true;
-        final errMsg = _describeAcademicError(e);
+        final errMsg = HintNoticeController.describeError(
+          e,
+          fallback: '学业数据加载失败，请重试',
+        );
         _academicError = errMsg;
         if (startedUiLoading) {
           _academicLoading = false;
@@ -669,8 +671,11 @@ class AcademicController extends ChangeNotifier {
         captchaCanceled = true;
         return;
       }
-      if (_isReloginRequiredError(err)) needsRelogin = true;
-      error ??= _describeAcademicError(err);
+      if (HintNoticeController.isReloginRequired(err)) needsRelogin = true;
+      error ??= HintNoticeController.describeError(
+        err,
+        fallback: '学业数据加载失败，请重试',
+      );
     }
 
     if (examRes is List<ExamItem>) {
@@ -790,34 +795,6 @@ class AcademicController extends ChangeNotifier {
       return '成绩有更新';
     }
     return null;
-  }
-
-  static bool _isReloginRequiredError(dynamic err) =>
-      err is AcademicError &&
-      (err.code == ErrorCode.sessionExpired ||
-          err.code == ErrorCode.invalidCredentials);
-
-  /// 归一化学业数据加载错误，与课表页共享 [HintNoticeController.humanizeError] 口径。
-  static String _describeAcademicError(dynamic err) {
-    if (err is AcademicError) {
-      return HintNoticeController.humanizeError(err);
-    }
-    if (err is TimeoutException) {
-      return '网络请求超时，请检查网络后重试';
-    }
-    if (err is SocketException) {
-      return '无法连接教务网，请检查网络或连接校园网后重试';
-    }
-    final errStr = err.toString();
-    if (errStr.contains('SocketException') ||
-        errStr.contains('Connection refused') ||
-        errStr.contains('Network is unreachable')) {
-      return '无法连接教务网，请检查网络或连接校园网后重试';
-    }
-    if (errStr.contains('TimeoutException') || errStr.contains('timed out')) {
-      return '网络请求超时，请检查网络后重试';
-    }
-    return '学业数据加载失败，请重试';
   }
 
   @override

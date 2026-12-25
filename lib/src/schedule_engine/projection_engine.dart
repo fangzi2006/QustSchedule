@@ -836,14 +836,8 @@ DayPreviewSummary projectDayPreview({
   required DateTime date,
   required int maxWeek,
 }) {
-  final startMonday = mondayOf(termStart);
-  final startUtc = DateTime.utc(
-    startMonday.year,
-    startMonday.month,
-    startMonday.day,
-  );
   final dateUtc = DateTime.utc(date.year, date.month, date.day);
-  final w = _weekOfUtc(startUtc, dateUtc);
+  final w = strictWeekOf(termStart, dateUtc) ?? 0;
   if (w < 1 || w > maxWeek) {
     return DayPreviewSummary(
       dateIso: formatIsoDate(dateUtc),

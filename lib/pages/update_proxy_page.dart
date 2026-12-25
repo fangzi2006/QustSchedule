@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import '../src/app_model.dart';
 import '../src/updater/update_models.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_bottom_sheet.dart';
 import '../widgets/app_snack_bar.dart';
 import '../widgets/section_title.dart';
 import '../widgets/tactile_button.dart';
@@ -85,27 +86,14 @@ class _UpdateProxyPageState extends State<UpdateProxyPage> {
   }
 
   Future<void> _removeProxy(BuildContext context, String url) async {
-    final confirm = await showDialog<bool>(
+    final confirm = await showAppConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('删除代理'),
-        content: Text('确定要删除加速代理「$url」吗？'),
-        actions: [
-          TactileActionButton(
-            variant: TactileActionVariant.text,
-            onPressed: () => Navigator.of(ctx).pop(false),
-            label: const Text('取消'),
-          ),
-          TactileActionButton(
-            variant: TactileActionVariant.filled,
-            onPressed: () => Navigator.of(ctx).pop(true),
-            label: const Text('删除'),
-          ),
-        ],
-      ),
+      title: '删除代理',
+      content: '确定要删除加速代理「$url」吗？',
+      confirmLabel: '删除',
     );
 
-    if (confirm == true) {
+    if (confirm) {
       await widget.model.prefs.removeCustomUpdateProxy(url);
       if (!mounted) return;
       setState(() {

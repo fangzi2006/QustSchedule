@@ -674,39 +674,58 @@ class AppModel {
   Future<void> refresh() =>
       _loadSchedule(background: true, silentAutoSync: false);
 
-  /// 用户在脏同步熔断后显式确认「强制应用本次同步」。
-  Future<void> applyBlockedSync() async {
-    final blocked = scheduleState.blockedSyncSchedule;
-    if (_disposed || blocked == null) return;
-    final epoch = session.authEpoch;
-    final prevSchedule = scheduleState.schedule;
+  /// 统一将已获取的教务课表合入主课表、学业上下文与变更层（供正常同步与脏同步强应用共用）。
+  Future<({bool committed, SyncReconcileResult? reconcile})>
+  _commitFetchedSchedule({
+    required Schedule fetched,
+    required Schedule? previous,
+    required bool resetToToday,
+    required bool Function() isStillValid,
+    bool resetToTodayOnCommit = false,
+  }) async {
+    SyncReconcileResult? reconcile;
     var committed = false;
     await scheduleState.runOverlayBatch(
       () async {
         scheduleState.clearBlockedSync(notify: false);
         scheduleState.applyFetchedSchedule(
-          blocked,
+          fetched,
           baseUrl: session.schoolBaseUrl,
-          resetToTodayIfNeeded: scheduleState.termId != blocked.termId,
+          resetToTodayIfNeeded: resetToToday,
           notify: false,
         );
         academic.syncScheduleContext(
-          termId: blocked.termId,
+          termId: fetched.termId,
           terms: scheduleState.terms,
         );
-        await _syncOverlayBucket(blocked.termId);
-        if (_disposed || epoch != session.authEpoch) return;
-        await scheduleOverlay.reconcileSync(
-          previous: prevSchedule,
-          fetched: blocked,
+        await _syncOverlayBucket(fetched.termId);
+        if (!isStillValid()) return;
+        reconcile = await scheduleOverlay.reconcileSync(
+          previous: previous,
+          fetched: fetched,
           maxWeek: scheduleState.maxWeek,
         );
-        if (_disposed || epoch != session.authEpoch) return;
+        if (!isStillValid()) return;
         committed = true;
       },
-      shouldCommit: () => committed && !_disposed && epoch == session.authEpoch,
+      shouldCommit: () => committed && isStillValid(),
+      resetToTodayOnCommit: resetToTodayOnCommit,
     );
-    if (!committed || _disposed || epoch != session.authEpoch) return;
+    return (committed: committed && isStillValid(), reconcile: reconcile);
+  }
+
+  /// 用户在脏同步熔断后显式确认「强制应用本次同步」。
+  Future<void> applyBlockedSync() async {
+    final blocked = scheduleState.blockedSyncSchedule;
+    if (_disposed || blocked == null) return;
+    final epoch = session.authEpoch;
+    final result = await _commitFetchedSchedule(
+      fetched: blocked,
+      previous: scheduleState.schedule,
+      resetToToday: scheduleState.termId != blocked.termId,
+      isStillValid: () => !_disposed && epoch == session.authEpoch,
+    );
+    if (!result.committed) return;
     hints.showHint(
       '已强制应用教务课表',
       clearAfter: const Duration(milliseconds: 1800),
@@ -769,59 +788,27 @@ class AppModel {
         return true;
       }
 
-      SyncReconcileResult? reconcile;
-      var committed = false;
       final resetToToday = !hasData || scheduleState.termId != fetched.termId;
-      await scheduleState.runOverlayBatch(
-        () async {
-          scheduleState.clearBlockedSync(notify: false);
-          scheduleState.applyFetchedSchedule(
-            fetched,
-            baseUrl: session.schoolBaseUrl,
-            resetToTodayIfNeeded: resetToToday,
-            notify: false,
-          );
-          academic.syncScheduleContext(
-            termId: fetched.termId,
-            terms: scheduleState.terms,
-          );
-          await _syncOverlayBucket(fetched.termId);
-          if (_disposed ||
-              epoch != session.authEpoch ||
-              scheduleState.scheduleLoad != loadFuture) {
-            return;
-          }
-          reconcile = await scheduleOverlay.reconcileSync(
-            previous: prevSchedule,
-            fetched: fetched,
-            maxWeek: scheduleState.maxWeek,
-          );
-          if (_disposed ||
-              epoch != session.authEpoch ||
-              scheduleState.scheduleLoad != loadFuture) {
-            return;
-          }
-          committed = true;
-        },
-        shouldCommit: () =>
-            committed &&
+      final commitResult = await _commitFetchedSchedule(
+        fetched: fetched,
+        previous: prevSchedule,
+        resetToToday: resetToToday,
+        resetToTodayOnCommit: resetToToday,
+        isStillValid: () =>
             !_disposed &&
             epoch == session.authEpoch &&
             scheduleState.scheduleLoad == loadFuture,
-        resetToTodayOnCommit: resetToToday,
       );
-      if (!committed ||
-          _disposed ||
-          epoch != session.authEpoch ||
-          scheduleState.scheduleLoad != loadFuture) {
+      if (!commitResult.committed) {
         return false;
       }
+      final reconcile = commitResult.reconcile;
 
       scheduleState.setRefreshing(false);
       _setStatus(AppStatus.ready);
-      if (reconcile != null && reconcile!.newConflicts.isNotEmpty) {
+      if (reconcile != null && reconcile.newConflicts.isNotEmpty) {
         hints.showHint(
-          '教务有 ${reconcile!.newConflicts.length} 项变动与你的修改冲突，点右上角菜单查看',
+          '教务有 ${reconcile.newConflicts.length} 项变动与你的修改冲突，点右上角菜单查看',
           error: true,
           clearAfter: const Duration(seconds: 4),
           scope: HintScope.schedule,
@@ -859,9 +846,9 @@ class AppModel {
       if (canceledFromSilent) {
         return false;
       }
-      final bool isAuthRecoveryFailure =
-          error.code == ErrorCode.sessionExpired ||
-          error.code == ErrorCode.invalidCredentials;
+      final bool isAuthRecoveryFailure = HintNoticeController.isReloginRequired(
+        error,
+      );
       if (!silent ||
           _status == AppStatus.signingIn ||
           _status == AppStatus.needCaptcha ||
@@ -891,7 +878,7 @@ class AppModel {
         _fail(error);
       } else {
         hints.showHint(
-          '更新失败：$error',
+          '更新失败：${HintNoticeController.describeError(error)}',
           error: true,
           clearAfter: const Duration(seconds: 3),
           scope: HintScope.schedule,

@@ -1,10 +1,9 @@
 /// 胶囊刻度滑块轨道与默认值归位触觉反馈工具（供外观抽屉与桌面小组件设置页复用）。
 library;
 
-import 'dart:async';
-
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+
+import 'motion_primitives.dart' show triggerSelectionHaptic;
 
 /// 滑块刚刚进入默认值附近时在移动端给一次轻触震动反馈（桌面端静默）。
 void maybeSliderDefaultHaptic(
@@ -13,16 +12,45 @@ void maybeSliderDefaultHaptic(
   required bool wasAtDefault,
 }) {
   if (!atDefault || wasAtDefault) return;
-  switch (Theme.of(context).platform) {
-    case TargetPlatform.android:
-    case TargetPlatform.iOS:
-      unawaited(HapticFeedback.selectionClick());
-    case TargetPlatform.fuchsia:
-    case TargetPlatform.linux:
-    case TargetPlatform.macOS:
-    case TargetPlatform.windows:
-      break;
-  }
+  triggerSelectionHaptic(platform: Theme.of(context).platform);
+}
+
+/// 构造统一的胶囊刻度滑块主题（供外观抽屉与小组件设置页共享）。
+SliderThemeData buildTickedSliderTheme(
+  BuildContext context, {
+  required int divisions,
+  required double tickFraction,
+  required Color activeTrackColor,
+  required Color idleTrackColor,
+  required Color activeTickColor,
+  required Color idleTickColor,
+  required Color activeDefaultColor,
+  required Color idleDefaultColor,
+  double overlayRadius = 18,
+  double tickRadius = 1.5,
+}) {
+  return SliderTheme.of(context).copyWith(
+    trackHeight: 10,
+    thumbShape: const RoundSliderThumbShape(
+      enabledThumbRadius: 10,
+      elevation: 2,
+      pressedElevation: 4,
+    ),
+    overlayShape: RoundSliderOverlayShape(overlayRadius: overlayRadius),
+    // 统一在轨道里绘制刻度与默认靶点，使默认位置可直接替换为圆环而非叠在圆点上。
+    tickMarkShape: SliderTickMarkShape.noTickMark,
+    trackShape: TickedSliderTrackShape(
+      divisions: divisions,
+      tickFraction: tickFraction,
+      activeTrackColor: activeTrackColor,
+      idleTrackColor: idleTrackColor,
+      activeTickColor: activeTickColor,
+      idleTickColor: idleTickColor,
+      activeDefaultColor: activeDefaultColor,
+      idleDefaultColor: idleDefaultColor,
+      tickRadius: tickRadius,
+    ),
+  );
 }
 
 /// 胶囊轨道 + 与圆形滑柄中心严格对齐的刻度点与默认值圆环靶点。

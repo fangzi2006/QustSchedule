@@ -13,21 +13,14 @@
 ///    零模块级可变单例；[FloatingDockMetrics] 基于 [InheritedNotifier] 响应式订阅。
 library;
 
-import 'dart:async' show unawaited;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
-    show
-        TargetPlatform,
-        ValueListenable,
-        defaultTargetPlatform,
-        listEquals,
-        visibleForTesting;
+    show ValueListenable, listEquals, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart'
     show SpringDescription, SpringSimulation, Tolerance;
 import 'package:flutter/scheduler.dart' show Ticker, TickerProvider;
-import 'package:flutter/services.dart' show HapticFeedback;
 
 import '../src/route_settled.dart'
     show
@@ -42,6 +35,7 @@ import 'interaction_scope.dart'
         DockRegionScope,
         PageInteractionController,
         PageInteractionScope;
+import 'motion_primitives.dart' show rubberBandDelta, triggerSelectionHaptic;
 
 @immutable
 class FloatingDockItem {
@@ -372,12 +366,7 @@ class FloatingDockState extends State<FloatingDock>
     (_dragging || _pressed) ? 1.0 : (_hovering ? 0.25 : 0.0),
   );
 
-  void _hapticTick() {
-    if (defaultTargetPlatform == TargetPlatform.android ||
-        defaultTargetPlatform == TargetPlatform.iOS) {
-      unawaited(HapticFeedback.selectionClick());
-    }
-  }
+  void _hapticTick() => triggerSelectionHaptic();
 
   void animateToIndex(int target) {
     if (target < 0 || target >= widget.items.length) return;
@@ -1059,9 +1048,7 @@ class _DockPhysicsEngine extends ChangeNotifier {
     final over = rawDragX < 0
         ? rawDragX
         : (rawDragX > _dockWidth ? rawDragX - _dockWidth : 0.0);
-    _edge.jumpTo(
-      over == 0 ? 0.0 : over.sign * 10.0 * (1.0 - math.exp(-over.abs() / 60.0)),
-    );
+    _edge.jumpTo(rubberBandDelta(over, 10.0, resistance: 60.0));
     _syncShellTransform();
   }
 

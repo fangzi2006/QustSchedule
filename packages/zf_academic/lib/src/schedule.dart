@@ -165,7 +165,6 @@ List<int> tryParseWeeks(String value) {
       .replaceAll(_weekDashRe, '-')
       .replaceAll('第', '')
       .replaceAll(_weekAllRe, '周')
-      .replaceAll('(周)', '周')
       .replaceAll(_weekBracketsRe, '');
   final result = <int>{};
   for (final match in _weekTokenRe.allMatches(normalized)) {

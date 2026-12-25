@@ -28,6 +28,12 @@ class CourseColor {
 class CoursePalette {
   const CoursePalette._();
 
+  /// 考试语义配色（暖橙浅底 + 深褐橙文字，周课表卡片、飞掠代理与叠卡抽屉共用）。
+  static const CourseColor exam = CourseColor(
+    Color(0xFFFFF1E6),
+    Color(0xFF9A3412),
+  );
+
   /// 9 组色相。改动颜色时保持"底浅字深"这一条，否则文字会糊。
   static const List<CourseColor> colors = <CourseColor>[
     CourseColor(Color(0xFFE6F1FB), Color(0xFF0C447C)), // 蓝

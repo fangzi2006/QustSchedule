@@ -3,8 +3,7 @@ package com.fangzi.qustschedule.widget
 import android.app.Activity
 import android.appwidget.AppWidgetManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
+import com.fangzi.qustschedule.common.BaseMethodBridge
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -15,31 +14,18 @@ import io.flutter.plugin.common.MethodChannel
 class WidgetBridge(
     private val activity: Activity,
     messenger: BinaryMessenger,
-) : MethodChannel.MethodCallHandler {
+) : BaseMethodBridge(activity, messenger, CHANNEL) {
 
-    private val channel = MethodChannel(messenger, CHANNEL)
-    private val mainHandler = Handler(Looper.getMainLooper())
-    @Volatile
-    private var disposed = false
-
-    fun attach() {
-        disposed = false
-        channel.setMethodCallHandler(this)
+    override fun attach() {
+        super.attach()
         activeBridge = this
     }
 
-    fun dispose() {
-        disposed = true
+    override fun dispose() {
         if (activeBridge === this) {
             activeBridge = null
         }
-        channel.setMethodCallHandler(null)
-    }
-
-    private fun postReply(block: () -> Unit) {
-        mainHandler.post {
-            if (!disposed) block()
-        }
+        super.dispose()
     }
 
     private fun sendPinnedCountsChanged(counts: Map<String, Int>) {
@@ -56,7 +42,6 @@ class WidgetBridge(
         when (call.method) {
             "syncSnapshot" -> {
                 val payload = call.argument<Any>("payload") as? String ?: ""
-                val appContext = activity.applicationContext
                 WidgetWorker.execute {
                     try {
                         val previous = WidgetStore.loadSnapshot(appContext)
@@ -72,7 +57,6 @@ class WidgetBridge(
             }
 
             "clearSnapshot" -> {
-                val appContext = activity.applicationContext
                 WidgetWorker.execute {
                     try {
                         WidgetStore.clear(appContext)
@@ -90,7 +74,6 @@ class WidgetBridge(
             }
 
             "getPinnedCounts" -> {
-                val appContext = activity.applicationContext
                 WidgetWorker.execute {
                     try {
                         val counts = WidgetCoordinator.getPinnedCounts(appContext)

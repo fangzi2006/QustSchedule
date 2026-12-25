@@ -47,10 +47,6 @@ final RegExp _zfProbeHintRe = RegExp(
   r'login_getPublicKey|xtgl/|教学管理信息服务平台',
   caseSensitive: false,
 );
-final RegExp _titleRe = RegExp(
-  r'<title[^>]*>([\s\S]*?)</title>',
-  caseSensitive: false,
-);
 final RegExp _hexOnlyRe = RegExp(r'^[0-9a-f]+$', caseSensitive: false);
 final RegExp _base64ShapeRe = RegExp(r'^[A-Za-z0-9+/]+=*$');
 final RegExp _controlCharsRe = RegExp(r'[\u0000-\u001f\u007f]');
@@ -140,23 +136,6 @@ String _messageElementText(String html, {List<TagMatch>? tags}) {
           _messageClasses.any((token) => hasClass(element.attrs, token)))
       .map((element) => textOf(html, element))
       .join(' ');
-}
-
-String _jsonMessageField(String html) {
-  try {
-    final parsed = jsonDecode(html);
-    if (parsed is Map) {
-      for (final key in const ['message', 'msg', 'msgContent', 'error']) {
-        final value = parsed[key];
-        if (value is String && value.trim().isNotEmpty && value != 'null') {
-          return value.trim();
-        }
-      }
-    }
-  } catch (_) {
-    // 不是 JSON，按空处理
-  }
-  return '';
 }
 
 /// 读页面里的密码加密开关（`mmsfjm`）。对齐 SDK 的口径：取**所有** `input[name=mmsfjm]`
@@ -961,7 +940,7 @@ class ZhengfangClient {
       'csrftoken': hidden['csrftoken'] != null,
       'mmsfjm': encryption ?? '(无此标记，按明文)',
       'hiddenKeys': (hidden.keys.toList()..sort()).join(','),
-      'title': _titleRe.firstMatch(page.body)?.group(1)?.trim() ?? '',
+      'title': extractHtmlTitle(page.body) ?? '',
       'hasForm': pageTags.any((element) => element.tag == 'form'),
     });
 
@@ -1239,7 +1218,7 @@ class ZhengfangClient {
   }
 
   LoginFailure? _classifyLoginFailure(String html, {List<TagMatch>? tags}) {
-    final jsonMessage = _jsonMessageField(html);
+    final jsonMessage = jsonMessageFromDecoded(tryDecodeJsonBody(html).value);
     final alerts =
         _alertRe.allMatches(html).map((match) => match.group(1) ?? '').toList();
     final messages = <String>[

@@ -655,26 +655,16 @@ class _SliderRow extends StatelessWidget {
         SizedBox(
           height: 32,
           child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: 10,
-              thumbShape: const RoundSliderThumbShape(
-                enabledThumbRadius: 10,
-                elevation: 2,
-                pressedElevation: 4,
-              ),
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
-              // 统一在轨道里绘制刻度与默认靶点，使默认位置可直接替换为圆环而非叠在圆点上。
-              tickMarkShape: SliderTickMarkShape.noTickMark,
-              trackShape: TickedSliderTrackShape(
-                divisions: divisions,
-                tickFraction: fraction,
-                activeTrackColor: activeTrack,
-                idleTrackColor: scheme.secondaryContainer,
-                activeTickColor: activeTick,
-                idleTickColor: idleTick,
-                activeDefaultColor: activeDef,
-                idleDefaultColor: idleDef,
-              ),
+            data: buildTickedSliderTheme(
+              context,
+              divisions: divisions,
+              tickFraction: fraction,
+              activeTrackColor: activeTrack,
+              idleTrackColor: scheme.secondaryContainer,
+              activeTickColor: activeTick,
+              idleTickColor: idleTick,
+              activeDefaultColor: activeDef,
+              idleDefaultColor: idleDef,
             ),
             child: Slider(
               value: value.clamp(min, max),

@@ -7,6 +7,8 @@
 /// 只做"读"：绝不执行学校页面的 JavaScript。
 library;
 
+import 'util.dart' show firstOf;
+
 /// 一个起始标签的扫描结果。
 class TagMatch {
   /// 小写标签名。
@@ -49,14 +51,6 @@ const Set<String> _voidTags = <String>{
   'track',
   'wbr',
 };
-
-/// 取第一个元素，空则 null（dart:core 没有 firstOrNull）。
-T? _firstOrNull<T>(Iterable<T> items) {
-  for (final item in items) {
-    return item;
-  }
-  return null;
-}
 
 final RegExp _attrPattern = RegExp(
   r"([^\s\x22'<>/=]+)(?:\s*=\s*(?:\x22([^\x22]*)\x22|'([^']*)'|([^\s\x22'<>`=]+)))?",
@@ -114,7 +108,7 @@ int closingIndex(String html, TagMatch element) {
   if (isVoid(target) || element.raw.endsWith('/>')) return -1;
   if (target == 'script' || target == 'style') {
     final pattern = target == 'script' ? _scriptCloseRe : _styleCloseRe;
-    final found = _firstOrNull(pattern.allMatches(html, element.endOfStartTag));
+    final found = firstOf(pattern.allMatches(html, element.endOfStartTag));
     return found == null ? -1 : found.start;
   }
 
@@ -265,7 +259,7 @@ Map<String, String> formValues(String scope) {
       final inner = innerOf(scope, element);
       final options =
           allTags(inner).where((node) => node.tag == 'option').toList();
-      final chosen = _firstOrNull(
+      final chosen = firstOf(
               options.where((node) => node.attrs.containsKey('selected'))) ??
           (options.isNotEmpty ? options.first : null);
       if (chosen != null) {
@@ -295,7 +289,7 @@ Map<String, String> hiddenFields(String html, {List<TagMatch>? tags}) {
 
 TagMatch? findById(String html, String id) {
   final lower = id.toLowerCase();
-  return _firstOrNull(allTags(html)
+  return firstOf(allTags(html)
       .where((element) => (element.attrs['id'] ?? '').toLowerCase() == lower));
 }
 
@@ -359,11 +353,10 @@ LoginForm? loginForm(String html, {List<TagMatch>? tags}) {
       _hasPasswordInputInTags(innerTags);
   bool containsExecution(List<TagMatch> innerTags) => innerTags.any((element) =>
       element.tag == 'input' && element.attrs['name'] == 'execution');
-  final chosen = _firstOrNull(parsed.where((entry) =>
+  final chosen = firstOf(parsed.where((entry) =>
           containsExecution(entry.innerTags) &&
           containsPassword(entry.innerTags))) ??
-      _firstOrNull(
-          parsed.where((entry) => containsPassword(entry.innerTags))) ??
+      firstOf(parsed.where((entry) => containsPassword(entry.innerTags))) ??
       parsed.first;
   return LoginForm(attrs: chosen.form.attrs, inner: chosen.inner);
 }
@@ -397,13 +390,13 @@ CaptchaScan detectCaptcha(
   final scope = form == null ? html : form.inner;
   final wanted = fieldNames.map((name) => name.toLowerCase()).toSet();
   final scopeTags = form == null && tags != null ? tags : allTags(scope);
-  final field = _firstOrNull(scopeTags.where((element) {
+  final field = firstOf(scopeTags.where((element) {
     final name = element.attrs['name'] ?? '';
     return element.tag == 'input' &&
         wanted.contains(name.toLowerCase()) &&
         !element.attrs.containsKey('disabled');
   }));
-  final image = _firstOrNull(scopeTags.where((element) {
+  final image = firstOf(scopeTags.where((element) {
     final id = element.attrs['id'] ?? '';
     final src = element.attrs['src'] ?? '';
     return element.tag == 'img' &&
@@ -503,7 +496,7 @@ Identity identity(String html, {List<TagMatch>? tags}) {
   ];
   var studentName = '';
   for (final predicate in nameSelectors) {
-    final found = _firstOrNull(resolvedTags.where(predicate));
+    final found = firstOf(resolvedTags.where(predicate));
     if (found == null) continue;
     // input 的 value 是纯姓名，不做角色后缀剥离；文本节点可能带"学生/教师"标签。
     studentName =
@@ -520,7 +513,7 @@ Identity identity(String html, {List<TagMatch>? tags}) {
   ];
   var studentId = '';
   for (final predicate in idSelectors) {
-    final found = _firstOrNull(resolvedTags.where(predicate));
+    final found = firstOf(resolvedTags.where(predicate));
     if (found == null) continue;
     studentId = elementText(html, found).trim();
     if (studentId.isNotEmpty) break;

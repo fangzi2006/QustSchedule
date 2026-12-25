@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 
 import '../src/app_model.dart';
 import '../src/school.dart';
+import '../widgets/app_bottom_sheet.dart';
 import '../widgets/tactile_button.dart';
 
 class SchoolAddressPage extends StatelessWidget {
@@ -113,29 +114,15 @@ class SchoolAddressPage extends StatelessWidget {
 
   Future<void> _switchTo(BuildContext context, String address) async {
     if (sameSchool(address, model.session.schoolBaseUrl)) return;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppConfirmDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('切换教务地址'),
-        content: Text(
+      title: '切换教务地址',
+      content:
           '将使用当前账号自动登录该教务地址：\n\n'
           '$address',
-        ),
-        actions: <Widget>[
-          TactileActionButton(
-            variant: TactileActionVariant.text,
-            onPressed: () => Navigator.of(context).pop(false),
-            label: const Text('取消'),
-          ),
-          TactileActionButton(
-            variant: TactileActionVariant.filled,
-            onPressed: () => Navigator.of(context).pop(true),
-            label: const Text('切换'),
-          ),
-        ],
-      ),
+      confirmLabel: '切换',
     );
-    if (confirmed != true) return;
+    if (!confirmed) return;
     if (!context.mounted) return;
     // 先把压在 HomeShell 上的页面全部收掉，否则主界面切成登录页时
     // 这些路由还盖在上面，用户会看到"点了切换没反应"。
@@ -154,26 +141,13 @@ class SchoolAddressPage extends StatelessWidget {
   }
 
   Future<void> _remove(BuildContext context, String address) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppConfirmDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('删除教务地址'),
-        content: Text(address),
-        actions: <Widget>[
-          TactileActionButton(
-            variant: TactileActionVariant.text,
-            onPressed: () => Navigator.of(context).pop(false),
-            label: const Text('取消'),
-          ),
-          TactileActionButton(
-            variant: TactileActionVariant.filled,
-            onPressed: () => Navigator.of(context).pop(true),
-            label: const Text('删除'),
-          ),
-        ],
-      ),
+      title: '删除教务地址',
+      content: address,
+      confirmLabel: '删除',
     );
-    if (confirmed == true) await model.prefs.removeSchool(address);
+    if (confirmed) await model.prefs.removeSchool(address);
   }
 }
 

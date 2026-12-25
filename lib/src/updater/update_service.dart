@@ -121,10 +121,6 @@ class UpdateService {
     caseSensitive: false,
   );
   static final RegExp _pathSplitRe = RegExp(r'[/\\]');
-  static final RegExp _httpSchemeRe = RegExp(
-    r'^https?://',
-    caseSensitive: false,
-  );
   static final RegExp _sha256LineRe = RegExp(r'^([a-fA-F0-9]{64})\s+[*]?(.+)$');
   static final RegExp _contentRangeRe = RegExp(
     r'^bytes\s+(\d+)-(\d+)/(\d+|\*)$',
@@ -311,16 +307,8 @@ class UpdateService {
 
   /// 根据加速代理前缀拼装最终请求/下载链接。
   static String buildProxiedUrl(String rawUrl, String proxyPrefix) {
-    final prefix = proxyPrefix.trim();
-    if (prefix.isEmpty) return rawUrl;
-
-    var normalized = prefix;
-    if (!_httpSchemeRe.hasMatch(normalized)) {
-      normalized = 'https://$normalized';
-    }
-    while (normalized.endsWith('/')) {
-      normalized = normalized.substring(0, normalized.length - 1);
-    }
+    final normalized = normalizeUpdateProxyUrl(proxyPrefix);
+    if (normalized.isEmpty) return rawUrl;
     return '$normalized/$rawUrl';
   }
 

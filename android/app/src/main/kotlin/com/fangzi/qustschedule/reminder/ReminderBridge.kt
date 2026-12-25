@@ -4,10 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import android.widget.Toast
+import com.fangzi.qustschedule.common.BaseMethodBridge
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -22,31 +21,14 @@ import io.flutter.plugin.common.MethodChannel
 class ReminderBridge(
     private val activity: Activity,
     messenger: BinaryMessenger,
-) : MethodChannel.MethodCallHandler {
+) : BaseMethodBridge(activity, messenger, CHANNEL) {
 
-    private val appContext = activity.applicationContext
-    private val channel = MethodChannel(messenger, CHANNEL)
     private val scheduler = ReminderScheduler(activity)
-    private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingNotificationResult: MethodChannel.Result? = null
-    @Volatile
-    private var disposed = false
 
-    fun attach() {
-        disposed = false
-        channel.setMethodCallHandler(this)
-    }
-
-    fun dispose() {
-        disposed = true
-        channel.setMethodCallHandler(null)
+    override fun dispose() {
         pendingNotificationResult = null
-    }
-
-    private fun postReply(block: () -> Unit) {
-        mainHandler.post {
-            if (!disposed) block()
-        }
+        super.dispose()
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {

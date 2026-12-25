@@ -284,13 +284,25 @@ final List<String> presetUpdateProxies = List<String>.unmodifiable(
 
 final RegExp _proxyHttpSchemeRe = RegExp(r'^https?://', caseSensitive: false);
 
+/// 归一化加速代理地址：去除首尾空白与尾部斜杠，缺失协议头时默认补 `https://`；
+/// 空串（直连）原样返回 `''`。
+String normalizeUpdateProxyUrl(String raw) {
+  var normalized = raw.trim();
+  if (normalized.isEmpty) return '';
+  if (!_proxyHttpSchemeRe.hasMatch(normalized)) {
+    normalized = 'https://$normalized';
+  }
+  while (normalized.endsWith('/')) {
+    normalized = normalized.substring(0, normalized.length - 1);
+  }
+  return normalized;
+}
+
 /// 辅助函数：按规范 HTTPS 根地址精确匹配预设节点名称，非规范节点回退展示原始地址。
 String displayProxyName(String proxyUrl) {
   final trimmed = proxyUrl.trim();
   if (trimmed.isEmpty) return '直连';
-  final normalized = _proxyHttpSchemeRe.hasMatch(trimmed)
-      ? trimmed
-      : 'https://$trimmed';
+  final normalized = normalizeUpdateProxyUrl(trimmed);
   final uri = Uri.tryParse(normalized);
   if (uri != null &&
       uri.scheme.toLowerCase() == 'https' &&

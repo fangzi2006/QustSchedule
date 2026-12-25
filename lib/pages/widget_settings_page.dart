@@ -1565,26 +1565,18 @@ class _LabeledSliderTile extends StatelessWidget {
             ],
           ),
           SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: 10,
-              tickMarkShape: SliderTickMarkShape.noTickMark,
-              thumbShape: const RoundSliderThumbShape(
-                enabledThumbRadius: 10,
-                elevation: 2,
-                pressedElevation: 4,
-              ),
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 20),
-              trackShape: TickedSliderTrackShape(
-                divisions: divisions,
-                tickFraction: fraction,
-                activeTrackColor: scheme.primary,
-                idleTrackColor: scheme.secondaryContainer,
-                activeTickColor: activeTick,
-                idleTickColor: idleTick,
-                activeDefaultColor: activeDef,
-                idleDefaultColor: idleDef,
-                tickRadius: 1.4,
-              ),
+            data: buildTickedSliderTheme(
+              context,
+              divisions: divisions,
+              tickFraction: fraction,
+              activeTrackColor: scheme.primary,
+              idleTrackColor: scheme.secondaryContainer,
+              activeTickColor: activeTick,
+              idleTickColor: idleTick,
+              activeDefaultColor: activeDef,
+              idleDefaultColor: idleDef,
+              overlayRadius: 20,
+              tickRadius: 1.4,
             ),
             child: Slider(
               value: value.clamp(min, max),

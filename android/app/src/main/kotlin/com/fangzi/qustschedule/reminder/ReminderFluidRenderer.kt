@@ -1,11 +1,8 @@
 package com.fangzi.qustschedule.reminder
 
 import android.app.Notification
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import androidx.core.app.NotificationCompat
-import com.fangzi.qustschedule.MainActivity
 import com.fangzi.qustschedule.R
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -59,8 +56,6 @@ object ReminderFluidRenderer {
     const val CHANNEL_FLUID = "course_fluid_v1"
     const val CHANNEL_FLUID_NAME = "上课进度"
 
-    private const val REQUEST_CONTENT = 4403
-
     fun ensureChannel(context: Context) {
         ReminderNotifier.ensureHighAlertChannel(
             context = context,
@@ -94,19 +89,7 @@ object ReminderFluidRenderer {
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .setContentIntent(contentIntent(context))
+            .setContentIntent(ReminderNotifier.contentIntent(context))
         return builder.build()
-    }
-
-    private fun contentIntent(context: Context): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        }
-        return PendingIntent.getActivity(
-            context,
-            REQUEST_CONTENT,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
     }
 }

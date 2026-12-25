@@ -446,14 +446,7 @@ class ScheduleController extends ChangeNotifier {
         courseNames: const <String>[],
       );
     }
-    final startMonday = mondayOf(termStart);
-    final startUtc = DateTime.utc(
-      startMonday.year,
-      startMonday.month,
-      startMonday.day,
-    );
-    final diff = dateUtc.difference(startUtc).inDays;
-    final w = diff < 0 ? 0 : diff ~/ 7 + 1;
+    final w = strictWeekOf(termStart, dateUtc) ?? 0;
     if (w < 1 || w > _maxWeek) {
       return DayPreviewSummary(
         dateIso: formatIsoDate(dateUtc),
@@ -470,18 +463,9 @@ class ScheduleController extends ChangeNotifier {
     final schedule = _schedule;
     final termStart = _termStart;
     if (schedule == null || termStart == null) return false;
-    final dateUtc = DateTime.utc(date.year, date.month, date.day);
-    final startMonday = mondayOf(termStart);
-    final startUtc = DateTime.utc(
-      startMonday.year,
-      startMonday.month,
-      startMonday.day,
-    );
-    final diff = dateUtc.difference(startUtc).inDays;
-    if (diff < 0) return false;
-    final w = diff ~/ 7 + 1;
-    if (w < 1 || w > _maxWeek) return false;
-    final weekday = dateUtc.weekday;
+    final w = strictWeekOf(termStart, date, maxWeek: _maxWeek);
+    if (w == null) return false;
+    final weekday = date.weekday;
     return resolvedWeekFor(w).items
         .any((it) => it.day == weekday && !it.isExam);
   }

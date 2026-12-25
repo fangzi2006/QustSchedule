@@ -29,6 +29,7 @@ import '../src/schedule_engine/projection_engine.dart';
 import '../src/term_calendar.dart';
 import '../src/updater/update_flow_controller.dart';
 import '../theme/app_theme.dart';
+import '../theme/course_palette.dart';
 import '../widgets/app_bottom_sheet.dart';
 import '../widgets/app_menu.dart';
 import '../widgets/calibrate_sheet.dart';
@@ -1216,20 +1217,13 @@ class _WeekView extends StatelessWidget {
               rowHeight > 0 &&
               rows > 0) {
             captureSnapshot(
-              CourseBlockLayoutSnapshot(
-                baseTextStyle: styleSpec.baseTextStyle,
-                boldText: styleSpec.boldText,
-                textScaler: styleSpec.textScaler,
-                textDirection: styleSpec.textDirection,
-                locale: styleSpec.locale,
+              CourseBlockLayoutSnapshot.fromStyleSpec(
+                styleSpec,
                 dayWidth: dayWidth,
                 rowHeight: rowHeight,
                 rows: rows,
                 showTeacher: model.prefs.showTeacher,
                 showLocation: model.prefs.showLocation,
-                textScale: model.prefs.courseTextScale,
-                titleLayoutStyle: styleSpec.titleLayoutStyle,
-                detailLayoutStyle: styleSpec.detailLayoutStyle,
               ),
             );
           }
@@ -1387,23 +1381,10 @@ class _WeekView extends StatelessWidget {
               }
 
               if (coveredBelow.isNotEmpty) {
-                final scopedItems = <ResolvedCourseItem>[item, ...coveredBelow];
-                final scopedCluster = OverlapCluster(
-                  clusterKey: cluster.clusterKey,
-                  day: cluster.day,
-                  startPeriod: scopedItems
-                      .map((e) => e.startPeriod)
-                      .reduce(math.min),
-                  endPeriod: scopedItems
-                      .map((e) => e.endPeriod)
-                      .reduce(math.max),
-                  items: scopedItems,
-                  pinnedItem: item,
-                );
                 showOverlapClusterSheet(
                   context,
                   model: model,
-                  cluster: scopedCluster,
+                  cluster: p.buildScopedOverlapCluster(),
                   onOpenCourse: openPicked,
                 );
               } else {
@@ -1464,8 +1445,10 @@ class _UnplacedExamsBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final textStyle = Theme.of(context).textTheme.labelSmall
-        ?.copyWith(color: const Color(0xFF9A3412), fontWeight: FontWeight.w500);
+    final textStyle = Theme.of(context).textTheme.labelSmall?.copyWith(
+      color: CoursePalette.exam.foreground,
+      fontWeight: FontWeight.w500,
+    );
     return Container(
       key: const ValueKey<String>('unplaced-exams-banner'),
       width: double.infinity,
@@ -1480,9 +1463,9 @@ class _UnplacedExamsBanner extends StatelessWidget {
               ActionChip(
                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 visualDensity: VisualDensity.compact,
-                backgroundColor: const Color(0xFFFFF1E6),
+                backgroundColor: CoursePalette.exam.background,
                 side: BorderSide(
-                  color: const Color(0xFF9A3412).withValues(alpha: 0.28),
+                  color: CoursePalette.exam.foreground.withValues(alpha: 0.28),
                 ),
                 label: Text(
                   <String>[

@@ -365,19 +365,11 @@ class TermScheduleController extends ChangeNotifier {
         fetchedTermsNotifier.value = cachedTerms;
       }
       notifyListeners();
-    } on AcademicError catch (err) {
-      if (_disposed || epoch != _resetEpoch || seq != _loadSeq) return;
-      _loading = false;
-      _needsRelogin =
-          err.code == ErrorCode.sessionExpired ||
-          err.code == ErrorCode.invalidCredentials;
-      _error = HintNoticeController.humanizeError(err);
-      notifyListeners();
     } catch (err) {
       if (_disposed || epoch != _resetEpoch || seq != _loadSeq) return;
       _loading = false;
-      _needsRelogin = false;
-      _error = '$err';
+      _needsRelogin = HintNoticeController.isReloginRequired(err);
+      _error = HintNoticeController.describeError(err);
       notifyListeners();
     }
   }
