@@ -321,6 +321,60 @@ final class ExamItem {
       'ExamItem($courseName, $examType, $rawTimeStr, $classroom, $seatNumber)';
 }
 
+/// 一门课程的单个成绩分项（如平时/期末/实验/补考/总评）。
+final class GradeComponent {
+  final String name; // 分项名称（如 "课堂活动"、"期末"、"补考"、"总评"）
+  final String weight; // 占比（如 "30%"，无占比时为空串）
+  final String score; // 分项成绩原文（未录入时为空串）
+
+  const GradeComponent({
+    required this.name,
+    this.weight = '',
+    required this.score,
+  });
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'name': name,
+        'weight': weight,
+        'score': score,
+      };
+
+  factory GradeComponent.fromJson(Map<String, dynamic> json) => GradeComponent(
+        name: (json['name'] as String?) ?? '',
+        weight: (json['weight'] as String?) ?? '',
+        score: (json['score'] as String?) ?? '',
+      );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GradeComponent &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          weight == other.weight &&
+          score == other.score;
+
+  @override
+  int get hashCode => Object.hash(name, weight, score);
+
+  @override
+  String toString() => weight.isEmpty
+      ? 'GradeComponent($name: $score)'
+      : 'GradeComponent($name($weight): $score)';
+}
+
+bool _gradeComponentListEquals(
+  List<GradeComponent>? a,
+  List<GradeComponent>? b,
+) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null || a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
 /// 一门课程成绩（来自教务 cjcx/cjcx_cxDgXscj.html）。
 final class GradeItem {
   final String courseName; // 课程名称 (kcmc)
@@ -333,6 +387,11 @@ final class GradeItem {
   final String courseCategory; // 课程类别 (kclbmc)
   final String examNature; // 考试性质 (ksxz)
   final String? termId; // 学期标识 (如 "2024-2025-1")
+  final String classSectionId; // 教学班 ID (jxb_id)
+  final String studentInternalId; // 教务内部学号 ID (xh_id)
+
+  /// 成绩分项明细：`null` 表示未拉取；空列表表示已拉取且教务无分项。
+  final List<GradeComponent>? components;
 
   const GradeItem({
     required this.courseName,
@@ -345,7 +404,40 @@ final class GradeItem {
     this.courseCategory = '',
     this.examNature = '',
     this.termId,
+    this.classSectionId = '',
+    this.studentInternalId = '',
+    this.components,
   });
+
+  /// 用于主成绩与批量分项对齐的稳定键（无 `classSectionId` 时返回空串）。
+  String get breakdownKey => buildBreakdownKey(termId, classSectionId);
+
+  static String buildBreakdownKey(String? termId, String classSectionId) {
+    final jxb = classSectionId.trim();
+    if (jxb.isEmpty) return '';
+    return '${termId ?? ''}|$jxb';
+  }
+
+  GradeItem copyWith({
+    String? termId,
+    List<GradeComponent>? components,
+    bool clearComponents = false,
+  }) =>
+      GradeItem(
+        courseName: courseName,
+        courseCode: courseCode,
+        credit: credit,
+        gradePoint: gradePoint,
+        rawScore: rawScore,
+        numericScore: numericScore,
+        courseNature: courseNature,
+        courseCategory: courseCategory,
+        examNature: examNature,
+        termId: termId ?? this.termId,
+        classSectionId: classSectionId,
+        studentInternalId: studentInternalId,
+        components: clearComponents ? null : (components ?? this.components),
+      );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'courseName': courseName,
@@ -358,20 +450,38 @@ final class GradeItem {
         'courseCategory': courseCategory,
         'examNature': examNature,
         if (termId != null) 'termId': termId,
+        if (classSectionId.isNotEmpty) 'classSectionId': classSectionId,
+        if (studentInternalId.isNotEmpty)
+          'studentInternalId': studentInternalId,
+        if (components != null)
+          'components': components!.map((c) => c.toJson()).toList(),
       };
 
-  factory GradeItem.fromJson(Map<String, dynamic> json) => GradeItem(
-        courseName: (json['courseName'] as String?) ?? '',
-        courseCode: (json['courseCode'] as String?) ?? '',
-        credit: (json['credit'] as num?)?.toDouble() ?? 0.0,
-        gradePoint: (json['gradePoint'] as num?)?.toDouble(),
-        rawScore: (json['rawScore'] as String?) ?? '',
-        numericScore: (json['numericScore'] as num?)?.toDouble(),
-        courseNature: (json['courseNature'] as String?) ?? '',
-        courseCategory: (json['courseCategory'] as String?) ?? '',
-        examNature: (json['examNature'] as String?) ?? '',
-        termId: json['termId'] as String?,
-      );
+  factory GradeItem.fromJson(Map<String, dynamic> json) {
+    final rawComponents = json['components'];
+    List<GradeComponent>? parsedComponents;
+    if (rawComponents is List) {
+      parsedComponents = List<GradeComponent>.unmodifiable(<GradeComponent>[
+        for (final raw in rawComponents)
+          if (raw is Map<String, dynamic>) GradeComponent.fromJson(raw),
+      ]);
+    }
+    return GradeItem(
+      courseName: (json['courseName'] as String?) ?? '',
+      courseCode: (json['courseCode'] as String?) ?? '',
+      credit: (json['credit'] as num?)?.toDouble() ?? 0.0,
+      gradePoint: (json['gradePoint'] as num?)?.toDouble(),
+      rawScore: (json['rawScore'] as String?) ?? '',
+      numericScore: (json['numericScore'] as num?)?.toDouble(),
+      courseNature: (json['courseNature'] as String?) ?? '',
+      courseCategory: (json['courseCategory'] as String?) ?? '',
+      examNature: (json['examNature'] as String?) ?? '',
+      termId: json['termId'] as String?,
+      classSectionId: (json['classSectionId'] as String?) ?? '',
+      studentInternalId: (json['studentInternalId'] as String?) ?? '',
+      components: parsedComponents,
+    );
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -387,7 +497,10 @@ final class GradeItem {
           courseNature == other.courseNature &&
           courseCategory == other.courseCategory &&
           examNature == other.examNature &&
-          termId == other.termId;
+          termId == other.termId &&
+          classSectionId == other.classSectionId &&
+          studentInternalId == other.studentInternalId &&
+          _gradeComponentListEquals(components, other.components);
 
   @override
   int get hashCode => Object.hash(
@@ -401,6 +514,9 @@ final class GradeItem {
         courseCategory,
         examNature,
         termId,
+        classSectionId,
+        studentInternalId,
+        components == null ? null : Object.hashAll(components!),
       );
 
   @override
@@ -442,6 +558,9 @@ final class ZfEndpoints {
   final bool personal;
   final String gradesPath;
   final String gradeGnmkdm;
+  final String gradeBreakdownBatchPath;
+  final String gradeBreakdownBatchGnmkdm;
+  final String gradeDetailPath;
   final String examsPath;
   final String examGnmkdm;
 
@@ -456,6 +575,9 @@ final class ZfEndpoints {
     this.personal = false,
     this.gradesPath = '/cjcx/cjcx_cxDgXscj.html',
     this.gradeGnmkdm = 'N305005',
+    this.gradeBreakdownBatchPath = '/cjcx/cjcx_cxXsKccjList.html',
+    this.gradeBreakdownBatchGnmkdm = 'N305007',
+    this.gradeDetailPath = '/cjcx/cjcx_cxCjxqGjh.html',
     this.examsPath = '/kwgl/kscx_cxXsksxxIndex.html',
     this.examGnmkdm = 'N358105',
   });
@@ -471,6 +593,9 @@ final class ZfEndpoints {
     bool? personal,
     String? gradesPath,
     String? gradeGnmkdm,
+    String? gradeBreakdownBatchPath,
+    String? gradeBreakdownBatchGnmkdm,
+    String? gradeDetailPath,
     String? examsPath,
     String? examGnmkdm,
   }) {
@@ -485,6 +610,11 @@ final class ZfEndpoints {
       personal: personal ?? this.personal,
       gradesPath: gradesPath ?? this.gradesPath,
       gradeGnmkdm: gradeGnmkdm ?? this.gradeGnmkdm,
+      gradeBreakdownBatchPath:
+          gradeBreakdownBatchPath ?? this.gradeBreakdownBatchPath,
+      gradeBreakdownBatchGnmkdm:
+          gradeBreakdownBatchGnmkdm ?? this.gradeBreakdownBatchGnmkdm,
+      gradeDetailPath: gradeDetailPath ?? this.gradeDetailPath,
       examsPath: examsPath ?? this.examsPath,
       examGnmkdm: examGnmkdm ?? this.examGnmkdm,
     );

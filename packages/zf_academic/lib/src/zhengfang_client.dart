@@ -880,6 +880,119 @@ class ZhengfangClient {
     return items;
   }
 
+  /// 批量查询学期成绩分项（`N305007` `cjcx_cxXsKccjList.html`），按 [GradeItem.breakdownKey] 分组。
+  Future<Map<String, List<GradeComponent>>> fetchGradeBreakdowns([
+    String? termId,
+  ]) async {
+    assertActive();
+    final id = termId ?? (await fetchTerms()).currentId;
+    final params = zfTermParams(id);
+    final target = withQuery(
+      _app(_endpoints.gradeBreakdownBatchPath),
+      <String, String>{'gnmkdm': _endpoints.gradeBreakdownBatchGnmkdm},
+    );
+    final fields = <String, String>{
+      'xnm': params.xnm,
+      'xqm': params.xqm,
+      '_search': 'false',
+      'nd': '${_nowMs()}',
+      'queryModel.showCount': '500',
+      'queryModel.currentPage': '1',
+      'queryModel.sortName': '',
+      'queryModel.sortOrder': 'asc',
+    };
+    final response = await _http.postPairs(
+      target,
+      fields.entries.map((e) => (e.key, e.value)).toList(),
+      HttpRequestOptions(
+        referer: withQuery(
+          _app(_endpoints.gradeBreakdownBatchPath),
+          <String, String>{'gnmkdm': _endpoints.gradeBreakdownBatchGnmkdm},
+        ),
+        ajax: true,
+      ),
+    );
+    assertActive();
+    final decoded = tryDecodeJsonBody(response.body);
+    if (!decoded.ok || response.status >= 400) {
+      _guardResponse(
+        response,
+        serverErrorMessage: '教务返回了错误/维护页面，不是成绩分项数据',
+        checkLogin: !decoded.ok,
+      );
+    }
+    final rows = listRows(
+      response.body,
+      const ['items', 'data', 'rows'],
+      statusCode: response.status,
+      predecoded: decoded,
+    );
+    final grouped = jsonGradeBreakdowns(rows);
+    _debug('grades:breakdowns:parsed', <String, Object?>{
+      'termId': id,
+      'rows': rows.length,
+      'courses': grouped.length,
+    });
+    return grouped;
+  }
+
+  /// 单科查询成绩分项明细（`N305005` `cjcx_cxCjxqGjh.html`），支持正常考与补考。
+  Future<List<GradeComponent>> fetchGradeDetails(GradeItem grade) async {
+    assertActive();
+    final termId = grade.termId ?? '';
+    if (grade.classSectionId.isEmpty || termId.isEmpty) {
+      throw const AcademicError(
+        ErrorCode.validationFailed,
+        '缺少教学班或学期标识，无法查询成绩分项',
+      );
+    }
+    final params = zfTermParams(termId);
+    final target = withQuery(
+      _app(_endpoints.gradeDetailPath),
+      <String, String>{'gnmkdm': _endpoints.gradeGnmkdm},
+    );
+    final fields = <(String, String)>[
+      ('xh_id', grade.studentInternalId),
+      ('jxb_id', grade.classSectionId),
+      ('xnm', params.xnm),
+      ('xqm', params.xqm),
+      ('kcmc', grade.courseName),
+    ];
+    final response = await _http.postPairs(
+      target,
+      fields,
+      HttpRequestOptions(
+        referer: withQuery(
+          _app(_endpoints.gradesPath),
+          <String, String>{'gnmkdm': _endpoints.gradeGnmkdm},
+        ),
+        ajax: true,
+      ),
+    );
+    assertActive();
+    _guardResponse(
+      response,
+      serverErrorMessage: '教务返回了错误/维护页面，不是成绩详情数据',
+      checkLogin: true,
+    );
+    final items = htmlGradeDetails(response.body);
+    if (items.isEmpty &&
+        (response.body.contains('未完成评价') ||
+            response.body.contains('教学质量评价') ||
+            response.body.contains('请先评教'))) {
+      throw const AcademicError(
+        ErrorCode.notEvaluated,
+        '该课程未完成教学评价，暂无法查看分项成绩',
+      );
+    }
+    _debug('grades:details:parsed', <String, Object?>{
+      'termId': termId,
+      'course': grade.courseName,
+      'items': items.length,
+    });
+    return items;
+  }
+
   /// 最近一次成绩查询的原始响应体（未解析）。调试用。
   String? lastGradesRawBody;
 

@@ -62,6 +62,12 @@ class SyntheticZfOptions {
   /// 成绩接口返回体。
   final String? gradesBody;
 
+  /// 批量成绩分项接口返回体 (`N305007` `cjcx_cxXsKccjList.html`)。
+  final String? gradeBreakdownsBody;
+
+  /// 单科成绩详情接口返回体 (`N305005` `cjcx_cxCjxqGjh.html`)。
+  final String? gradeDetailsBody;
+
   /// 让课表接口返回这段裸文本（用于测试"没有访问权限"分支）。
   final bool scheduleDenied;
 
@@ -89,6 +95,8 @@ class SyntheticZfOptions {
     this.scheduleBody,
     this.examsBody,
     this.gradesBody,
+    this.gradeBreakdownsBody,
+    this.gradeDetailsBody,
     this.scheduleDenied = false,
     this.scheduleIndexBody,
     this.loginPageOverride,
@@ -167,6 +175,8 @@ String defaultGradesBody() {
         'kcxzmc': '必修',
         'kclbmc': '通识必修',
         'ksxz': '正常考试',
+        'jxb_id': 'JXB_MATH_1',
+        'xh_id': 'XH_2026000001',
         'xnm': '2026',
         'xqm': '3',
       },
@@ -180,11 +190,53 @@ String defaultGradesBody() {
         'kcxzmc': '必修',
         'kclbmc': '通识必修',
         'ksxz': '正常考试',
+        'jxb_id': 'JXB_ENG_1',
+        'xh_id': 'XH_2026000001',
         'xnm': '2026',
         'xqm': '3',
       },
     ],
   });
+}
+
+String defaultGradeBreakdownsBody() {
+  return jsonEncode(<String, dynamic>{
+    'items': <Map<String, dynamic>>[
+      <String, dynamic>{
+        'xnm': '2026',
+        'xqm': '3',
+        'jxb_id': 'JXB_MATH_1',
+        'xmblmc': '课堂活动(20%)',
+        'xmcj': '95',
+      },
+      <String, dynamic>{
+        'xnm': '2026',
+        'xqm': '3',
+        'jxb_id': 'JXB_MATH_1',
+        'xmblmc': '期末(80%)',
+        'xmcj': '88.8',
+      },
+      <String, dynamic>{
+        'xnm': '2026',
+        'xqm': '3',
+        'jxb_id': 'JXB_MATH_1',
+        'xmblmc': '总评',
+        'xmcj': '90',
+      },
+    ],
+  });
+}
+
+String defaultGradeDetailsBody() {
+  return '''
+  <table class="table">
+    <thead><tr><th>成绩分项</th><th>成绩分项比例</th><th>成绩</th></tr></thead>
+    <tbody>
+      <tr><td>【 补考 】</td><td>&nbsp;</td><td>69&nbsp;</td></tr>
+      <tr><td>【 总评 】</td><td>&nbsp;</td><td>46&nbsp;</td></tr>
+    </tbody>
+  </table>
+  ''';
 }
 
 String defaultScheduleIndexBody() {
@@ -514,6 +566,16 @@ class SyntheticZfServer {
         return;
       }
       send(200, 'text/html; charset=utf-8', defaultScheduleIndexBody());
+      return;
+    }
+    if (relative == '/cjcx/cjcx_cxXsKccjList.html') {
+      send(200, 'application/json; charset=utf-8',
+          _options.gradeBreakdownsBody ?? defaultGradeBreakdownsBody());
+      return;
+    }
+    if (relative == '/cjcx/cjcx_cxCjxqGjh.html') {
+      send(200, 'text/html; charset=utf-8',
+          _options.gradeDetailsBody ?? defaultGradeDetailsBody());
       return;
     }
     send(404, 'text/plain; charset=utf-8', 'not found');

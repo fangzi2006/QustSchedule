@@ -231,6 +231,112 @@ void main() {
       expect(cachedExams?.items, isNotEmpty);
       expect(cachedGrades?.items, isNotEmpty);
     });
+
+    test('mergeGradeComponents 精准对齐批量分项、补齐特殊总评并保留未变动补考分项', () {
+      const normal = GradeItem(
+        courseName: '线性代数',
+        courseCode: 'MATH201',
+        credit: 3.0,
+        gradePoint: 0.0,
+        rawScore: '作弊',
+        examNature: '正常考试',
+        termId: '2024-2025-1',
+        classSectionId: 'JXB_LA',
+      );
+      const makeupUnchanged = GradeItem(
+        courseName: '军事理论',
+        courseCode: 'D108991200',
+        credit: 1.0,
+        gradePoint: 0.0,
+        rawScore: '46',
+        examNature: '补考一',
+        termId: '2024-2025-2',
+        classSectionId: 'JXB_MIL_MK',
+      );
+      const makeupChanged = GradeItem(
+        courseName: '大学物理',
+        courseCode: 'PHY101',
+        credit: 3.0,
+        gradePoint: 1.0,
+        rawScore: '60',
+        examNature: '补考一',
+        termId: '2024-2025-2',
+        classSectionId: 'JXB_PHY_MK',
+      );
+
+      final merged = mergeGradeComponents(
+        grades: const <GradeItem>[normal, makeupUnchanged, makeupChanged],
+        batchBreakdowns: const <String, List<GradeComponent>>{
+          '2024-2025-1|JXB_LA': <GradeComponent>[
+            GradeComponent(name: '平时', weight: '50%', score: '80'),
+            GradeComponent(name: '期末', weight: '50%', score: ''),
+            GradeComponent(name: '总评', score: ''),
+          ],
+        },
+        existingGrades: <GradeItem>[
+          makeupUnchanged.copyWith(
+            components: const <GradeComponent>[
+              GradeComponent(name: '补考', score: '69'),
+              GradeComponent(name: '总评', score: '46'),
+            ],
+          ),
+          const GradeItem(
+            courseName: '大学物理',
+            courseCode: 'PHY101',
+            credit: 3.0,
+            gradePoint: 0.0,
+            rawScore: '40',
+            examNature: '补考一',
+            termId: '2024-2025-2',
+            classSectionId: 'JXB_PHY_MK',
+            components: <GradeComponent>[
+              GradeComponent(name: '补考', score: '40'),
+            ],
+          ),
+        ],
+      );
+
+      // 特殊总评空值由主列表 rawScore 补齐
+      expect(merged[0].components?.last.score, '作弊');
+      expect(merged[0].components?[1].score, '');
+      // 补考成绩未变：保留旧分项缓存
+      expect(merged[1].components, hasLength(2));
+      expect(merged[1].components?.first.name, '补考');
+      // 补考成绩已变：失效旧分项，等待按需重新拉取
+      expect(merged[2].components, isNull);
+    });
+
+    test('fetchGrades 批量分项失败时静默降级，fetchGradeDetails 单独拉取并回写缓存', () async {
+      const course = GradeItem(
+        courseName: '军事理论',
+        courseCode: 'D108991200',
+        credit: 1.0,
+        gradePoint: 0.0,
+        rawScore: '46',
+        examNature: '补考一',
+        termId: '2024-2025-2',
+        classSectionId: 'JXB_MIL_MK',
+      );
+      backend.gradesBehavior = (_, _) async => const <GradeItem>[course];
+      backend.gradeBreakdownsBehavior = (_, _) =>
+          throw const AcademicError(ErrorCode.accessForbidden, '无 N305007 权限');
+      backend.gradeDetailsBehavior = (_, _) async => const <GradeComponent>[
+        GradeComponent(name: '补考', score: '69'),
+        GradeComponent(name: '总评', score: '46'),
+      ];
+
+      final grades = await academicService.fetchGrades('2024-2025-2');
+      expect(grades.single.components, isNull);
+
+      final details = await academicService.fetchGradeDetails(
+        '2024-2025-2',
+        grades.single,
+      );
+      expect(details, hasLength(2));
+
+      final cached = await gradesCache.load('2024-2025-2');
+      expect(cached?.items.single.components, equals(details));
+    });
   });
 }
 
