@@ -10,6 +10,7 @@ import 'package:qustschedule/src/academic_cache.dart';
 import 'package:qustschedule/src/app_model.dart';
 import 'package:qustschedule/src/preferences_repository.dart';
 import 'package:qustschedule/src/schedule_cache.dart';
+import 'package:qustschedule/src/schedule_engine/projection_engine.dart';
 import 'package:qustschedule/src/schedule_engine/schedule_overlay.dart';
 import 'package:qustschedule/src/schedule_engine/schedule_overlay_store.dart';
 import 'package:qustschedule/src/schedule_service.dart';
@@ -222,7 +223,7 @@ void main() {
   });
 
   group('周次、校历校准与全局节数', () {
-    test('maxWeek 默认保底 18、超出 18 自动扩充、goToWeek 边界夹取与 weekEntries 按周过滤', () {
+    test('maxWeek 纯数据自适应（空表/无周次保底 1）、数据增删自动扩缩且受上限保护、goToWeek 边界夹取', () async {
       final model = buildModel();
       addTearDown(model.dispose);
 
@@ -230,7 +231,7 @@ void main() {
         schedule: scheduleWithWeeks(<int>[1, 5, 17]),
         week: 5,
       );
-      expect(model.scheduleState.maxWeek, 18);
+      expect(model.scheduleState.maxWeek, 17);
       expect(
         model.scheduleState
             .resolvedWeekFor(model.scheduleState.week)
@@ -242,7 +243,74 @@ void main() {
       model.scheduleState.goToWeek(0);
       expect(model.scheduleState.week, 1);
       model.scheduleState.goToWeek(99);
-      expect(model.scheduleState.week, 18);
+      expect(model.scheduleState.week, 17);
+
+      // 新增第 20 周自建课自动扩周，删除后自动回缩至 17
+      await model.scheduleOverlay.activateBucket(
+        accountKey: 'acc',
+        termId: '2026-2027-1',
+      );
+      await model.scheduleOverlay.addCustomCourse(
+        name: '扩展研讨',
+        day: 3,
+        startPeriod: 5,
+        endPeriod: 6,
+        weeks: const <int>[20],
+      );
+      expect(model.scheduleState.maxWeek, 20);
+      final addedId = model.scheduleOverlay.overlay.customCourses.first.id;
+      await model.scheduleOverlay.removeCustomCourse(addedId);
+      expect(model.scheduleState.maxWeek, 17);
+
+      // 自建课极端周次受 maxExtendedWeekCap 保护，不会无限撑爆 maxWeek
+      await model.scheduleOverlay.addCustomCourse(
+        name: '超界保护',
+        day: 4,
+        startPeriod: 1,
+        endPeriod: 2,
+        weeks: const <int>[120],
+      );
+      expect(model.scheduleState.maxWeek, maxExtendedWeekCap);
+      await model.scheduleOverlay.removeCustomCourse(
+        model.scheduleOverlay.overlay.customCourses.first.id,
+      );
+      expect(model.scheduleState.maxWeek, 17);
+
+      // 单次调课扩周后被隐藏，maxWeek 同步回缩且极端 targetWeek 受上限保护
+      const anchor = OriginAnchor(
+        courseUid: 'zf:2026-2027-1:w5',
+        week: 5,
+        day: 1,
+        startPeriod: 1,
+        endPeriod: 2,
+      );
+      const baseSnap = LessonSnapshot(
+        week: 5,
+        day: 1,
+        startPeriod: 1,
+        endPeriod: 2,
+        name: '第5周课',
+      );
+      await model.scheduleOverlay.upsertLessonPatch(
+        const LessonPatch(
+          id: 'lp_cap',
+          origin: anchor,
+          baseSnapshot: baseSnap,
+          targetWeek: 99,
+        ),
+      );
+      expect(model.scheduleState.maxWeek, maxExtendedWeekCap);
+      await model.scheduleOverlay.upsertLessonPatch(
+        const LessonPatch(
+          id: 'lp_cap',
+          origin: anchor,
+          baseSnapshot: baseSnap,
+          targetWeek: 24,
+          hidden: true,
+        ),
+      );
+      expect(model.scheduleState.maxWeek, 17);
+      await model.scheduleOverlay.removeLessonPatch('lp_cap');
 
       model.hydrateForTest(
         schedule: scheduleWithWeeks(<int>[1, 5, 21]),
@@ -250,6 +318,7 @@ void main() {
       );
       expect(model.scheduleState.maxWeek, 21);
 
+      // 空课表与纯无周次标注课程均保底 1 周（忽略过时缓存中的 maxWeeks）
       model.hydrateForTest(
         schedule: const Schedule(
           termId: '2026-2027-1',
@@ -257,35 +326,58 @@ void main() {
           entries: <ScheduleEntry>[],
         ),
       );
-      expect(model.scheduleState.maxWeek, 18);
-    });
+      expect(model.scheduleState.maxWeek, 1);
 
-    test('开学日默认按学期估算，calibrateCurrentWeek 校准持久化，resetCalendar 恢复估算', () async {
-      final prefs = Preferences.inMemory();
-      final model = buildModel(preferences: prefs);
-      addTearDown(model.dispose);
       model.hydrateForTest(
-        schedule: scheduleWithWeeks(<int>[1, 2, 3, 4, 5, 6, 7, 8]),
-        terms: termsWith(4),
+        schedule: const Schedule(
+          termId: '2026-2027-1',
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[
+            ScheduleEntry(
+              id: 'empty_weeks',
+              name: '分散实践',
+              day: 1,
+              startPeriod: 1,
+              endPeriod: 2,
+              weeks: <int>[],
+            ),
+          ],
+        ),
       );
-
-      final estimated = model.scheduleState.termStart;
-      expect(estimated, isNotNull);
-      expect(estimated!.weekday, DateTime.monday);
-      expect(estimated.month, greaterThanOrEqualTo(8));
-
-      await model.scheduleState.calibrateCurrentWeek(22);
-      expect(model.scheduleState.currentWeekOfToday, 22);
-      expect(model.scheduleState.maxWeek, 22);
-      final saved = prefs.termStartOf('2026-2027-1');
-      expect(saved, isNotNull);
-      expect(weekOf(saved!, DateTime.now()), 22);
-
-      await model.scheduleState.resetCalendar();
-      expect(model.scheduleState.currentWeekOfToday, isNot(22));
-      expect(model.scheduleState.maxWeek, 18);
-      expect(prefs.termStartOf('2026-2027-1'), isNotNull);
+      expect(model.scheduleState.maxWeek, 1);
     });
+
+    test(
+      '开学日默认按学期估算，calibrateCurrentWeek 仅校准开学日不虚撑 maxWeek，resetCalendar 恢复估算',
+      () async {
+        final prefs = Preferences.inMemory();
+        final model = buildModel(preferences: prefs);
+        addTearDown(model.dispose);
+        model.hydrateForTest(
+          schedule: scheduleWithWeeks(<int>[1, 2, 3, 4, 5, 6, 7, 8]),
+          terms: termsWith(4),
+        );
+
+        final estimated = model.scheduleState.termStart;
+        expect(estimated, isNotNull);
+        expect(estimated!.weekday, DateTime.monday);
+        expect(estimated.month, greaterThanOrEqualTo(8));
+        expect(model.scheduleState.maxWeek, 8);
+
+        await model.scheduleState.calibrateCurrentWeek(22);
+        expect(model.scheduleState.currentWeekOfToday, 22);
+        expect(model.scheduleState.maxWeek, 8);
+        expect(model.scheduleState.week, 8);
+        final saved = prefs.termStartOf('2026-2027-1');
+        expect(saved, isNotNull);
+        expect(weekOf(saved!, DateTime.now()), 22);
+
+        await model.scheduleState.resetCalendar();
+        expect(model.scheduleState.currentWeekOfToday, isNot(22));
+        expect(model.scheduleState.maxWeek, 8);
+        expect(prefs.termStartOf('2026-2027-1'), isNotNull);
+      },
+    );
 
     test('分段节数变更同步网格与时间轴，课程节次超出配置时 gridSectionCount 自动托底', () async {
       final rig = buildRig();
@@ -1679,7 +1771,8 @@ void main() {
       await model.refresh();
       expect(model.scheduleState.week, targetWeek);
 
-      // 新课表最大周次回落至默认保底 18 时，当前查看周次（> 18）自动收敛到 18
+      // syncSilently 已带入第 18 周考试（默认开启周课表显示考试），刷新为 5 周短课表时先收敛至考试周 18；
+      // 关闭「周课表显示考试」后无考试托底，maxWeek 与 week 进一步收敛至实际课程末周 5。
       model.scheduleState.goToWeek(20);
       backend.fetchBehavior = (call, termId) async => const Schedule(
         termId: '2026-2027-1',
@@ -1698,6 +1791,10 @@ void main() {
       await model.refresh();
       expect(model.scheduleState.maxWeek, 18);
       expect(model.scheduleState.week, 18);
+
+      await model.prefs.setShowExamsInSchedule(false);
+      expect(model.scheduleState.maxWeek, 5);
+      expect(model.scheduleState.week, 5);
     });
   });
 

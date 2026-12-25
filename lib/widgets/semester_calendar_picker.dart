@@ -19,7 +19,6 @@ Future<DateTime?> showSemesterDatePicker(
   BuildContext context, {
   required DateTime initialDate,
   required DateTime termStart,
-  required int maxWeek,
   required bool Function(DateTime date) hasCourseOnDate,
   String title = '选择日期',
 }) => showAppModalBottomSheet<DateTime>(
@@ -27,7 +26,6 @@ Future<DateTime?> showSemesterDatePicker(
   builder: (_) => _SemesterDatePickerSheet(
     initialDate: dayOnly(initialDate),
     termStart: termStart,
-    maxWeek: maxWeek,
     hasCourseOnDate: hasCourseOnDate,
     title: title,
   ),
@@ -37,14 +35,12 @@ class _SemesterDatePickerSheet extends StatefulWidget {
   const _SemesterDatePickerSheet({
     required this.initialDate,
     required this.termStart,
-    required this.maxWeek,
     required this.hasCourseOnDate,
     required this.title,
   });
 
   final DateTime initialDate;
   final DateTime termStart;
-  final int maxWeek;
   final bool Function(DateTime date) hasCourseOnDate;
   final String title;
 
@@ -73,7 +69,6 @@ class _SemesterDatePickerSheetState extends State<_SemesterDatePickerSheet> {
   void didUpdateWidget(covariant _SemesterDatePickerSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.termStart != widget.termStart ||
-        oldWidget.maxWeek != widget.maxWeek ||
         oldWidget.hasCourseOnDate != widget.hasCourseOnDate) {
       _rebuildMonthCache();
     }

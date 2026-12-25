@@ -110,7 +110,7 @@ class ScheduleController extends ChangeNotifier {
   /// 周次单独的通知源：翻页与点「今」不重绘课表网格。
   final WeekNotifier weekNotifier = WeekNotifier(1);
 
-  int _maxWeek = defaultMaxWeeks;
+  int _maxWeek = 1;
   int get maxWeek => _maxWeek;
 
   DateTime? _termStart;
@@ -197,17 +197,20 @@ class ScheduleController extends ChangeNotifier {
   }
 
   int _computeEffectiveMaxWeek(Schedule? schedule) {
-    var maxW = schedule == null
-        ? defaultMaxWeeks
-        : maxWeeksOf(schedule.entries);
+    var maxW = schedule == null ? 1 : maxWeeksOf(schedule.entries);
     for (final c in _overlay.overlay.customCourses) {
       for (final w in c.weeks) {
-        if (w > maxW) maxW = w;
+        final clamped = w > maxExtendedWeekCap ? maxExtendedWeekCap : w;
+        if (clamped > maxW) maxW = clamped;
       }
     }
     for (final lp in _overlay.overlay.lessonPatches) {
+      if (lp.hidden) continue;
       final tw = lp.targetWeek;
-      if (tw != null && tw > maxW) maxW = tw;
+      if (tw != null) {
+        final clamped = tw > maxExtendedWeekCap ? maxExtendedWeekCap : tw;
+        if (clamped > maxW) maxW = clamped;
+      }
     }
     final termStart = _termStart;
     if (termStart != null) {
@@ -354,6 +357,8 @@ class ScheduleController extends ChangeNotifier {
     _schedule = null;
     _terms = null;
     _termId = '';
+    _maxWeek = 1;
+    _setWeek(1);
     _invalidateWeekCaches();
     unawaited(_scheduleCache.clear());
     notifyListeners();
@@ -367,6 +372,8 @@ class ScheduleController extends ChangeNotifier {
     _schedule = null;
     _terms = null;
     _termId = '';
+    _maxWeek = 1;
+    _setWeek(1);
     _invalidateWeekCaches();
     notifyListeners();
     unawaited(_scheduleCache.clear());
@@ -589,8 +596,7 @@ class ScheduleController extends ChangeNotifier {
     final safe = week < 1 ? 1 : week;
     final start = termStartFromWeek(DateTime.now(), safe);
     _termStart = start;
-    final computedMax = _computeEffectiveMaxWeek(_schedule);
-    _maxWeek = safe > computedMax ? safe : computedMax;
+    _maxWeek = _computeEffectiveMaxWeek(_schedule);
     _setWeek(safe);
     final termId = _termId;
     if (termId.isNotEmpty) {

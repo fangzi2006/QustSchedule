@@ -50,7 +50,7 @@ void main() {
       expect(find.text('期初课'), findsOneWidget);
       expect(find.text('期末课'), findsNothing, reason: '第 1 周不上期末课');
       expect(find.text('第 1 周'), findsOneWidget);
-      expect(find.text(' / 共 18 周'), findsOneWidget);
+      expect(find.text(' / 共 16 周'), findsOneWidget);
       expect(find.text('3/2 – 3/8'), findsOneWidget);
       expect(find.textContaining('的课表'), findsNothing);
       expect(find.text('我的课表'), findsNothing);
@@ -1294,6 +1294,38 @@ void main() {
       expect(todayFab(tester).opacity, 0);
     });
 
+    testWidgets('"今"按钮在今天超出 maxWeek 时按末周夹取：停在末周隐藏，离开末周浮出并可回到末周', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final model = buildModel();
+      final today = DateTime.now();
+      // 开学日设为 20 周前，sparseSchedule 仅 16 周 → currentWeekOfToday(21) > maxWeek(16)
+      model.hydrateForTest(
+        schedule: sparseSchedule(),
+        week: 16,
+        termStart: termStartFromWeek(today, 21),
+      );
+      expect(model.scheduleState.maxWeek, 16);
+      expect(model.scheduleState.currentWeekOfToday, 21);
+
+      await tester.pumpWidget(wrap(SchedulePage(model: model)));
+      await tester.pumpAndSettle();
+      expect(todayFab(tester).opacity, 0);
+
+      model.scheduleState.goToWeek(1);
+      await tester.pumpAndSettle();
+      expect(todayFab(tester).opacity, 1);
+
+      await tester.tap(find.text('今'));
+      await tester.pumpAndSettle();
+      expect(model.scheduleState.week, 16);
+      expect(todayFab(tester).opacity, 0);
+    });
+
     testWidgets('过渡动画可打断：翻周未播完连点下一周生效，切到设置中途点回课表终态正确', (tester) async {
       final model = buildModel();
       model.hydrateForTest(schedule: sparseSchedule(), week: 1);
@@ -1821,6 +1853,16 @@ void main() {
               endPeriod: 2,
               weeks: <int>[4, 5],
             ),
+            ScheduleEntry(
+              id: 'e_fri_anchor',
+              name: '形势与政策',
+              teacher: '孙老师',
+              location: 'C105',
+              day: 5,
+              startPeriod: 5,
+              endPeriod: 6,
+              weeks: <int>[8],
+            ),
           ],
         ),
         week: 1,
@@ -2010,7 +2052,6 @@ void main() {
                       context,
                       initialDate: DateTime(2026, 9, 7),
                       termStart: DateTime(2026, 9, 7),
-                      maxWeek: model.scheduleState.maxWeek,
                       hasCourseOnDate: model.scheduleState.hasCourseOnDate,
                     ),
                     child: const Text('open-calendar'),

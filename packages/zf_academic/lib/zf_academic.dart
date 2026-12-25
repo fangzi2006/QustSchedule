@@ -27,7 +27,7 @@ export 'src/credential_store.dart'
         credentialStoreKey;
 export 'src/crypto.dart' show zfCasEncryptPassword, zfFormEncryptPassword;
 export 'src/errors.dart' show AcademicError, ErrorCode, asAcademicError;
-export 'src/schedule.dart' show defaultMaxWeeks, maxWeeksOf;
+export 'src/schedule.dart' show maxWeeksOf;
 export 'src/types.dart'
     show
         AuthState,

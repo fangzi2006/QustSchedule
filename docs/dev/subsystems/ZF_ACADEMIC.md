@@ -5,7 +5,7 @@
 
 ### 1.1 双入口、最小导出与 `ZfEndpoints` (`types.dart`)
 
-- `package:zf_academic/zf_academic.dart`：100% 纯 Dart（无 `dart:io`/Flutter/`pointycastle`；`crypto.dart` 以 `Random.secure()` + `BigInt.modPow` 实现 PKCS#1 v1.5 RSA），仅经 8 个 `show` 子句收窄导出 **43 项公开符号**（禁暴露内部 HTML/RSA/HTTP 工具）；`example/secure_storage_flutter.dart` 对齐 `flutter_secure_storage` v11。
+- `package:zf_academic/zf_academic.dart`：100% 纯 Dart（无 `dart:io`/Flutter/`pointycastle`；`crypto.dart` 以 `Random.secure()` + `BigInt.modPow` 实现 PKCS#1 v1.5 RSA），仅经 8 个 `show` 子句收窄导出 **42 项公开符号**（禁暴露内部 HTML/RSA/HTTP 工具）；`example/secure_storage_flutter.dart` 对齐 `flutter_secure_storage` v11。
 - `package:zf_academic/zf_academic_io.dart`：额外导出 `FileCookieStorage`（Windows 路径锁键归一化 + `load()` 封口 `_pendingSaves` 写合并屏障）、`DartIoTransport`（`maxConnectionsPerHost = 1` 单连接复用、连接/读写统一 `requestTimeoutMs`，超时 `abort()`，请求体 UTF-8 编码）、`vmZhengfangClient(ZfClientConfig, {DartIoTransport?})`。
 
 | 字段 | 默认值 | `qustZfEndpoints` | 用途 |

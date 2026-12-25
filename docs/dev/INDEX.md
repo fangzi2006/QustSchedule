@@ -16,7 +16,7 @@
 | 高频 | 学业页（考试 / GPA / 未评教） | `lib/pages/academic_page.dart`, `lib/src/state/academic_controller.dart`, `lib/src/academic_service.dart`, `lib/src/academic_cache.dart` | `academic`, `_academicLoadSeq`, `loadedAcademicTerm` | [`core/STATE_AND_SERVICES.md`](core/STATE_AND_SERVICES.md) §1.4 & §3.2 · [`core/UI_AND_PAGES.md`](core/UI_AND_PAGES.md) §5 |
 | 高频 | 三页外壳 / Dock / 顶栏 / 菜单 / 转场 | `lib/pages/home_shell.dart`, `lib/widgets/floating_dock.dart`, `lib/widgets/tactile_button.dart`, `lib/widgets/app_menu.dart`, `lib/theme/app_theme.dart` | 单运动源 `ValueNotifier<double>`、Q1=A、固定 sigma 解析式 RRect 阴影、单 `Ticker` 物理引擎、`interaction_scope.dart` 局部契约、`routeWrapper` 注入 `AppMenuScope` | [`core/UI_AND_PAGES.md`](core/UI_AND_PAGES.md) §3.4 & §4.1–§4.3 |
 | 高频 | 二级页转场 / 骨架屏 / 气泡 | `lib/src/route_settled.dart`, `lib/widgets/page_skeleton.dart`, `lib/widgets/status_popup.dart`, `lib/widgets/app_snack_bar.dart`, `lib/src/state/hint_notice_controller.dart` | `RouteSettledStateMixin`, `runInBackground`, `hints` | [`core/STATE_AND_SERVICES.md`](core/STATE_AND_SERVICES.md) §4.4 · [`core/UI_AND_PAGES.md`](core/UI_AND_PAGES.md) §3.5 & §4.6 |
-| 低频 | 正方协议 / RSA / Cookie | `packages/zf_academic/lib/zf_academic.dart`, `packages/zf_academic/lib/zf_academic_io.dart`, `packages/zf_academic/lib/src/*.dart` | 纯 Dart 零 Flutter 依赖，43 公开符号桶，23 项 `ErrorCode` | [`subsystems/ZF_ACADEMIC.md`](subsystems/ZF_ACADEMIC.md) |
+| 低频 | 正方协议 / RSA / Cookie | `packages/zf_academic/lib/zf_academic.dart`, `packages/zf_academic/lib/zf_academic_io.dart`, `packages/zf_academic/lib/src/*.dart` | 纯 Dart 零 Flutter 依赖，42 公开符号桶，23 项 `ErrorCode` | [`subsystems/ZF_ACADEMIC.md`](subsystems/ZF_ACADEMIC.md) |
 | 低频 | 应用内更新（新版本） / 代理 / Windows 壳 | `lib/src/updater/*.dart` (`updater_gateway.dart`), `lib/pages/update_dialog.dart`, `lib/pages/update_proxy_page.dart`, `android/.../updater/AppUpdaterBridge.kt`, `windows/runner/*` | `UpdateFlowController`, `UpdaterGateway`, `.update_staging`, VBS + `robocopy /E /IS /IT` | [`subsystems/UPDATER_AND_WINDOWS.md`](subsystems/UPDATER_AND_WINDOWS.md) |
 | 低频 | Android 课前提醒 / 流体云 | `lib/src/reminder_*.dart`, `lib/pages/reminder_page.dart`, `lib/pages/android_settings_section.dart`, `android/.../reminder/*.kt` (13) | `ReminderService`, `ReminderWorker`, ID `2000`/`2001`/`2003` | [`subsystems/REMINDER.md`](subsystems/REMINDER.md) |
 | 低频 | Android 桌面小组件 / 预览 | `lib/src/widget_*.dart`, `lib/pages/widget_settings_page.dart`, `lib/widgets/desktop_widget_preview.dart`, `android/.../widget/*.kt` (15) | `DesktopWidgetService`, `WidgetWorker`, `RenderMode.surface` | [`subsystems/WIDGET.md`](subsystems/WIDGET.md) |
@@ -30,7 +30,7 @@
 - **版本号**：唯一真源 [`pubspec.yaml`](../../pubspec.yaml) `version:`（运行时 [`lib/src/app_version.dart`](../../lib/src/app_version.dart) 异步读），禁硬编码。
 - **格式与静态分析**：`dart format`（≤ 80 列）；遵循 [`analysis_options.yaml`](../../analysis_options.yaml) 严格模式（`strict-casts`/`strict-inference`/`strict-raw-types` 与 7 条 lint：`always_declare_return_types`、`cancel_subscriptions`、`close_sinks`、`depend_on_referenced_packages`、`directives_ordering`、`prefer_final_locals`、`unawaited_futures`，其中 4 项为 `warning`），禁新增 `// ignore:`；结束前确认 `git status` 洁净。
 - **分层与封装（Import DAG）**：
-  - [`packages/zf_academic/lib/zf_academic.dart`](../../packages/zf_academic/lib/zf_academic.dart) 零 Flutter/`dart:io` 依赖，仅导出 8 个 `src/` 模块的 43 项公开符号（禁暴露 `Page`、内部 HTML/RSA/HTTP 辅助函数）；`dart:io`/`dart:isolate` 限 `cookie_storage.dart`/`dart_io_transport.dart`/`zf_academic_io.dart`；站点降频表 `defaultAcademicPaceHosts` 归 [`lib/src/school.dart`](../../lib/src/school.dart) 注入。
+  - [`packages/zf_academic/lib/zf_academic.dart`](../../packages/zf_academic/lib/zf_academic.dart) 零 Flutter/`dart:io` 依赖，仅导出 8 个 `src/` 模块的 42 项公开符号（禁暴露 `Page`、内部 HTML/RSA/HTTP 辅助函数）；`dart:io`/`dart:isolate` 限 `cookie_storage.dart`/`dart_io_transport.dart`/`zf_academic_io.dart`；站点降频表 `defaultAcademicPaceHosts` 归 [`lib/src/school.dart`](../../lib/src/school.dart) 注入。
   - `lib/src/**` 禁引 `theme/`、`widgets/`、`pages/`、`dart:ui`、`material.dart`、`cupertino.dart`；17 个纯 Dart 领域/规划/引擎/诊断模型模块 + `academic_service.dart` 零 `package:flutter/*` 与 `dart:ui`。
   - `lib/theme/**` 禁引 `widgets/`、`pages/`、`dart:io`、service/repository/cache。
   - `lib/widgets/**` 禁引 `pages/`、`*_repository.dart`、`*_cache.dart`、`*_gateway.dart`、更新/教务/学业 service 与 installer/`zf_academic_io.dart`/`dart:io`/`MethodChannel`（`reminder_permission_tile.dart` 仅消费 `reminder_service.dart` 类型）；`tactile_button.dart` 禁引 `app_menu.dart`（三组件仅经 `interaction_scope.dart` 协作，零全局可变交互单例、零 `SnapshotWidget`/`evenOdd`，`app_menu.dart` 仅允许 `const MaskFilter.blur` 固定 sigma）。
@@ -42,7 +42,7 @@
 
 ### 当前业务现状
 - 青科大默认外网线路 `https://jwglxt.qust.edu.cn/jwglxt`（支持自定义）；两学期制（秋 `3` / 春 `12`，历史 `'16'` 收敛）；GPA 文案「学期平均学分绩点 (GPA)」；10 位学号 `2000 + YY` 推导入学年（超 5 年回退学年学期标签）。
-- 协议与防锁号常量（RFC 6265 属性、PNG 魔数、10 分钟 3 次白名单重登熔断、10s 超时、默认 18 周保底）为正常设计常量，勿当冗余硬编码误删。
+- 协议与防锁号常量（RFC 6265 属性、PNG 魔数、10 分钟 3 次白名单重登熔断、10s 超时）为正常设计常量，勿当冗余硬编码误删。
 
 ---
 

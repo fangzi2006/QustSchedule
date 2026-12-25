@@ -601,8 +601,12 @@ void main() {
           .ancestor(of: find.text('第 2 周'), matching: find.byType(Material))
           .first;
       final weekMenuRect = tester.getRect(weekMenuMaterial);
-      expect(weekMenuRect.center.dx, closeTo(settledWeekRect.center.dx, 1.0));
-      expect(weekMenuRect.top, closeTo(settledWeekRect.top, 1.0));
+      final currentSettledWeekRect = tester.getRect(weekTrigger);
+      expect(
+        weekMenuRect.center.dx,
+        closeTo(currentSettledWeekRect.center.dx, 1.0),
+      );
+      expect(weekMenuRect.top, closeTo(currentSettledWeekRect.top, 1.0));
 
       await tester.tap(find.text('第 2 周'));
       await tester.pumpAndSettle();
