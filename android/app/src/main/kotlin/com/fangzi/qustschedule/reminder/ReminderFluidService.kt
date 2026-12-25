@@ -152,11 +152,16 @@ class ReminderFluidService : Service() {
             context: Context,
             event: ReminderEvent,
         ): Boolean {
+            if (!ReminderNotifier.canPost(context)) {
+                Log.w(TAG, "skip startForegroundService: notifications disabled or ungranted")
+                return false
+            }
             val now = System.currentTimeMillis()
             if (event.startMs <= now || event.endMs < event.startMs) {
                 Log.i(TAG, "skip startForegroundService: event already started or invalid")
                 return false
             }
+            ReminderFluidRenderer.ensureChannel(context)
             val intent = Intent(context, ReminderFluidService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_NAME, event.name)
@@ -195,6 +200,7 @@ class ReminderFluidService : Service() {
          */
         private fun armStopAlarm(context: Context, endMs: Long) {
             val manager = context.getSystemService(AlarmManager::class.java) ?: return
+            disarmStopAlarm(context)
             if (endMs <= System.currentTimeMillis()) return
             val operation = stopAlarmPending(context, create = true) ?: return
             val exact = ReminderPermissions.canScheduleExactAlarms(context)

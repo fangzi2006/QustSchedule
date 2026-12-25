@@ -36,7 +36,10 @@ class _ReminderPageState extends State<ReminderPage>
 
   /// 是否正在跑一次原生操作。**故意不进 State，也不 setState**。
   bool _running = false;
+  bool? _queuedEnabled;
   int? _queuedLeadMinutes;
+  ReminderStyle? _queuedStyle;
+  final List<Completer<void>> _queuedWaiters = <Completer<void>>[];
   int _statusEpoch = 0;
 
   @override
@@ -70,45 +73,79 @@ class _ReminderPageState extends State<ReminderPage>
     }
   }
 
-  /// 串行执行一次原生操作：重入时直接忽略，但已排队的提前量更新会在收尾时合并重跑。
+  /// 串行执行一次原生操作：重入时直接忽略普通一次性按钮，
+  /// 但提醒开关、提前量与流体云形态更新会合并排队并在收尾统一落盘与重排。
   Future<void> _run(Future<void> Function() action) async {
     if (_running) return;
     _running = true;
     try {
       await action();
-      while (_queuedLeadMinutes != null && mounted) {
-        final target = _queuedLeadMinutes!;
+      while (mounted &&
+          (_queuedEnabled != null ||
+              _queuedLeadMinutes != null ||
+              _queuedStyle != null)) {
+        final enabled = _queuedEnabled;
+        final lead = _queuedLeadMinutes;
+        final style = _queuedStyle;
+        final waiters = List<Completer<void>>.of(_queuedWaiters);
+        _queuedEnabled = null;
         _queuedLeadMinutes = null;
-        await widget.model.prefs.setReminderLeadMinutes(target);
-        await widget.service.syncNow(force: true);
-        await _refreshStatus();
+        _queuedStyle = null;
+        _queuedWaiters.clear();
+        try {
+          if (enabled != null) {
+            await widget.model.prefs.setReminderEnabled(enabled);
+          }
+          if (lead != null) {
+            await widget.model.prefs.setReminderLeadMinutes(lead);
+          }
+          if (style != null) {
+            await widget.model.prefs.setReminderStyle(style);
+            if (style == ReminderStyle.banner) {
+              await widget.service.stopFluid();
+            }
+          }
+          await widget.service.syncNow(force: true);
+          await _refreshStatus();
+        } finally {
+          for (final waiter in waiters) {
+            if (!waiter.isCompleted) waiter.complete();
+          }
+        }
       }
     } finally {
       _running = false;
+      for (final waiter in _queuedWaiters) {
+        if (!waiter.isCompleted) waiter.complete();
+      }
+      _queuedWaiters.clear();
     }
   }
 
-  Future<void> _toggleReminder(bool value) => _run(() async {
-    await widget.model.prefs.setReminderEnabled(value);
-    await widget.service.syncNow(force: true);
-    await _refreshStatus();
-  });
+  Future<void> _enqueueSettingsUpdate() {
+    final waiter = Completer<void>();
+    _queuedWaiters.add(waiter);
+    if (!_running) {
+      unawaited(_run(() async {}));
+    }
+    return waiter.future;
+  }
+
+  Future<void> _toggleReminder(bool value) {
+    _queuedEnabled = value;
+    return _enqueueSettingsUpdate();
+  }
 
   Future<void> _commitLead(int minutes) {
     // 不丢弃进行中的新提前量，交由 _run 收尾合并执行最新值。
     _queuedLeadMinutes = minutes;
-    return _run(() async {});
+    return _enqueueSettingsUpdate();
   }
 
-  Future<void> _toggleFluid(bool enabled) => _run(() async {
-    final style = enabled ? ReminderStyle.fluid : ReminderStyle.banner;
-    await widget.model.prefs.setReminderStyle(style);
-    if (!enabled) {
-      await widget.service.stopFluid();
-    }
-    await widget.service.syncNow(force: true);
-    await _refreshStatus();
-  });
+  Future<void> _toggleFluid(bool enabled) {
+    _queuedStyle = enabled ? ReminderStyle.fluid : ReminderStyle.banner;
+    return _enqueueSettingsUpdate();
+  }
 
   Future<void> _stopFluid() => _run(() async {
     await widget.service.stopFluid();
@@ -257,7 +294,7 @@ class _ReminderSettingsCard extends StatefulWidget {
   final AppModel model;
   final ValueListenable<ReminderRuntimeStatus?> statusNotifier;
   final ValueChanged<bool> onToggleReminder;
-  final ValueChanged<int> onCommitLead;
+  final Future<void> Function(int minutes) onCommitLead;
   final ValueChanged<bool> onToggleFluid;
   final VoidCallback onStopFluid;
 
@@ -267,6 +304,17 @@ class _ReminderSettingsCard extends StatefulWidget {
 
 class _ReminderSettingsCardState extends State<_ReminderSettingsCard> {
   int? _leadDraft;
+  int _leadCommitEpoch = 0;
+
+  Future<void> _commitLeadValue(int minutes) async {
+    final epoch = ++_leadCommitEpoch;
+    if (_leadDraft != minutes) {
+      setState(() => _leadDraft = minutes);
+    }
+    await widget.onCommitLead(minutes);
+    if (!mounted || epoch != _leadCommitEpoch) return;
+    setState(() => _leadDraft = null);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -337,12 +385,12 @@ class _ReminderSettingsCardState extends State<_ReminderSettingsCard> {
                         divisions:
                             reminderMaxLeadMinutes - reminderMinLeadMinutes,
                         label: '$lead 分钟',
-                        onChanged: (value) =>
-                            setState(() => _leadDraft = value.round()),
-                        onChangeEnd: (value) {
-                          widget.onCommitLead(value.round());
-                          setState(() => _leadDraft = null);
+                        onChanged: (value) {
+                          _leadCommitEpoch++;
+                          setState(() => _leadDraft = value.round());
                         },
+                        onChangeEnd: (value) =>
+                            unawaited(_commitLeadValue(value.round())),
                       ),
                     ),
                     Text(
@@ -367,10 +415,7 @@ class _ReminderSettingsCardState extends State<_ReminderSettingsCard> {
                             selectedForegroundColor: theme.colorScheme.primary,
                             unselectedForegroundColor:
                                 theme.colorScheme.onSurfaceVariant,
-                            onTap: () {
-                              setState(() => _leadDraft = null);
-                              widget.onCommitLead(minutes);
-                            },
+                            onTap: () => unawaited(_commitLeadValue(minutes)),
                           ),
                       ],
                     ),

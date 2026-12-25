@@ -171,43 +171,51 @@ class _UpdateFlowDialogState extends State<_UpdateFlowDialog>
     await _controller.openExternalUrl(rawUrl);
   }
 
-  Future<void> _onTapUpdateNow() async {
-    if (Theme.of(context).platform == TargetPlatform.android) {
-      final canInstall = await _controller.canInstallPackages();
-      if (!canInstall && mounted) {
-        final action = await showDialog<String>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('需要安装权限'),
-            content: const Text(
-              '青科课表通需要开启「允许安装未知应用」权限才能覆盖升级安装包。\n\n建议先前往系统设置开启权限，开启后返回即可直接更新。',
-            ),
-            actions: [
-              TactileActionButton(
-                variant: TactileActionVariant.text,
-                onPressed: () => Navigator.of(ctx).pop('download'),
-                label: const Text('直接下载'),
-              ),
-              TactileActionButton(
-                variant: TactileActionVariant.filled,
-                onPressed: () => Navigator.of(ctx).pop('settings'),
-                label: const Text('去开启权限'),
-              ),
-            ],
-          ),
-        );
+  bool _handlingUpdateTap = false;
 
-        if (action == 'settings') {
-          await _controller.openInstallSettings();
-          return;
-        } else if (action == null) {
-          return;
+  Future<void> _onTapUpdateNow() async {
+    if (_handlingUpdateTap) return;
+    _handlingUpdateTap = true;
+    try {
+      if (Theme.of(context).platform == TargetPlatform.android) {
+        final canInstall = await _controller.canInstallPackages();
+        if (!canInstall && mounted) {
+          final action = await showDialog<String>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('需要安装权限'),
+              content: const Text(
+                '青科课表通需要开启「允许安装未知应用」权限才能覆盖升级安装包。\n\n建议先前往系统设置开启权限，开启后返回即可直接更新。',
+              ),
+              actions: [
+                TactileActionButton(
+                  variant: TactileActionVariant.text,
+                  onPressed: () => Navigator.of(ctx).pop('download'),
+                  label: const Text('直接下载'),
+                ),
+                TactileActionButton(
+                  variant: TactileActionVariant.filled,
+                  onPressed: () => Navigator.of(ctx).pop('settings'),
+                  label: const Text('去开启权限'),
+                ),
+              ],
+            ),
+          );
+
+          if (action == 'settings') {
+            await _controller.openInstallSettings();
+            return;
+          } else if (action == null) {
+            return;
+          }
         }
       }
-    }
 
-    if (!mounted) return;
-    unawaited(_controller.startDownload());
+      if (!mounted) return;
+      unawaited(_controller.startDownload());
+    } finally {
+      _handlingUpdateTap = false;
+    }
   }
 
   @override

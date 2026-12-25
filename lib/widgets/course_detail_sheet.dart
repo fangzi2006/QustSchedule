@@ -173,12 +173,25 @@ void showResolvedCourseDetails(
   required ResolvedCourseItem item,
   VoidCallback? onPinToTop,
 }) {
+  var busy = false;
+  Future<void> runExclusive(Future<bool> Function() action) async {
+    if (busy) return;
+    busy = true;
+    var popped = false;
+    try {
+      popped = await action();
+    } finally {
+      if (!popped) busy = false;
+    }
+  }
+
   showAppModalBottomSheet<void>(
     context: context,
     builder: (_) => _ResolvedCourseDetailSheet(
       model: model,
       item: item,
       onPinToTop: onPinToTop,
+      runExclusive: runExclusive,
     ),
   );
 }
@@ -446,16 +459,18 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
   const _ResolvedCourseDetailSheet({
     required this.model,
     required this.item,
+    required this.runExclusive,
     this.onPinToTop,
   });
 
   final AppModel model;
   final ResolvedCourseItem item;
+  final Future<void> Function(Future<bool> Function() action) runExclusive;
   final VoidCallback? onPinToTop;
 
-  Future<void> _confirmHideOfficial(BuildContext context) async {
+  Future<bool> _confirmHideOfficial(BuildContext context) async {
     final anchor = item.originAnchor;
-    if (anchor == null) return;
+    if (anchor == null) return false;
     final choice = await showAppModalBottomSheet<String>(
       context: context,
       builder: (ctx) => ScrollableBottomSheetFrame(
@@ -483,11 +498,11 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
         ),
       ),
     );
-    if (choice == null || !context.mounted) return;
+    if (choice == null || !context.mounted) return false;
     final overlay = model.scheduleOverlay;
-    final base = resolveOfficialBase(model, item);
 
     if (choice == 'single') {
+      final base = resolveOfficialBase(model, item);
       final existing = overlay.overlay.lessonPatches
           .where((p) => p.origin.key == anchor.key)
           .firstOrNull;
@@ -510,6 +525,7 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
               ),
       );
     } else {
+      final courseBase = resolveOfficialCourseBase(model, item);
       final existing = overlay.overlay.coursePatches
           .where((p) => p.courseUid == item.courseUid)
           .firstOrNull;
@@ -520,13 +536,13 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
                 id: item.coursePatchId ?? overlay.generatePatchId('cp'),
                 courseUid: item.courseUid,
                 hidden: true,
-                baseName: base.name,
-                baseTeacher: base.teacher,
-                baseLocation: base.location,
+                baseName: courseBase.name,
+                baseTeacher: courseBase.teacher,
+                baseLocation: courseBase.location,
               ),
       );
     }
-    if (!context.mounted) return;
+    if (!context.mounted) return false;
     final nav = Navigator.of(context);
     showAppSnackBar(
       context,
@@ -538,9 +554,10 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
       ),
     );
     nav.pop();
+    return true;
   }
 
-  Future<void> _restore(BuildContext context) async {
+  Future<void> _restore(BuildContext context) => runExclusive(() async {
     final overlay = model.scheduleOverlay;
     if (item.lessonPatchId != null) {
       await overlay.removeLessonPatch(item.lessonPatchId!);
@@ -548,11 +565,12 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
     if (item.coursePatchId != null) {
       await overlay.removeCoursePatch(item.courseUid);
     }
-    if (!context.mounted) return;
+    if (!context.mounted) return false;
     final nav = Navigator.of(context);
     showAppSnackBar(context, message: '已还原为教务原样', aboveDock: true);
     nav.pop();
-  }
+    return true;
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -666,7 +684,7 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
             children: <Widget>[
               TactileActionButton(
                 variant: TactileActionVariant.outlined,
-                onPressed: () async {
+                onPressed: () => runExclusive(() async {
                   if (isCustom && item.customCourseId != null) {
                     await model.scheduleOverlay.removeCustomCourse(
                       item.customCourseId!,
@@ -683,11 +701,12 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
                               model.scheduleOverlay.undoLastChange(),
                         ),
                       );
+                      return true;
                     }
-                  } else {
-                    await _confirmHideOfficial(context);
+                    return false;
                   }
-                },
+                  return _confirmHideOfficial(context);
+                }),
                 label: Text(isCustom ? '删除' : '隐藏'),
               ),
               if (onPinToTop != null) ...<Widget>[

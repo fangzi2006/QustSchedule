@@ -40,21 +40,21 @@ abstract class TermScheduleCache {
   Future<void> clear();
 }
 
-/// 文件实现：`zf-term-schedules-cache.json`（基于 `SafeJsonFile` 原子更新 + 读穿缓存）。
+/// 文件实现：`zf-term-schedules-cache.json`（基于 `TermJsonFileStore` 原子更新 + 读穿缓存）。
 class FileTermScheduleCache implements TermScheduleCache {
-  FileTermScheduleCache._(File file) : _store = SafeJsonFile(file);
+  FileTermScheduleCache._(File file) : this.fromFile(file);
 
-  FileTermScheduleCache.fromFile(File file) : _store = SafeJsonFile(file);
+  FileTermScheduleCache.fromFile(File file)
+    : _store = TermJsonFileStore(
+        file,
+        scopeField: 'baseUrl',
+        scopeMatcher: sameSchool,
+      );
 
-  final SafeJsonFile _store;
-
-  bool _loadedRoot = false;
-  String _cachedBaseUrl = '';
-  Map<String, Map<String, dynamic>> _cachedRawTerms =
-      <String, Map<String, dynamic>>{};
+  final TermJsonFileStore _store;
 
   @visibleForTesting
-  int debugDiskReadCount = 0;
+  int get debugDiskReadCount => _store.debugDiskReadCount;
 
   static Future<FileTermScheduleCache> open({
     String fileName = 'zf-term-schedules-cache.json',
@@ -64,41 +64,6 @@ class FileTermScheduleCache implements TermScheduleCache {
     return FileTermScheduleCache._(File('${targetDir.path}/$fileName'));
   }
 
-  static bool _isValidRoot(Object? decoded) =>
-      decoded is Map<String, dynamic> &&
-      decoded['baseUrl'] is String &&
-      decoded['terms'] is Map<String, dynamic>;
-
-  Future<void> _ensureRootLoaded() async {
-    if (_loadedRoot) return;
-    debugDiskReadCount++;
-    final res = await _store.readJson(isValid: _isValidRoot);
-    final decoded = res.data;
-    if (decoded is! Map<String, dynamic>) {
-      if (res.hadUnrecoverableCorruption) {
-        await clear();
-      } else {
-        _loadedRoot = true;
-        _cachedBaseUrl = '';
-        _cachedRawTerms = <String, Map<String, dynamic>>{};
-      }
-      return;
-    }
-    final savedBaseUrl = (decoded['baseUrl'] as String?) ?? '';
-    final rawTerms = decoded['terms'];
-    final nextTerms = <String, Map<String, dynamic>>{};
-    if (rawTerms is Map<String, dynamic>) {
-      rawTerms.forEach((key, value) {
-        if (value is Map<String, dynamic>) {
-          nextTerms[key] = value;
-        }
-      });
-    }
-    _cachedBaseUrl = savedBaseUrl;
-    _cachedRawTerms = nextTerms;
-    _loadedRoot = true;
-  }
-
   @override
   Future<CachedTermSchedule?> load(
     String termId, {
@@ -106,11 +71,8 @@ class FileTermScheduleCache implements TermScheduleCache {
   }) async {
     if (termId.isEmpty) return null;
     try {
-      await _ensureRootLoaded();
-      if (_cachedBaseUrl.isEmpty || !sameSchool(_cachedBaseUrl, baseUrl)) {
-        return null;
-      }
-      final rawTerm = _cachedRawTerms[termId];
+      final hit = await _store.loadRaw(termId, scope: baseUrl);
+      final rawTerm = hit.raw;
       if (rawTerm == null) return null;
       final schedule = FileScheduleCache.scheduleFromJson(rawTerm['schedule']);
       if (schedule == null) return null;
@@ -118,7 +80,7 @@ class FileTermScheduleCache implements TermScheduleCache {
           DateTime.tryParse((rawTerm['fetchedAt'] as String?) ?? '') ??
           DateTime.fromMillisecondsSinceEpoch(0);
       return CachedTermSchedule(
-        baseUrl: _cachedBaseUrl,
+        baseUrl: hit.scope,
         schedule: schedule,
         fetchedAt: fetchedAt,
       );
@@ -135,49 +97,11 @@ class FileTermScheduleCache implements TermScheduleCache {
       'fetchedAt': cached.fetchedAt.toIso8601String(),
       'schedule': FileScheduleCache.scheduleToJson(cached.schedule),
     };
-    try {
-      await _store.updateJson(
-        isValid: _isValidRoot,
-        transform: (current) {
-          final terms = <String, dynamic>{};
-          if (current is Map<String, dynamic>) {
-            final savedBaseUrl = (current['baseUrl'] as String?) ?? '';
-            final rawTerms = current['terms'];
-            if (savedBaseUrl.isNotEmpty &&
-                sameSchool(savedBaseUrl, cached.baseUrl) &&
-                rawTerms is Map<String, dynamic>) {
-              rawTerms.forEach((key, value) {
-                if (value is Map<String, dynamic>) {
-                  terms[key] = value;
-                }
-              });
-            }
-          }
-          terms[termId] = entryMap;
-          _cachedBaseUrl = cached.baseUrl;
-          _cachedRawTerms = <String, Map<String, dynamic>>{
-            for (final e in terms.entries)
-              if (e.value is Map<String, dynamic>)
-                e.key: e.value as Map<String, dynamic>,
-          };
-          _loadedRoot = true;
-          return <String, Object?>{
-            'baseUrl': cached.baseUrl,
-            'updatedAt': DateTime.now().toIso8601String(),
-            'terms': terms,
-          };
-        },
-      );
-    } catch (_) {}
+    await _store.updateRawTerm(termId, (_) => entryMap, scope: cached.baseUrl);
   }
 
   @override
-  Future<void> clear() async {
-    _loadedRoot = true;
-    _cachedBaseUrl = '';
-    _cachedRawTerms = <String, Map<String, dynamic>>{};
-    await _store.clear();
-  }
+  Future<void> clear() => _store.clear();
 }
 
 /// 占位实现：目录尚未初始化前空转。

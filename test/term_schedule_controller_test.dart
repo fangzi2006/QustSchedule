@@ -246,5 +246,68 @@ void main() {
         expect(model.termSchedule.maxWeek, 1);
       },
     );
+
+    test('切校后 syncScheduleContext 先清旧校再写入新校上下文，不擦除刚同步的新校课表', () async {
+      final backend = FakeBackend(
+        fetchBehavior: (call, termId) async =>
+            _termSchedule(termId ?? '2025-2026-2', '新校课程'),
+      );
+      final model = AppModel(
+        service: ScheduleService(
+          credentials: InMemoryCredentialStore(),
+          cookieStorage: FakeSessionRepository(),
+          backendFactory: (_) => backend,
+          baseUrl: 'https://school-a.edu.cn/jwglxt',
+        ),
+        preferences: Preferences.inMemory(),
+        termScheduleCache: InMemoryTermScheduleCache(),
+        schoolBaseUrl: 'https://school-a.edu.cn/jwglxt',
+      );
+      addTearDown(model.dispose);
+
+      model.termSchedule.syncScheduleContext(
+        schoolBaseUrl: 'https://school-a.edu.cn/jwglxt',
+        currentTermId: '2025-2026-1',
+        currentSchedule: _termSchedule('2025-2026-1', 'A校课'),
+      );
+      await model.termSchedule.openInitialTerm();
+      expect(model.termSchedule.schedule?.entries.first.name, 'A校课');
+
+      // 切到 B 校：新上下文必须完整保留，首开无需重复联网
+      model.termSchedule.syncScheduleContext(
+        schoolBaseUrl: 'https://school-b.edu.cn/jwglxt',
+        currentTermId: '2025-2026-2',
+        currentSchedule: _termSchedule('2025-2026-2', 'B校课'),
+      );
+      await model.termSchedule.openInitialTerm();
+      expect(model.termSchedule.selectedTermId, '2025-2026-2');
+      expect(model.termSchedule.schedule?.entries.first.name, 'B校课');
+      expect(backend.fetchCount, 0);
+    });
+
+    test('FileTermScheduleCache 并发 load/save 与 clear 不复活已删数据', () async {
+      final dir = await Directory.systemTemp.createTemp('term_sched_race_');
+      addTearDown(() async {
+        if (dir.existsSync()) await dir.delete(recursive: true);
+      });
+      final file = File('${dir.path}/zf-term-schedules-cache.json');
+      const baseUrl = 'https://jw.example.edu.cn/jwglxt';
+
+      final writer = FileTermScheduleCache.fromFile(file);
+      await writer.save(
+        CachedTermSchedule(
+          baseUrl: baseUrl,
+          schedule: _termSchedule('2024-2025-1', '旧课'),
+          fetchedAt: DateTime(2026, 1, 1),
+        ),
+      );
+
+      final reader = FileTermScheduleCache.fromFile(file);
+      final loadFuture = reader.load('2024-2025-1', baseUrl: baseUrl);
+      final clearFuture = reader.clear();
+      await Future.wait(<Future<Object?>>[loadFuture, clearFuture]);
+
+      expect(await reader.load('2024-2025-1', baseUrl: baseUrl), isNull);
+    });
   });
 }

@@ -353,6 +353,34 @@ void main() {
         DateTime(2027, 1, 1, 8),
       ]);
     });
+
+    test('开学前假期不误排第 1 周课程，异常 endPeriod < startPeriod 自动钳制合法范围', () {
+      // termStart 为周一 2026-09-07，now 在开学前 5 天（2026-09-02）
+      final preTermOnly = planCourseReminders(
+        entries: <ScheduleEntry>[
+          entryOf(id: 'c1', day: 4, start: 1, end: 2, weeks: <int>[1]),
+        ],
+        termStart: DateTime(2026, 9, 7),
+        timetables: <Timetable>[tableOf()],
+        sectionCounts: countsOf(),
+        now: DateTime(2026, 9, 2, 6),
+        leadMinutes: 10,
+        maxWeek: 18,
+        horizonDays: 5, // 覆盖 9/2..9/6，全部在开学前
+      );
+      expect(preTermOnly.events, isEmpty);
+
+      // 异常数据 endPeriod < startPeriod：必须钳制为 endPeriod == startPeriod，避免 Kotlin 整包拒收
+      final malformed = plan(
+        entries: <ScheduleEntry>[
+          entryOf(id: 'bad', day: 1, start: 3, end: 1, weeks: <int>[1]),
+        ],
+        horizonDays: 1,
+      );
+      expect(malformed.events.length, 1);
+      expect(malformed.events.single.startPeriod, 3);
+      expect(malformed.events.single.endPeriod, 3);
+    });
   });
 
   group('指纹与 payload', () {

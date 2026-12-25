@@ -22,14 +22,34 @@ Future<void> showOverlapClusterSheet(
   required AppModel model,
   required OverlapCluster cluster,
   required void Function(ResolvedCourseItem item) onOpenCourse,
-}) => showAppModalBottomSheet<void>(
-  context: context,
-  builder: (_) => _OverlapClusterSheet(
-    model: model,
-    cluster: cluster,
-    onOpenCourse: onOpenCourse,
-  ),
-);
+}) {
+  var pinning = false;
+  return showAppModalBottomSheet<void>(
+    context: context,
+    builder: (_) => _OverlapClusterSheet(
+      model: model,
+      cluster: cluster,
+      onOpenCourse: onOpenCourse,
+      onPinInstance: (ctx, instanceId) async {
+        if (pinning) return;
+        pinning = true;
+        var popped = false;
+        try {
+          await model.scheduleOverlay.pinClusterInstance(
+            cluster.clusterKey,
+            instanceId,
+          );
+          if (ctx.mounted) {
+            popped = true;
+            Navigator.of(ctx).pop();
+          }
+        } finally {
+          if (!popped) pinning = false;
+        }
+      },
+    ),
+  );
+}
 
 /// 放假 / 整天调课编辑抽屉（分段胶囊 + 实时课名预览 + 学期月历）。
 Future<void> showDayOverrideEditorSheet(
@@ -64,11 +84,14 @@ class _OverlapClusterSheet extends StatelessWidget {
     required this.model,
     required this.cluster,
     required this.onOpenCourse,
+    required this.onPinInstance,
   });
 
   final AppModel model;
   final OverlapCluster cluster;
   final void Function(ResolvedCourseItem item) onOpenCourse;
+  final Future<void> Function(BuildContext context, String instanceId)
+  onPinInstance;
 
   @override
   Widget build(BuildContext context) {
@@ -108,13 +131,7 @@ class _OverlapClusterSheet extends StatelessWidget {
               item: item,
               showLocation: model.prefs.showLocation,
               isPinned: item.instanceId == cluster.pinnedItem.instanceId,
-              onPin: () async {
-                await model.scheduleOverlay.pinClusterInstance(
-                  cluster.clusterKey,
-                  item.instanceId,
-                );
-                if (context.mounted) Navigator.of(context).pop();
-              },
+              onPin: () => onPinInstance(context, item.instanceId),
               onTap: () {
                 Navigator.of(context).pop();
                 onOpenCourse(item);
@@ -398,7 +415,10 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
     return count;
   }
 
+  bool _submitting = false;
+
   Future<void> _save() async {
+    if (_submitting) return;
     final overlay = widget.model.scheduleOverlay;
     final startIso = formatIsoDate(_startDate);
     final init = widget.initial;
@@ -416,56 +436,81 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
         );
         return;
       }
-      final targetIso = formatIsoDate(_targetDate);
-      if (init != null) {
-        await overlay.updateDayOverride(
-          DayOverrideRule(
-            id: init.id,
+    }
+
+    _submitting = true;
+    var popped = false;
+    try {
+      if (_mode == DayOverrideMode.moveDate) {
+        final targetIso = formatIsoDate(_targetDate);
+        if (init != null) {
+          await overlay.updateDayOverride(
+            DayOverrideRule(
+              id: init.id,
+              mode: DayOverrideMode.moveDate,
+              startDateIso: startIso,
+              targetDateIso: targetIso,
+            ),
+          );
+        } else {
+          await overlay.addDayOverride(
             mode: DayOverrideMode.moveDate,
             startDateIso: startIso,
             targetDateIso: targetIso,
-          ),
-        );
+          );
+        }
       } else {
-        await overlay.addDayOverride(
-          mode: DayOverrideMode.moveDate,
-          startDateIso: startIso,
-          targetDateIso: targetIso,
-        );
-      }
-    } else {
-      final actualEnd = _endDate.isBefore(_startDate) ? _startDate : _endDate;
-      final endIso = formatIsoDate(actualEnd);
-      if (init != null) {
-        await overlay.updateDayOverride(
-          DayOverrideRule(
-            id: init.id,
+        final actualEnd = _endDate.isBefore(_startDate) ? _startDate : _endDate;
+        final endIso = formatIsoDate(actualEnd);
+        if (init != null) {
+          await overlay.updateDayOverride(
+            DayOverrideRule(
+              id: init.id,
+              mode: DayOverrideMode.holiday,
+              startDateIso: startIso,
+              endDateIso: endIso,
+            ),
+          );
+        } else {
+          await overlay.addDayOverride(
             mode: DayOverrideMode.holiday,
             startDateIso: startIso,
             endDateIso: endIso,
-          ),
-        );
-      } else {
-        await overlay.addDayOverride(
-          mode: DayOverrideMode.holiday,
-          startDateIso: startIso,
-          endDateIso: endIso,
-        );
+          );
+        }
       }
-    }
 
-    if (!mounted) return;
-    final nav = Navigator.of(context);
-    showAppSnackBar(
-      context,
-      message: _mode == DayOverrideMode.holiday ? '已设置放假停课' : '已保存整天调课',
-      aboveDock: true,
-      action: SnackBarAction(
-        label: '撤销',
-        onPressed: () => overlay.undoLastChange(),
-      ),
-    );
-    nav.pop();
+      if (!mounted) return;
+      final nav = Navigator.of(context);
+      showAppSnackBar(
+        context,
+        message: _mode == DayOverrideMode.holiday ? '已设置放假停课' : '已保存整天调课',
+        aboveDock: true,
+        action: SnackBarAction(
+          label: '撤销',
+          onPressed: () => overlay.undoLastChange(),
+        ),
+      );
+      popped = true;
+      nav.pop();
+    } finally {
+      if (!popped) _submitting = false;
+    }
+  }
+
+  Future<void> _delete() async {
+    if (_submitting) return;
+    _submitting = true;
+    var popped = false;
+    try {
+      await widget.model.scheduleOverlay.removeDayOverride(widget.initial!.id);
+      if (mounted) {
+        popped = true;
+        Navigator.of(context).pop();
+      }
+    } finally {
+      if (!popped) _submitting = false;
+    }
   }
 
   @override
@@ -660,12 +705,7 @@ class _DayOverrideEditorSheetState extends State<_DayOverrideEditorSheet> {
           const SizedBox(height: 16),
           ScheduleSheetActions(
             destructiveLabel: widget.initial != null ? '删除' : null,
-            onDestructive: () async {
-              await widget.model.scheduleOverlay.removeDayOverride(
-                widget.initial!.id,
-              );
-              if (context.mounted) Navigator.of(context).pop();
-            },
+            onDestructive: _delete,
             onSave: sameMoveDay ? null : _save,
           ),
         ],

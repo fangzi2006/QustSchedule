@@ -120,6 +120,32 @@ class UpdateService {
     caseSensitive: false,
   );
   static final RegExp _pathSplitRe = RegExp(r'[/\\]');
+  static final RegExp _contentRangeRe = RegExp(
+    r'^bytes\s+(\d+)-(\d+)/(\d+|\*)$',
+    caseSensitive: false,
+  );
+
+  static ({int start, int end, int? total})? _parseContentRange(String? raw) {
+    if (raw == null) return null;
+    final match = _contentRangeRe.firstMatch(raw.trim());
+    if (match == null) return null;
+    final start = int.tryParse(match.group(1)!);
+    final end = int.tryParse(match.group(2)!);
+    final totalRaw = match.group(3)!;
+    final total = totalRaw == '*' ? null : int.tryParse(totalRaw);
+    if (start == null || end == null || end < start) return null;
+    if (totalRaw != '*' && (total == null || total <= end)) return null;
+    return (start: start, end: end, total: total);
+  }
+
+  static bool _isUnexpectedHtmlForBinaryAsset(
+    HttpClientResponse response,
+    String assetName,
+  ) {
+    if (!_updateArtifactExtRe.hasMatch(assetName)) return false;
+    final mime = response.headers.contentType?.mimeType.toLowerCase() ?? '';
+    return mime == 'text/html' || mime == 'application/xhtml+xml';
+  }
 
   /// 当前正在进行中的下载目标路径引用计数（归一化后），防止取消后立即重试时
   /// 旧任务 `finally` 误解保护，从而让 `cleanOldUpdateFiles` 删掉新任务的 `.part*` 分片。
@@ -758,19 +784,44 @@ class UpdateService {
           );
 
           if (probeRes.statusCode == HttpStatus.partialContent) {
-            // 服务端支持 Range (206)
-            int totalBytes = asset.size;
-            final cr = probeRes.headers.value(HttpHeaders.contentRangeHeader);
-            if (cr != null && cr.contains('/')) {
-              final parsedTotal = int.tryParse(cr.split('/').last.trim());
-              if (parsedTotal != null && parsedTotal > 0) {
-                totalBytes = parsedTotal;
-              }
+            if (_isUnexpectedHtmlForBinaryAsset(probeRes, asset.name)) {
+              await _raceWithCancel(
+                probeRes.drain<void>().timeout(_downloadConnectTimeout),
+                probeCancelSignal,
+              );
+              lastError = HttpException(
+                '代理返回了网页内容而非安装包',
+                uri: Uri.parse(downloadUrl),
+              );
+              continue;
             }
+            // 服务端支持 Range (206)：严格校验 Content-Range 起止与权威体积
+            final parsedRange = _parseContentRange(
+              probeRes.headers.value(HttpHeaders.contentRangeHeader),
+            );
             await _raceWithCancel(
               probeRes.drain<void>().timeout(_downloadConnectTimeout),
               probeCancelSignal,
             );
+            if (parsedRange == null ||
+                parsedRange.start != 0 ||
+                parsedRange.end != 0) {
+              lastError = HttpException(
+                '206 响应 Content-Range 异常',
+                uri: Uri.parse(downloadUrl),
+              );
+              continue;
+            }
+            if (asset.size > 0 &&
+                parsedRange.total != null &&
+                parsedRange.total != asset.size) {
+              lastError = HttpException(
+                '文件大小不匹配（期望 ${asset.size}，实际 ${parsedRange.total}）',
+                uri: Uri.parse(downloadUrl),
+              );
+              continue;
+            }
+            final totalBytes = parsedRange.total ?? asset.size;
 
             if (totalBytes >= _minChunkingBytes) {
               try {
@@ -804,11 +855,35 @@ class UpdateService {
               );
             }
           } else if (probeRes.statusCode == HttpStatus.ok) {
+            if (_isUnexpectedHtmlForBinaryAsset(probeRes, asset.name)) {
+              await _raceWithCancel(
+                probeRes.drain<void>().timeout(_downloadConnectTimeout),
+                probeCancelSignal,
+              );
+              lastError = HttpException(
+                '代理返回了网页内容而非安装包',
+                uri: Uri.parse(downloadUrl),
+              );
+              continue;
+            }
+            if (asset.size > 0 &&
+                probeRes.contentLength > 0 &&
+                probeRes.contentLength != asset.size) {
+              await _raceWithCancel(
+                probeRes.drain<void>().timeout(_downloadConnectTimeout),
+                probeCancelSignal,
+              );
+              lastError = HttpException(
+                '文件大小不匹配（期望 ${asset.size}，实际 ${probeRes.contentLength}）',
+                uri: Uri.parse(downloadUrl),
+              );
+              continue;
+            }
             // 服务端忽略了 Range 返回了 200，说明不支持 Range，但此时流已就绪！
             // 零额外网络握手，直接复用当前响应流作为单线程下载
-            final totalBytes = probeRes.contentLength > 0
-                ? probeRes.contentLength
-                : asset.size;
+            final totalBytes = asset.size > 0
+                ? asset.size
+                : (probeRes.contentLength > 0 ? probeRes.contentLength : 0);
             await _downloadSingleStream(
               response: probeRes,
               targetFile: file,
@@ -831,6 +906,12 @@ class UpdateService {
           // SHA256 校验（卸载至后台 Isolate 避免大安装包哈希阻塞 UI 线程）
           if (expectedSha256 != null && expectedSha256.isNotEmpty) {
             final digestHex = await _computeFileSha256(file.path);
+            if (cancelToken?.isCancelled == true) {
+              try {
+                if (await file.exists()) await file.delete();
+              } catch (_) {}
+              throw Exception('下载已取消');
+            }
             if (digestHex != expectedSha256.trim().toLowerCase()) {
               await file.delete();
               throw StateError('文件校验不匹配，安装包可能已损坏或被篡改');
@@ -921,6 +1002,7 @@ class UpdateService {
           partFile: partFile,
           start: start,
           end: end,
+          totalBytes: totalBytes,
           workerIndex: i,
           onBytes: (receivedInChunk) {
             workerReceived[i] = receivedInChunk;
@@ -1032,6 +1114,7 @@ class UpdateService {
     required File partFile,
     required int start,
     required int end,
+    required int totalBytes,
     required int workerIndex,
     required void Function(int receivedInChunk) onBytes,
     CancelToken? cancelToken,
@@ -1095,6 +1178,32 @@ class UpdateService {
         }
         throw HttpException(
           'Chunk $workerIndex HTTP ${response.statusCode}',
+          uri: Uri.parse(downloadUrl),
+        );
+      }
+
+      final parsedRange = _parseContentRange(
+        response.headers.value(HttpHeaders.contentRangeHeader),
+      );
+      if (parsedRange == null ||
+          parsedRange.start != start ||
+          parsedRange.end != end ||
+          (parsedRange.total != null &&
+              totalBytes > 0 &&
+              parsedRange.total != totalBytes)) {
+        try {
+          await _raceWithCancel(
+            response.drain<void>().timeout(_downloadConnectTimeout),
+            cancelSignal,
+          );
+        } catch (e) {
+          if (cancelSignal.isCompleted) {
+            _cancelLateResponse(response);
+          }
+          rethrow;
+        }
+        throw HttpException(
+          'Chunk $workerIndex Content-Range 不匹配',
           uri: Uri.parse(downloadUrl),
         );
       }

@@ -233,101 +233,57 @@ ReminderPlan planCourseReminders({
     entries: entries,
     maxWeeks: safeMaxWeek,
   );
+  final projector = ScheduleDayProjector(
+    schedule: schedule,
+    overlay: effectiveOverlay,
+    termStart: termStart,
+    timetables: timetables,
+    sectionCounts: sectionCounts,
+    maxWeek: safeMaxWeek,
+  );
 
-  final weekItemsByDay = <int, Map<int, List<ResolvedCourseItem>>>{};
-  final sectionCache = <String, List<SectionTime>>{};
   final events = <CourseReminderEvent>[];
   var skipped = 0;
 
   final nowMs = now.millisecondsSinceEpoch;
   final startUtc = DateTime.utc(now.year, now.month, now.day);
-  final termStartUtc = DateTime.utc(
-    termStart.year,
-    termStart.month,
-    termStart.day,
-  );
   for (var offset = 0; offset < days; offset++) {
     final dateUtc = DateTime.utc(
       startUtc.year,
       startUtc.month,
       startUtc.day + offset,
     );
-    final week = weekOf(termStartUtc, dateUtc);
-    if (week < 1 || week > safeMaxWeek) continue;
-
-    final byDay = weekItemsByDay[week] ??= () {
-      final grouped = <int, List<ResolvedCourseItem>>{};
-      final projected = projectScheduleWeek(
-        schedule: schedule,
-        overlay: effectiveOverlay,
-        termStart: termStartUtc,
-        week: week,
-        maxWeek: safeMaxWeek,
-      );
-      // 每个重叠簇仅提醒置顶主课
-      for (final item in projected.pinnedItems) {
-        (grouped[item.day] ??= <ResolvedCourseItem>[]).add(item);
-      }
-      return grouped;
-    }();
-    final dayItems = byDay[dateUtc.weekday];
-    if (dayItems == null || dayItems.isEmpty) continue;
-
-    final table = activeTimetableAt(timetables, dateUtc);
-    if (table == null) continue;
-    final sections = sectionCache[table.id] ??= reconcileSections(
-      table.sections,
-      sectionCounts,
+    final dayProjection = projector.projectDay(
+      dateUtc,
+      maxPeriodClamp: 30,
+      onSkipped: () => skipped++,
     );
+    final week = dayProjection.week;
+    if (week == null || dayProjection.courses.isEmpty) continue;
 
-    final dayStartLocal = DateTime(dateUtc.year, dateUtc.month, dateUtc.day);
-    final nextDayStartLocal = DateTime(
-      dateUtc.year,
-      dateUtc.month,
-      dateUtc.day + 1,
-    );
-    final dayStartMs = dayStartLocal.millisecondsSinceEpoch;
-    final isStandardDay =
-        nextDayStartLocal.millisecondsSinceEpoch - dayStartMs == 86400000;
-
-    for (final item in dayItems) {
-      final startMinutes = sectionStartMinutes(sections, item.startPeriod);
-      if (startMinutes == null) {
-        skipped++;
-        continue;
-      }
-      // 结束时刻要取「末节的**下课**时间」，不是末节的开始时间。
-      // 取不到就退化成零时长，绝不让 endMs < startMs。
-      final endMinutes =
-          sectionEndMinutes(sections, item.endPeriod) ?? startMinutes;
-
-      final startMs = isStandardDay
-          ? dayStartMs + startMinutes * 60000
-          : dateAtMinutes(dayStartLocal, startMinutes).millisecondsSinceEpoch;
-      final endMs = isStandardDay
-          ? dayStartMs + endMinutes * 60000
-          : dateAtMinutes(dayStartLocal, endMinutes).millisecondsSinceEpoch;
-      final remindAtMs = startMs - leadMs;
+    for (final course in dayProjection.courses) {
+      final remindAtMs = course.startMs - leadMs;
       // 已经过点的、以及"提前量把时间推到过去"的，都不补发。
       if (remindAtMs <= nowMs) continue;
 
+      final item = course.item;
       events.add(
         CourseReminderEvent(
           id: reminderEventId(
             entryId: item.instanceId,
             date: dateUtc,
-            startPeriod: item.startPeriod,
+            startPeriod: course.startPeriod,
           ),
           entryId: item.instanceId,
           name: item.name,
           teacher: item.teacher,
           // 与课表格子共用同一套文本派生：通知里也只放房间号。
           location: roomOnly(item.location),
-          startMs: startMs,
-          endMs: endMs,
+          startMs: course.startMs,
+          endMs: course.endMs,
           remindAtMs: remindAtMs,
-          startPeriod: item.startPeriod,
-          endPeriod: item.endPeriod,
+          startPeriod: course.startPeriod,
+          endPeriod: course.endPeriod,
           week: week,
         ),
       );

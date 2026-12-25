@@ -106,40 +106,64 @@ class _TimetableEditPageState extends State<TimetableEditPage> {
     });
   }
 
+  bool _submitting = false;
+  bool _confirmingLeave = false;
+
   Future<void> _save() async {
+    if (_submitting) return;
     final draft = _draft;
     if (draft == null) return;
-    await model.prefs.upsertTimetable(
-      draft.copyWith(
-        sections: reconcileSections(draft.sections, model.prefs.sectionCounts),
-      ),
-    );
-    if (!mounted) return;
-    setState(() => _dirty = false);
-    Navigator.of(context).pop();
+    _submitting = true;
+    var popped = false;
+    try {
+      await model.prefs.upsertTimetable(
+        draft.copyWith(
+          sections: reconcileSections(
+            draft.sections,
+            model.prefs.sectionCounts,
+          ),
+        ),
+      );
+      if (!mounted) return;
+      setState(() => _dirty = false);
+      popped = true;
+      Navigator.of(context).pop();
+    } finally {
+      if (!popped) _submitting = false;
+    }
   }
 
   Future<void> _confirmLeave() async {
-    final leave = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('放弃修改？'),
-        content: Text(_isNew ? '这张作息表还没保存，离开后不会创建。' : '这张作息表有未保存的改动，离开后会丢失。'),
-        actions: <Widget>[
-          TactileActionButton(
-            variant: TactileActionVariant.text,
-            onPressed: () => Navigator.of(context).pop(false),
-            label: const Text('继续编辑'),
-          ),
-          TactileActionButton(
-            variant: TactileActionVariant.filled,
-            onPressed: () => Navigator.of(context).pop(true),
-            label: const Text('放弃'),
-          ),
-        ],
-      ),
-    );
-    if (leave == true && mounted) Navigator.of(context).pop();
+    if (_confirmingLeave || _submitting) return;
+    _confirmingLeave = true;
+    var popped = false;
+    try {
+      final leave = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('放弃修改？'),
+          content: Text(_isNew ? '这张作息表还没保存，离开后不会创建。' : '这张作息表有未保存的改动，离开后会丢失。'),
+          actions: <Widget>[
+            TactileActionButton(
+              variant: TactileActionVariant.text,
+              onPressed: () => Navigator.of(context).pop(false),
+              label: const Text('继续编辑'),
+            ),
+            TactileActionButton(
+              variant: TactileActionVariant.filled,
+              onPressed: () => Navigator.of(context).pop(true),
+              label: const Text('放弃'),
+            ),
+          ],
+        ),
+      );
+      if (leave == true && mounted) {
+        popped = true;
+        Navigator.of(context).pop();
+      }
+    } finally {
+      if (!popped) _confirmingLeave = false;
+    }
   }
 
   @override

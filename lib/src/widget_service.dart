@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:zf_academic/zf_academic.dart';
 
 import 'app_model.dart';
+import 'debounced_sync_queue.dart';
 import 'diagnostics/diagnostic_models.dart';
 import 'route_settled.dart';
 import 'schedule_engine/schedule_overlay.dart';
@@ -90,12 +91,15 @@ class DesktopWidgetService {
     DateTime Function()? now,
   }) : _ownsGateway = gateway == null,
        _gateway = gateway ?? MethodChannelDesktopWidgetGateway(),
-       // ignore: prefer_initializing_formals
-       _debounce = debounce,
        _nowOverride = now {
+    _queue = DebouncedSyncQueue<bool>(
+      debounce: debounce,
+      fallbackResult: false,
+      onSync: _syncOnce,
+      onCancel: _gateway.clearSnapshot,
+    );
     model.scheduleState.addListener(_onChanged);
     model.routeNotifier.addListener(_onChanged);
-    model.academic.addListener(_onChanged);
     model.academic.currentTermExamsNotifier.addListener(_onChanged);
     model.prefs.prefsNotifier.addListener(_onChanged);
     model.prefs.showExamsInScheduleNotifier.addListener(_onChanged);
@@ -105,17 +109,10 @@ class DesktopWidgetService {
   final AppModel model;
   final bool _ownsGateway;
   final DesktopWidgetGateway _gateway;
-  final Duration _debounce;
   final DateTime Function()? _nowOverride;
+  late final DebouncedSyncQueue<bool> _queue;
 
   DateTime _now() => (_nowOverride ?? DateTime.now)();
-
-  Timer? _timer;
-  bool _disposed = false;
-  Future<bool>? _syncInFlight;
-  bool _resyncQueued = false;
-  bool _resyncForceQueued = false;
-  int _syncEpoch = 0;
 
   String? _lastFingerprint;
   String? _lastPayloadJson;
@@ -125,87 +122,46 @@ class DesktopWidgetService {
   String? get lastFingerprint => _lastFingerprint;
   int get lastPayloadBytes => _lastPayloadJson?.length ?? 0;
 
-  void _onChanged() {
-    if (_disposed) return;
-    _timer?.cancel();
-    _timer = Timer(_debounce, () => unawaited(syncNow()));
-  }
+  void _onChanged() => _queue.schedule();
 
   /// 立即同步一次桌面小组件快照。
   ///
   /// [force] 为 `true` 时忽略指纹去重（如回到前台、覆盖安装后兜底刷新）。
-  Future<bool> syncNow({bool force = false}) {
-    if (_disposed) return Future<bool>.value(false);
-    _timer?.cancel();
-    _timer = null;
+  Future<bool> syncNow({bool force = false}) => _queue.syncNow(force: force);
 
-    final active = _syncInFlight;
-    if (active != null) {
-      _resyncQueued = true;
-      _resyncForceQueued = _resyncForceQueued || force;
-      return active;
-    }
-
-    final future = _runSyncLoop(force);
-    _syncInFlight = future;
-    return future;
-  }
-
-  Future<bool> _runSyncLoop(bool initialForce) async {
-    var force = initialForce;
-    var ok = false;
-    try {
-      while (!_disposed) {
-        _resyncQueued = false;
-        _resyncForceQueued = false;
-        ok = await _syncOnce(force: force);
-        if (!_resyncQueued || _disposed) break;
-        force = _resyncForceQueued;
-      }
-      return ok;
-    } finally {
-      _syncInFlight = null;
-      _resyncQueued = false;
-      _resyncForceQueued = false;
-    }
-  }
-
-  Future<bool> _syncOnce({required bool force}) async {
-    if (_disposed || !model.prefs.preferencesLoaded) return false;
-    final epoch = _syncEpoch;
+  Future<bool> _syncOnce(bool force, int epoch) async {
+    if (_queue.isDisposed || !model.prefs.preferencesLoaded) return false;
     final prevFingerprint = _lastFingerprint;
-    final prevPayloadJson = _lastPayloadJson;
 
     // 生产环境将 18-20 周投影与 ~50KB JSON 编码卸载至后台 Isolate；测试替身直调 buildSnapshot 保持可观测。
-    final ({WidgetSnapshot snapshot, String? payloadJson}) computed;
+    final ({WidgetSnapshot snapshot, String? payloadJson, bool sameFingerprint})
+    computed;
     if (_ownsGateway) {
       final input = captureSnapshotInput();
       if (input == null) return false;
       computed = await runInBackground(
         () => _buildWidgetPayload(
           input.compute(),
-          force: force,
           prevFingerprint: prevFingerprint,
-          prevPayloadJson: prevPayloadJson,
         ),
       );
-      if (_disposed || epoch != _syncEpoch) return false;
+      if (_queue.isDisposed || epoch != _queue.epoch) return false;
     } else {
       final snap = buildSnapshot();
       if (snap == null) return false;
-      computed = _buildWidgetPayload(
-        snap,
-        force: force,
-        prevFingerprint: prevFingerprint,
-        prevPayloadJson: prevPayloadJson,
-      );
+      computed = _buildWidgetPayload(snap, prevFingerprint: prevFingerprint);
     }
 
-    final payloadJson = computed.payloadJson;
-    if (payloadJson == null) return true;
+    final String payloadJson;
+    if (computed.sameFingerprint) {
+      if (!force) return true;
+      payloadJson = _lastPayloadJson ?? computed.snapshot.toPayloadJson();
+    } else {
+      payloadJson = computed.payloadJson!;
+    }
     final snapshot = computed.snapshot;
     final ok = await _gateway.syncSnapshot(payloadJson);
-    if (_disposed || epoch != _syncEpoch) return ok;
+    if (_queue.isDisposed || epoch != _queue.epoch) return ok;
     _lastSnapshot = snapshot;
     if (ok) {
       _lastFingerprint = snapshot.fingerprint;
@@ -268,24 +224,13 @@ class DesktopWidgetService {
   WidgetSnapshot? buildSnapshot() => captureSnapshotInput()?.compute();
 
   /// 强制清空原生快照并复位指纹记忆。
-  Future<void> clearAll() async {
-    _syncEpoch++;
-    _resyncQueued = false;
-    _resyncForceQueued = false;
-    _timer?.cancel();
-    _timer = null;
-    _lastFingerprint = null;
-    _lastPayloadJson = null;
-    _lastSnapshot = null;
-    final active = _syncInFlight;
-    if (active != null) {
-      try {
-        await active;
-      } catch (_) {}
-    }
-    if (_disposed) return;
-    await _gateway.clearSnapshot();
-  }
+  Future<void> clearAll() => _queue.cancelAll(
+    onResetState: () {
+      _lastFingerprint = null;
+      _lastPayloadJson = null;
+      _lastSnapshot = null;
+    },
+  );
 
   Future<bool> requestPinWidget(DesktopWidgetKind kind) =>
       _gateway.requestPinWidget(kind);
@@ -298,17 +243,14 @@ class DesktopWidgetService {
       _gateway.livePinnedCounts;
 
   /// 确保已挂载桌面实例变更推送处理器。
-  Future<void> ensureLivePinnedUpdates() =>
-      _disposed ? Future<void>.value() : _gateway.ensureLivePinnedUpdates();
+  Future<void> ensureLivePinnedUpdates() => _queue.isDisposed
+      ? Future<void>.value()
+      : _gateway.ensureLivePinnedUpdates();
 
   void dispose() {
-    _disposed = true;
-    _syncEpoch++;
-    _timer?.cancel();
-    _timer = null;
+    _queue.dispose();
     model.scheduleState.removeListener(_onChanged);
     model.routeNotifier.removeListener(_onChanged);
-    model.academic.removeListener(_onChanged);
     model.academic.currentTermExamsNotifier.removeListener(_onChanged);
     model.prefs.prefsNotifier.removeListener(_onChanged);
     model.prefs.showExamsInScheduleNotifier.removeListener(_onChanged);
@@ -322,18 +264,15 @@ class DesktopWidgetService {
   }
 }
 
-({WidgetSnapshot snapshot, String? payloadJson}) _buildWidgetPayload(
+({WidgetSnapshot snapshot, String? payloadJson, bool sameFingerprint})
+_buildWidgetPayload(
   WidgetSnapshot snapshot, {
-  required bool force,
   required String? prevFingerprint,
-  required String? prevPayloadJson,
 }) {
   final same = snapshot.fingerprint == prevFingerprint;
-  if (!force && same) return (snapshot: snapshot, payloadJson: null);
   return (
     snapshot: snapshot,
-    payloadJson: (same && prevPayloadJson != null)
-        ? prevPayloadJson
-        : snapshot.toPayloadJson(),
+    payloadJson: same ? null : snapshot.toPayloadJson(),
+    sameFingerprint: same,
   );
 }

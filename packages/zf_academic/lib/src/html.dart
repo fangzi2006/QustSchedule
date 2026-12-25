@@ -58,10 +58,6 @@ T? _firstOrNull<T>(Iterable<T> items) {
   return null;
 }
 
-// `\x22` 是双引号：Dart raw string 里不能写 `\"`（raw string 不转义分隔符）。
-final RegExp _tagPattern = RegExp(
-  r"<([a-zA-Z][a-zA-Z0-9-]*)((?:\x22[^\x22]*\x22|'[^']*'|[^>\x22'])*)>",
-);
 final RegExp _attrPattern = RegExp(
   r"([^\s\x22'<>/=]+)(?:\s*=\s*(?:\x22([^\x22]*)\x22|'([^']*)'|([^\s\x22'<>`=]+)))?",
 );
@@ -77,17 +73,28 @@ Map<String, String> _parseAttributes(String attrRaw) {
   return attrs;
 }
 
-/// 按文档顺序列出所有起始标签。
+final RegExp _nestingTokenPattern = RegExp(
+  r'<!--[\s\S]*?-->'
+  r"|<script(?=\s|>)(?:\x22[^\x22]*\x22|'[^']*'|[^>\x22'])*>[\s\S]*?</script\s*>"
+  r"|<style(?=\s|>)(?:\x22[^\x22]*\x22|'[^']*'|[^>\x22'])*>[\s\S]*?</style\s*>"
+  r'|</([a-zA-Z][a-zA-Z0-9-]*)\s*>'
+  r"|<([a-zA-Z][a-zA-Z0-9-]*)((?:\x22[^\x22]*\x22|'[^']*'|[^>\x22'])*)>",
+  caseSensitive: false,
+);
+
+/// 按文档顺序列出所有起始标签（自动跳过 HTML 注释、`<script>` 与 `<style>` 内部内容）。
 List<TagMatch> allTags(String html) {
   final result = <TagMatch>[];
-  for (final match in _tagPattern.allMatches(html)) {
+  for (final match in _nestingTokenPattern.allMatches(html)) {
+    final rawTag = match.group(2);
+    if (rawTag == null) continue;
+    final tag = rawTag.toLowerCase();
+    if (tag == '!doctype') continue;
     final raw = match.group(0) ?? '';
-    final tag = (match.group(1) ?? '').toLowerCase();
-    if (raw.startsWith('</') || tag == '!doctype') continue;
     final start = match.start;
     result.add(TagMatch(
       tag: tag,
-      attrs: _parseAttributes(match.group(2) ?? ''),
+      attrs: _parseAttributes(match.group(3) ?? ''),
       raw: raw,
       start: start,
       endOfStartTag: start + raw.length,
@@ -97,15 +104,6 @@ List<TagMatch> allTags(String html) {
 }
 
 bool isVoid(String tag) => _voidTags.contains(tag);
-
-final RegExp _nestingTokenPattern = RegExp(
-  r'<!--[\s\S]*?-->'
-  r"|<script(?=\s|>)(?:\x22[^\x22]*\x22|'[^']*'|[^>\x22'])*>[\s\S]*?</script\s*>"
-  r"|<style(?=\s|>)(?:\x22[^\x22]*\x22|'[^']*'|[^>\x22'])*>[\s\S]*?</style\s*>"
-  r'|</([a-zA-Z][a-zA-Z0-9-]*)\s*>'
-  r"|<([a-zA-Z][a-zA-Z0-9-]*)((?:\x22[^\x22]*\x22|'[^']*'|[^>\x22'])*)>",
-  caseSensitive: false,
-);
 
 /// 元素的结束标签下标；自闭合或未闭合时返回 -1（支持同名标签多层嵌套）。
 int closingIndex(String html, TagMatch element) {
@@ -533,14 +531,16 @@ TagMatch? _nextSiblingElement(String html, TagMatch element) {
       startFrom = closeEnd + 1;
     }
   }
-  for (final match in _tagPattern.allMatches(html, startFrom)) {
+  for (final match in _nestingTokenPattern.allMatches(html, startFrom)) {
+    final rawTag = match.group(2);
+    if (rawTag == null) continue;
+    final tag = rawTag.toLowerCase();
+    if (tag == '!doctype') continue;
     final raw = match.group(0) ?? '';
-    final tag = (match.group(1) ?? '').toLowerCase();
-    if (raw.startsWith('</') || tag == '!doctype') continue;
     final start = match.start;
     return TagMatch(
       tag: tag,
-      attrs: _parseAttributes(match.group(2) ?? ''),
+      attrs: _parseAttributes(match.group(3) ?? ''),
       raw: raw,
       start: start,
       endOfStartTag: start + raw.length,

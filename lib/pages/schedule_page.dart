@@ -1821,6 +1821,7 @@ class _DayHeader extends StatelessWidget {
     DayBannerInfo banner,
     DateTime? date,
   ) {
+    var removing = false;
     showAppModalBottomSheet<void>(
       context: context,
       builder: (ctx) => ScrollableBottomSheetFrame(
@@ -1841,10 +1842,20 @@ class _DayHeader extends StatelessWidget {
                 TactileActionButton(
                   variant: TactileActionVariant.outlined,
                   onPressed: () async {
-                    for (final id in banner.ruleIds) {
-                      await model.scheduleOverlay.removeDayOverride(id);
+                    if (removing) return;
+                    removing = true;
+                    var popped = false;
+                    try {
+                      for (final id in banner.ruleIds) {
+                        await model.scheduleOverlay.removeDayOverride(id);
+                      }
+                      if (ctx.mounted) {
+                        popped = true;
+                        Navigator.of(ctx).pop();
+                      }
+                    } finally {
+                      if (!popped) removing = false;
                     }
-                    if (ctx.mounted) Navigator.of(ctx).pop();
                   },
                   label: const Text('取消当日规则'),
                 ),

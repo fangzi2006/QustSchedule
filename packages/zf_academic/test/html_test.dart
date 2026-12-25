@@ -74,5 +74,25 @@ void main() {
       expect(info.studentName, '李四');
       expect(info.studentId, '2024020202');
     });
+
+    test('allTags 与紧邻兄弟查找跳过注释、script 与 style 内的假标签', () {
+      const html = '<form>'
+          '<input type="hidden" name="csrftoken" value="real-token">'
+          '<!-- <input type="hidden" name="csrftoken" value="commented">'
+          '<input type="password" name="mm"> -->'
+          '<script>const tpl = "<input name=\\"mmsfjm\\" value=\\"0\\"><input type=\\"password\\">";</script>'
+          '<style>/* <input type="password"> */</style>'
+          '<div class="middletopdwxxtit">学生姓名：</div>'
+          '<!-- <div class="fake">skip</div> -->'
+          '<div class="middletopdwxxcont">王五</div>'
+          '</form>';
+      expect(hasPasswordInput(html), isFalse);
+      expect(hiddenFields(html)['csrftoken'], 'real-token');
+      expect(
+        allTags(html).where((t) => t.attrs['name'] == 'mmsfjm'),
+        isEmpty,
+      );
+      expect(identity(html).studentName, '王五');
+    });
   });
 }

@@ -868,6 +868,7 @@ void main() {
       final vbs = AppInstaller.buildHiddenVbsLauncher(
         AppInstaller.portableCmdFileName,
       );
+      expect(vbs, contains(r'cmd.exe /c """""'));
       expect(vbs, contains(r'"\qustschedule_updater.cmd"'));
       expect(vbs, isNot(contains(r'\\qustschedule_updater.cmd')));
       expect(vbs, endsWith('0, False'));
@@ -996,11 +997,11 @@ void main() {
             await req.response.close();
             return;
           }
-          // 其余分片返回 206 并写入少量分片数据后挂起不关闭，模拟慢连接阻塞
+          // 其余分片返回 206 并回传匹配的 Content-Range 后挂起不关闭，模拟慢连接阻塞
           req.response.statusCode = HttpStatus.partialContent;
           req.response.headers.set(
             HttpHeaders.contentRangeHeader,
-            'bytes 0-1/$totalSize',
+            'bytes ${range.substring('bytes='.length)}/$totalSize',
           );
           req.response.add(<int>[1, 2, 3]);
           await req.response.flush();
@@ -1087,6 +1088,10 @@ void main() {
         if (range != null) {
           chunkWorkers++;
           req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes ${range.substring('bytes='.length)}/$totalSize',
+          );
           req.response.add(List<int>.filled(64, 7));
           await req.response.flush();
           openStalledResponses.add(req.response);
@@ -1134,6 +1139,101 @@ void main() {
           .where((e) => e.path.contains('.part'))
           .toList();
       expect(leftoverParts, isEmpty);
+    });
+
+    test('分片 Content-Range 错位回退单连接；代理返回 200 HTML 拦截页时拒绝落盘', () async {
+      final prevOverrides = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = prevOverrides);
+
+      const totalSize = 64 * 1024;
+      final payload = Uint8List.fromList(
+        List<int>.generate(totalSize, (i) => (i * 19 + 5) & 0xFF),
+      );
+      final tempDir = Directory.systemTemp.createTempSync('qust_cr_guard_');
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async {
+        await server.close(force: true);
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      var fallbackSingleCount = 0;
+      server.listen((req) async {
+        if (req.uri.path == '/html.apk') {
+          req.response.statusCode = HttpStatus.ok;
+          req.response.headers.contentType = ContentType.html;
+          req.response.write('<html><body>Blocked by proxy</body></html>');
+          await req.response.close();
+          return;
+        }
+        final range = req.headers.value(HttpHeaders.rangeHeader);
+        if (range == 'bytes=0-0') {
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes 0-0/$totalSize',
+          );
+          req.response.add(<int>[payload[0]]);
+          await req.response.close();
+          return;
+        }
+        if (range != null) {
+          // 故意返回错位 Content-Range（长度与切片无关），必须触发单连接回退而非合并损坏包
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes 0-10/$totalSize',
+          );
+          req.response.add(List<int>.filled(11, 0));
+          await req.response.close();
+          return;
+        }
+        fallbackSingleCount++;
+        req.response.statusCode = HttpStatus.ok;
+        req.response.headers.contentLength = totalSize;
+        req.response.add(payload);
+        await req.response.close();
+      });
+
+      final service = UpdateService(
+        downloadConnectTimeoutOverride: const Duration(seconds: 3),
+        downloadIdleTimeoutOverride: const Duration(seconds: 3),
+        minChunkingBytesOverride: totalSize,
+      );
+      addTearDown(service.dispose);
+
+      // 1. 分片 Content-Range 错位 → 自动回退单线程拿到完整有效包
+      final okOut = await service.downloadAssetWithFallback(
+        asset: ReleaseAsset(
+          name: 'QustSchedule_cr.apk',
+          downloadUrl:
+              'http://${server.address.address}:${server.port}/pkg.apk',
+          size: totalSize,
+          contentType: 'application/vnd.android.package-archive',
+        ),
+        selectedProxy: '',
+        targetDirectory: tempDir,
+        onProgress: (_) {},
+      );
+      expect(fallbackSingleCount, 1);
+      expect(await okOut.readAsBytes(), payload);
+
+      // 2. 代理返回 200 HTML 拦截页（即便无 SHA-256）→ 拒绝接收并抛错
+      await expectLater(
+        service.downloadAssetWithFallback(
+          asset: ReleaseAsset(
+            name: 'QustSchedule_html.apk',
+            downloadUrl:
+                'http://${server.address.address}:${server.port}/html.apk',
+            size: totalSize,
+            contentType: 'application/vnd.android.package-archive',
+          ),
+          selectedProxy: '',
+          targetDirectory: tempDir,
+          onProgress: (_) {},
+        ),
+        throwsException,
+      );
     });
 
     test('checkForUpdatesWithFallback 在 200 响应体读取挂起时触发 .join().timeout 并回退下一节点', () async {

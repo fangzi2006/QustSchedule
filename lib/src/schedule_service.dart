@@ -190,8 +190,8 @@ class ScheduleService {
   Future<SessionState> checkSessionForDebug() async =>
       (await _ensureClient()).checkSession();
 
-  /// 仅清除内存与磁盘 Cookie（保留安全存储密码），用于调试自动重登与熔断链路。
-  Future<void> clearSessionCookiesForDebug() async {
+  void _resetClientState({required bool notifyReloginFinished}) {
+    final hadRelogin = _reloginFlight != null;
     _client?.close();
     _client = null;
     _clientFlight = null;
@@ -199,6 +199,14 @@ class ScheduleService {
     _reloginFlight = null;
     _sessionVersion++;
     _resetVersion++;
+    if (hadRelogin && notifyReloginFinished && !_disposed) {
+      onStage?.call(stageReloginFinished);
+    }
+  }
+
+  /// 仅清除内存与磁盘 Cookie（保留安全存储密码），用于调试自动重登与熔断链路。
+  Future<void> clearSessionCookiesForDebug() async {
+    _resetClientState(notifyReloginFinished: true);
     await cookieStorage.clear();
     onDebugEvent?.call('auth:cookies-cleared', <String, Object?>{
       'sessionVersion': _sessionVersion,
@@ -212,13 +220,7 @@ class ScheduleService {
   /// 释放底层传输。之后本实例不再可用。
   void dispose() {
     _disposed = true;
-    _client?.close();
-    _client = null;
-    _clientFlight = null;
-    _inFlightByTerm.clear();
-    _reloginFlight = null;
-    _sessionVersion++;
-    _resetVersion++;
+    _resetClientState(notifyReloginFinished: false);
   }
 
   /// 用户换了学校：丢掉旧客户端与旧 Cookie（快照与主机绑定，不能跨校复用）。
@@ -228,13 +230,8 @@ class ScheduleService {
       return;
     }
     _baseUrl = baseUrl;
-    _client?.close();
-    _client = null;
-    _clientFlight = null;
-    _inFlightByTerm.clear();
-    _reloginFlight = null;
-    _sessionVersion++;
-    _resetVersion++;
+    _pendingSignIn = null;
+    _resetClientState(notifyReloginFinished: true);
     _breakerOpen = false;
     _autoLoginFailures.clear();
     _lastFailureRecordedReloginEpoch = -1;
@@ -371,6 +368,9 @@ class ScheduleService {
   Future<int> _loginWithSavedCredentials() async {
     final client = await _ensureClient();
     final saved = await readSavedCredentials();
+    if (_disposed || !identical(_client, client)) {
+      throw const AcademicError(ErrorCode.sessionExpired, '登录已取消或客户端已重置');
+    }
     if (saved == null) {
       throw AcademicError(ErrorCode.sessionExpired, '会话已过期，且没有保存账号密码，请重新登录');
     }
@@ -388,14 +388,23 @@ class ScheduleService {
     try {
       state = await client.login(saved);
     } catch (error) {
+      if (_disposed || !identical(_client, client)) {
+        throw const AcademicError(ErrorCode.sessionExpired, '登录已取消或客户端已重置');
+      }
       _restore(client, rollback);
       _recordAutoLoginFailure(error);
       rethrow;
+    }
+    if (_disposed || !identical(_client, client)) {
+      throw const AcademicError(ErrorCode.sessionExpired, '登录已取消或客户端已重置');
     }
 
     // 验证码 / 网页验证：用户在验证码页主动取消不扣熔断次数。
     if (state is CaptchaState) {
       final code = await captchaHandler(state);
+      if (_disposed || !identical(_client, client)) {
+        throw const AcademicError(ErrorCode.sessionExpired, '登录已取消或客户端已重置');
+      }
       if (code == null) {
         _restore(client, rollback);
         throw AcademicError(ErrorCode.captchaRequired, '需要验证码，已取消自动登录');
@@ -403,9 +412,15 @@ class ScheduleService {
       try {
         state = await client.submitCaptcha(code);
       } catch (error) {
+        if (_disposed || !identical(_client, client)) {
+          throw const AcademicError(ErrorCode.sessionExpired, '登录已取消或客户端已重置');
+        }
         _restore(client, rollback);
         _recordAutoLoginFailure(error);
         rethrow;
+      }
+      if (_disposed || !identical(_client, client)) {
+        throw const AcademicError(ErrorCode.sessionExpired, '登录已取消或客户端已重置');
       }
     }
     if (state is WebLoginState) {
@@ -423,10 +438,6 @@ class ScheduleService {
         ErrorCode.sessionExpired,
         '自动登录未完成（${state.runtimeType}）',
       );
-    }
-
-    if (_disposed || !identical(_client, client)) {
-      throw const AcademicError(ErrorCode.sessionExpired, '登录已取消或客户端已重置');
     }
 
     await _persist(client);
@@ -504,12 +515,21 @@ class ScheduleService {
     Credentials creds,
     bool remember,
   ) async {
+    if (_disposed || !identical(_client, client)) {
+      throw const AcademicError(ErrorCode.cancelled, '登录已取消或客户端已重置');
+    }
     // 记下账号：后续所有凭据读写都靠它拼 key。
     accountHint = creds.username;
     if (remember) {
       await credentials.save(_accountKey(username: creds.username), creds);
+      if (_disposed || !identical(_client, client)) {
+        throw const AcademicError(ErrorCode.cancelled, '登录已取消或客户端已重置');
+      }
     }
     await _persist(client);
+    if (_disposed || !identical(_client, client)) {
+      throw const AcademicError(ErrorCode.cancelled, '登录已取消或客户端已重置');
+    }
     _sessionVersion++;
     resetBreaker();
   }
@@ -540,8 +560,13 @@ class ScheduleService {
     try {
       state = await client.login(creds);
     } catch (_) {
-      if (rollback != null) _restore(client, rollback);
+      if (rollback != null && !_disposed && identical(_client, client)) {
+        _restore(client, rollback);
+      }
       rethrow;
+    }
+    if (_disposed || !identical(_client, client)) {
+      throw const AcademicError(ErrorCode.cancelled, '登录已取消或客户端已重置');
     }
     if (state is AuthenticatedState) {
       await _saveAuthenticatedSignIn(client, creds, remember);
@@ -557,6 +582,9 @@ class ScheduleService {
   Future<AuthState> submitCaptcha(String code) async {
     final client = await _ensureClient();
     final state = await client.submitCaptcha(code);
+    if (_disposed || !identical(_client, client)) {
+      throw const AcademicError(ErrorCode.cancelled, '登录已取消或客户端已重置');
+    }
     if (state is AuthenticatedState) {
       final pending = _pendingSignIn;
       _pendingSignIn = null;
@@ -568,6 +596,9 @@ class ScheduleService {
         );
       } else {
         await _persist(client);
+        if (_disposed || !identical(_client, client)) {
+          throw const AcademicError(ErrorCode.cancelled, '登录已取消或客户端已重置');
+        }
         _sessionVersion++;
         resetBreaker();
       }
@@ -628,13 +659,7 @@ class ScheduleService {
     final fallbackKeysByName = _fallbackAccountKeys(
       username: sessionInfo?.username ?? '',
     );
-    _client?.close();
-    _client = null;
-    _clientFlight = null;
-    _inFlightByTerm.clear();
-    _reloginFlight = null;
-    _sessionVersion++;
-    _resetVersion++;
+    _resetClientState(notifyReloginFinished: true);
     _pendingSignIn = null;
     accountHint = null;
     await cookieStorage.clear();
