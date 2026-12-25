@@ -3,9 +3,7 @@ name: CI / Build and Release
 on:
   push:
     branches:
-      - main
-      - master
-      - 'refactor/**'
+      - '**'
     # 只有改了源码 / 测试 / 平台工程 / 依赖 / 工作流才触发；改文档不触发。
     paths:
       - 'lib/**'
@@ -76,6 +74,8 @@ jobs:
   # ================= 1. 测试门禁：版本校验 → 格式与静态分析 → 全量测试与架构守卫 =================
   test:
     name: "Tests (Lint & Suite)"
+    # 本仓库分支已在 push 事件触发全量四路流水线，同源 PR 不重复跑测试；外部 Fork PR 仍正常执行。
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -136,6 +136,7 @@ jobs:
   # ================= 1b. Android 原生校验与 Kotlin JVM 单测（与 test、双端打包并行） =================
   test-android:
     name: "Tests (Android Kotlin & Manifest)"
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read

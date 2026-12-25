@@ -84,7 +84,7 @@
 
 ### 1.5 CI/CD 流水线（`.github/workflows/build-release.yml`）
 
-- **触发**：`main`/`master`/`refactor/**` `push` 与 `main`/`master` `pull_request`（路径过滤 `lib/**`, `test/**`, `tool/**`, `packages/**`, `assets/**`, `android/**`, `windows/**`, `pubspec.*`, `analysis_options.yaml`, `.gitattributes`, `.github/**`，排除 `**.md`）、`v*` Tag、`workflow_dispatch`。
+- **触发**：全部分支（`**`）`push` 与 `main`/`master` `pull_request`（路径过滤 `lib/**`, `test/**`, `tool/**`, `packages/**`, `assets/**`, `android/**`, `windows/**`, `pubspec.*`, `analysis_options.yaml`, `.gitattributes`, `.github/**`，排除 `**.md`；同源 PR 跳过重复测试、仅外部 Fork PR 走 `pull_request`）、`v*` Tag、`workflow_dispatch`。
 - **并发与权限**：分支 `cancel-in-progress: true`，`refs/tags/v*` `false`；顶层 `contents: read`，按需下放 `test` (`actions: write`) 与 `create-release` (`contents: write`)。
 - **环境**：Flutter `3.47.7`；Node 24 Actions（`actions/checkout@v7`、`actions/setup-java@v6`、`gradle/actions/setup-gradle@v6`、`actions/upload-artifact@v7`、`actions/download-artifact@v8`、`softprops/action-gh-release@v3`）。
 - **五 Job（四路并行）**：
