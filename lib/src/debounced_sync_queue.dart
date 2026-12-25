@@ -147,25 +147,22 @@ class DebouncedSyncQueue<T> {
   /// 强制串行取消：先通过 [onResetState] 复位内存态、等待在途同步收尾，再执行 `onCancel`。
   Future<void> cancelAll({void Function()? onResetState}) {
     if (_disposed) return Future<void>.value();
-    final existingCancel = _cancelInFlight;
-    if (existingCancel != null) {
-      _syncEpoch++;
-      _timer?.cancel();
-      _timer = null;
-      onResetState?.call();
-      final postCancel = _postCancelSyncCompleter;
-      _postCancelSyncCompleter = null;
-      _postCancelForce = false;
-      if (postCancel != null && !postCancel.isCompleted) {
-        postCancel.complete(fallbackResult);
-      }
-      return existingCancel;
-    }
-
     _syncEpoch++;
     _timer?.cancel();
     _timer = null;
     onResetState?.call();
+    final postCancel = _postCancelSyncCompleter;
+    _postCancelSyncCompleter = null;
+    _postCancelForce = false;
+    if (postCancel != null && !postCancel.isCompleted) {
+      postCancel.complete(fallbackResult);
+    }
+
+    final existingCancel = _cancelInFlight;
+    if (existingCancel != null) {
+      return existingCancel;
+    }
+
     final preCancelQueued = _queuedSyncCompleter;
     _queuedSyncCompleter = null;
     _queuedForce = false;

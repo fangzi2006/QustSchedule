@@ -29,7 +29,12 @@ Future<void> showOverlapClusterSheet(
     builder: (_) => _OverlapClusterSheet(
       model: model,
       cluster: cluster,
-      onOpenCourse: onOpenCourse,
+      onOpenCourse: (ctx, item) {
+        if (pinning) return;
+        pinning = true;
+        Navigator.of(ctx).pop();
+        onOpenCourse(item);
+      },
       onPinInstance: (ctx, instanceId) async {
         if (pinning) return;
         pinning = true;
@@ -89,7 +94,8 @@ class _OverlapClusterSheet extends StatelessWidget {
 
   final AppModel model;
   final OverlapCluster cluster;
-  final void Function(ResolvedCourseItem item) onOpenCourse;
+  final void Function(BuildContext context, ResolvedCourseItem item)
+  onOpenCourse;
   final Future<void> Function(BuildContext context, String instanceId)
   onPinInstance;
 
@@ -132,10 +138,7 @@ class _OverlapClusterSheet extends StatelessWidget {
               showLocation: model.prefs.showLocation,
               isPinned: item.instanceId == cluster.pinnedItem.instanceId,
               onPin: () => onPinInstance(context, item.instanceId),
-              onTap: () {
-                Navigator.of(context).pop();
-                onOpenCourse(item);
-              },
+              onTap: () => onOpenCourse(context, item),
             ),
             const SizedBox(height: 8),
           ],

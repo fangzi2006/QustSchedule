@@ -10,8 +10,8 @@
 | 文件 | 核心类 / 函数 | 职责与关键符号 |
 | --- | --- | --- |
 | `lib/src/reminder_planner.dart` | `ReminderStyle`, `CourseReminderEvent`, `ReminderPlan`, `planCourseReminders` | 纯函数规划（未来 14 天毫秒事件，FNV-1a 委托 `stable_hash.dart`）：`reminderPayloadVersion=1`, `reminderHorizonDays=14`, `reminderMaxEvents=120`, `reminderMinLeadMinutes=1`, `reminderMaxLeadMinutes=60`, `defaultReminderLeadMinutes=10`, `reminderLeadOptions=[5,10,15,20,30]`, `clampReminderLead()`, `reminderEventId()`, `reminderFingerprint()` |
-| `lib/src/reminder_gateway.dart` | `ReminderGateway`, `MethodChannelReminderGateway`, `ReminderSyncResult`, `ReminderRuntimeStatus` | `MethodChannel('qustschedule/reminder')` 抽象（桌面静默吞 `MissingPluginException`）：`sync`, `cancel`, `status`（含 `dirty`、`unavailable()`、`==`/`hashCode`）, `requestNotificationPermission`, `openNotificationSettings`, `openExactAlarmSettings`, `openBatterySettings`, `openAutostartSettings`, `sendTestReminder`, `previewReminder`, `stopFluid`, `showToast` |
-| `lib/src/reminder_service.dart` | `ReminderService` | 监听 `scheduleState` + `routeNotifier` + `prefsNotifier` + `scheduleOverlay`（冷启动保护/300ms 防抖/指纹去重/单飞队列/生产后台 Isolate 规划）：`syncNow({force})`, `buildPlan()`, `cancelAll()`（串行等待 `_syncInFlight`）, `refreshStatus()`, `lastPlan`, `lastResult`, `lastStatus`, `_syncInFlight`, `_cancelInFlight`, `_queuedSyncCompleter`, `_postCancelSyncCompleter`, `_syncEpoch`, `_cancelled` |
+| `lib/src/reminder_gateway.dart` | `ReminderGateway`, `MethodChannelReminderGateway`, `ReminderSyncResult`, `ReminderRuntimeStatus` | `MethodChannel('qustschedule/reminder')` 抽象（桌面静默吞 `MissingPluginException`）：`sync(payloadJson, {forceRearm})`, `cancel`, `status`（含 `dirty`、`unavailable()`、`==`/`hashCode`）, `requestNotificationPermission`, `openNotificationSettings`, `openExactAlarmSettings`, `openBatterySettings`, `openAutostartSettings`, `sendTestReminder`, `previewReminder`, `stopFluid`, `showToast` |
+| `lib/src/reminder_service.dart` | `ReminderService` | 监听 `scheduleState` + `routeNotifier` + `prefsNotifier` + `scheduleOverlay`（冷启动保护/300ms 防抖/指纹去重/单飞队列委托 `DebouncedSyncQueue`/生产后台 Isolate 规划）：`syncNow({force})`, `buildPlan()`, `cancelAll()`（串行等待在途同步）, `refreshStatus()`, `lastPlan`, `lastResult`, `lastStatus`, `_queue`, `_cancelled` |
 | `lib/pages/reminder_page.dart` | `ReminderPage`, `_ReminderSettingsCard`, `_PermissionsCard`, `_DiagnosticsCard` | 三卡隔离、首帧复用 `lastStatus` 并行查询状态、`_leadDraft` & `_queuedLeadMinutes`、复用 `TactileOptionPill`：`_statusNotifier`, `_statusEpoch`, `_toggleReminder()`, `_commitLead()`, `_toggleFluid()`, `_stopFluid()`, `_resync()`, `_preview()`, `_testReminder(int)` |
 | `lib/pages/android_settings_section.dart` | `buildAndroidSettingsSection()`, `_ReminderAndWidgetCard` | Android 专属设置卡片（由 `settings_page.dart` 条件导入）及电池优化/精确闹钟/自启动三项权限：`_openBattery()`, `_openExactAlarm()`, `_openAutostart()`；登出由 `settings_page.dart` `_confirmSignOut()` 调 `reminders?.cancelAll()` |
 | `lib/widgets/reminder_permission_tile.dart` | `ReminderPermissionTile`, `showReminderGuideToast` | 三态权限行（`ok: true/false/null`）与跨进程系统 Toast 引导 |
@@ -22,8 +22,8 @@
 
 | 文件 | 核心类 / 单例 | 职责与关键符号 |
 | --- | --- | --- |
-| `kotlin/.../reminder/ReminderWorker.kt` | `ReminderWorker` (`internal object`) | 单线程执行器（`"qust-reminder-worker"`）与 `goAsync()` 封装：`execute()`, `runBroadcastAsync(receiver, tag, block)` |
-| `kotlin/.../reminder/ReminderBridge.kt` | `ReminderBridge` | `CHANNEL="qustschedule/reminder"` 唯一 Handler；缓存 `appContext` + `@Volatile disposed` + `postReply`（`toast` 同走 `!disposed`），重 I/O 派发 `ReminderWorker`：`REQUEST_NOTIFICATION=4501`, `attach()`, `dispose()`, `onMethodCall()`, `onRequestPermissionsResult()` |
+| `kotlin/.../reminder/ReminderWorker.kt` | `ReminderWorker` (`internal object`) | 继承 `SingleThreadWorker("qust-reminder-worker")`（`common/BridgeSupport.kt`）：`execute()`, `runBroadcastAsync(receiver, tag, block)` |
+| `kotlin/.../reminder/ReminderBridge.kt` | `ReminderBridge` | 继承 `BaseMethodBridge`（`CHANNEL="qustschedule/reminder"`）；`appContext` + `@Volatile disposed` + `postReply`，重 I/O 派发 `ReminderWorker`：`REQUEST_NOTIFICATION=4501`, `attach()`, `dispose()`, `onMethodCall()`, `onRequestPermissionsResult()` |
 | `kotlin/.../reminder/ReminderPayload.kt` | `ReminderPayload`, `ReminderEvent`, `ReminderPayloadException` | 严格 JSON 校验（单条违规即整体拒绝）：`VERSION=1`, `STYLE_BANNER="banner"`, `STYLE_FLUID="fluid"`, `MAX_EVENTS=200`, `MAX_LEAD_MINUTES=180`, `MAX_PERIOD=30`, `parse(json)` |
 | `kotlin/.../reminder/ReminderStore.kt` | `ReminderStore` | `SharedPreferences("reminder_store")` 同步持久化（全 `.commit()`）：`PREFS="reminder_store"`, `commitSyncState()`（单次原子落盘）, `savePayload()`, `loadPayload()`, `alarmCodes()`, `setAlarmCodes()`, `removeAlarmCode()`, `lastExactAllowed()`, `isLegacyDismissCleaned()`, `markDirty()`, `clearDirty()`, `clear()` |
 | `kotlin/.../reminder/ReminderScheduler.kt` | `ReminderScheduler`, `ReminderSyncOutcome`, `AlarmSyncPlan` | 核心排程器：`LOCK`, `SYSTEM_ALARM_WINDOW_DAYS=10L`, `MIN_LEAD_MS=1000L`, `MIN_EVENT_REQUEST_CODE=10_000`, `RC_DAILY_RESYNC=2001`, `RC_TEST=2002`, `computeSyncPlan()`, `sync(forceRearm)`, `cancelAll()`, `rescheduleFromStore(forceRearm)`, `topUpWindowFromStore()`, `rearmEarly()`, `scheduleTest()`, `status()` |
@@ -31,8 +31,8 @@
 | `kotlin/.../reminder/ReminderDailyResyncReceiver.kt` | `ReminderDailyResyncReceiver` | 每日 00:05 自愈：`ACTION_RESYNC="com.fangzi.qustschedule.action.DAILY_RESYNC"` |
 | `kotlin/.../reminder/ReminderRestoreReceiver.kt` | `ReminderRestoreReceiver` | 系统事件恢复：`SUPPORTED_ACTIONS`（5 项系统广播） |
 | `kotlin/.../reminder/ReminderNotifier.kt` | `ReminderNotifier` (`object`) | 横幅通知（ID `2000`）：`CHANNEL_ID="course_reminder_v1"`, `NOTIFY_ID=2000`, `FLUID_NOTIFY_ID=2001`, `REQUEST_CONTENT=4402`, `show()`, `cancelBanner()`, `ensureAllChannels()`, `ensureHighAlertChannel()`, `bodyText()` |
-| `kotlin/.../reminder/ReminderFluidRenderer.kt` | `ReminderFluidRenderer`, `FluidCardState` | 流体云通知构建（读 `state.stopAtMs = startMs`）：`CHANNEL_FLUID="course_fluid_v1"`, `REQUEST_CONTENT=4403`, `build(context, state)`, `FluidCardState.detailText()` |
-| `kotlin/.../reminder/ReminderFluidService.kt` | `ReminderFluidService` (`Service`) | `specialUse` 前台服务（ID `2001`，读 `state.stopAtMs = startMs` 三重自停；`start()` 预检 `startMs > now && endMs >= startMs`，`onStartCommand()` 异常/过点走 `abortForegroundGracefully()` 防 Android 12+ FGS 崩溃）：`ACTION_START`, `ACTION_STOP`, `RC_FLUID_STOP=2003`, `casting`(`@Volatile`), `start()`, `stop()`, `armStopAlarm()`, `disarmStopAlarm()` |
+| `kotlin/.../reminder/ReminderFluidRenderer.kt` | `ReminderFluidRenderer`, `FluidCardState` | 流体云通知构建（读 `state.stopAtMs = startMs`，复用 `ReminderNotifier.contentIntent` `4402`）：`CHANNEL_FLUID="course_fluid_v1"`, `build(context, state)`, `FluidCardState.detailText()` |
+| `kotlin/.../reminder/ReminderFluidService.kt` | `ReminderFluidService` (`Service`) | `specialUse` 前台服务（ID `2001`，读 `state.stopAtMs = startMs` 三重自停；`start()` 预检 `ReminderNotifier.canPost()`、`ensureChannel()` 与 `startMs > now && endMs >= startMs`，`onStartCommand()` 异常/过点走 `abortForegroundGracefully()` 防 Android 12+ FGS 崩溃）：`ACTION_START`, `ACTION_STOP`, `RC_FLUID_STOP=2003`, `casting`(`@Volatile`), `start()`, `stop()`, `armStopAlarm()`, `disarmStopAlarm()` |
 | `kotlin/.../reminder/ReminderSamples.kt` | `ReminderSamples` (`object`) | 预览/测试示例源：`NAME="高等数学（示例）"`, `TEACHER="张老师"`, `ROOM="3教201"`, `CLASS_MINUTES=95L`, `event(leadMinutes)` |
 | `kotlin/.../reminder/ReminderPermissions.kt` | `ReminderPermissions` (`object`) | 权限检测与 15 项 OEM 自启动探测/缓存：`hasNotificationPermission()`, `notificationsEnabled()`, `canScheduleExactAlarms()`, `isIgnoringBatteryOptimizations()`, `hasAutostartSettings()`, `resolveAutostartCandidates()`, `launchAutostartSettings()`, `open*Settings()` |
 | `kotlin/.../MainActivity.kt` | `MainActivity` | 唯一挂载 `reminderBridge`，转发 `onRequestPermissionsResult`，`onDestroy` 释放 |
@@ -113,7 +113,7 @@ SettingsPage(_ReminderAndWidgetCard) -> ReminderPage(_ReminderSettingsCard / _Pe
 
 | 方法 | 参数 | 原生线程 | 返回值 | 错误码 | Dart 网关行为 |
 | --- | --- | --- | --- | --- | --- |
-| `sync` | `String` (JSON) | `ReminderWorker` | `Map{scheduled, nextTriggerMs?, coverageEndMs?, style, exactAlarmAllowed}` | `BAD_ARGS`, `SYNC_FAILED` | 返回 `ReminderSyncResult`；异常/桌面返回 `failure(msg)` |
+| `sync` | `String` (JSON) 或 `Map{payload, forceRearm}` | `ReminderWorker` | `Map{scheduled, nextTriggerMs?, coverageEndMs?, style, exactAlarmAllowed}` | `BAD_ARGS`, `SYNC_FAILED` | `forceRearm == true` 传 `Map`，否则传 `String`；返回 `ReminderSyncResult`，异常/桌面返回 `failure(msg)` |
 | `cancel` | `null` | `ReminderWorker` | `null`（撤闹钟/账本/00:05 自愈/横幅 `2000`/流体云 `2001`,`2003` + `store.clear()`） | — | 异常静默吞 |
 | `status` | `null` | `ReminderWorker` | `Map<String, Any?>`（见 5.2） | `STATUS_FAILED` | 返回 `ReminderRuntimeStatus`；异常/桌面返回 `unavailable()` |
 | `requestNotificationPermission` | `null` | 主线程（`REQUEST_NOTIFICATION=4501`） | `Boolean`（已授权/Android 12- 建渠道返 `true`；授权后建渠道） | `BUSY` | 异常返 `false` |
@@ -191,7 +191,7 @@ SettingsPage(_ReminderAndWidgetCard) -> ReminderPage(_ReminderSettingsCard / _Pe
 | `RC_DAILY_RESYNC` | `ReminderScheduler` | `2001` | 每日 00:05 自愈广播 requestCode（`ReminderDailyResyncReceiver`） |
 | `RC_TEST` | `ReminderScheduler` | `2002` | 测试提醒广播 requestCode（**不进 `alarm_codes` 账本**，不受 `sync`/`cancelAll` 影响） |
 | `RC_FLUID_STOP` | `ReminderFluidService` | `2003` | 流体云开课时刻 `startMs` 收起兜底闹钟 requestCode |
-| `REQUEST_CONTENT` | `ReminderNotifier` / `ReminderFluidRenderer` | `4402` / `4403` | 点通知回 `MainActivity`（`FLAG_ACTIVITY_SINGLE_TOP`） |
+| `REQUEST_CONTENT` | `ReminderNotifier` | `4402` | 点通知回 `MainActivity`（`FLAG_ACTIVITY_SINGLE_TOP`，横幅与流体云共用） |
 | `REQUEST_NOTIFICATION` | `ReminderBridge` | `4501` | Android 13+ `POST_NOTIFICATIONS` 请求码 |
 | `requestCodeFor(id)` | `ReminderScheduler` | `raw = id.hashCode() and 0x3fffffff; if (raw < 10_000) raw + 10_000 else raw` | 课程闹钟槽位（`10_000..0x3FFFFFFF`，保留 `0..9999` 给固定槽位，高两位 `00`） |
 | `dismissCodeFor(id)` | `ReminderScheduler` | `requestCodeFor(id) or 0x40000000` | 旧版开课撤销槽位（次高位 `1`），仅 `arm()`/`cancel()` 清理兼容 |
@@ -220,6 +220,7 @@ SettingsPage(_ReminderAndWidgetCard) -> ReminderPage(_ReminderSettingsCard / _Pe
 任一失败即丢弃本次触发并调 `scheduler.rescheduleFromStore()` 自愈，绝不误响。
 
 - **早到拦截**：三重校验通过后，若 `event.remindAtMs - actual > EARLY_FIRE_TOLERANCE_MS (15s)` 且 `early_rearm_count < MAX_EARLY_REARM_ATTEMPTS (2)`，调 `scheduler.rearmEarly(event, fingerprint, attempt + 1)` 原地重挂（保留账本槽位）并跳过本次弹窗；超次或重挂失败则直接放行弹出，防死循环与漏提醒。
+- **迟到拦截**：若 `actual >= event.startMs`（已过开课时间），跳过横幅与流体云提醒，清账本槽位并调 `scheduler.topUpWindowFromStore()` 补齐后续窗口。
 
 ### 8.2 横幅（`ReminderNotifier`）vs 流体云（`ReminderFluidRenderer` + `ReminderFluidService`）
 
@@ -278,17 +279,17 @@ SettingsPage(_ReminderAndWidgetCard) -> ReminderPage(_ReminderSettingsCard / _Pe
 - `ReminderWorker`：`Executors.newSingleThreadExecutor`（`"qust-reminder-worker"`）。`ReminderBridge` 的 `sync`/`cancel`/`status`/`testReminder`/`openAutostartSettings`（候选探测）/`previewReminder`/`stopFluid` 全部投递此线程，完成后 `mainHandler.post`（检 `!disposed`）回主线程；三大 Receiver 全走 `runBroadcastAsync`（`goAsync()` + `finally { pending.finish() }`）。
 - `ReminderScheduler.LOCK`：`sync()`/`cancelAll()`/`topUpWindowFromStore()`/`status()` 均 `synchronized(LOCK)`。
 
-### 11.2 `ReminderService` 状态机
+### 11.2 `ReminderService` 状态机（委托 `DebouncedSyncQueue`）
 
 ```
-_onModelChanged (监听 scheduleState / routeNotifier / prefs.prefsNotifier / scheduleOverlay) -> 重置 300ms _timer -> syncNow(force: false)
-  ├── _cancelInFlight != null: 合并至 _postCancelSyncCompleter / _postCancelForce，取消完成后串行续跑
-  ├── _syncInFlight != null: 合并至 _queuedSyncCompleter / _queuedForce，返回其 Future
-  └── 空闲: _runSyncLoop 循环执行 _syncOnce 直到 !_queuedSyncCompleter（epoch/disposed/cancel 变更即中止）
+_onModelChanged (监听 scheduleState / routeNotifier / prefs.prefsNotifier / scheduleOverlay) -> _queue.schedule() (300ms 防抖) -> syncNow(force: false)
+  ├── cancel 在途: 合并至 _postCancelSyncCompleter / _postCancelForce，取消完成后串行续跑
+  ├── sync 在途: 合并至 _queuedSyncCompleter / _queuedForce，返回其 Future
+  └── 空闲: _runSyncLoop 循环执行 _syncOnce 直到队列排空（epoch/disposed/cancel 变更即中止）
 ```
 
 - **冷启动保护**：`if (!model.prefs.preferencesLoaded) return null;`（防 `Preferences.open()` 前以默认 `false` 误调 `cancel()`）。
-- **取消幂等与串行化**：无计划时仅 `!_cancelled` 调一次 `_gateway.cancel()` 并置 `_cancelled = true`。`cancelAll()` 递增 `_syncEpoch++`、清空 `_queuedSyncCompleter` 并在 `_runCancelAll()` 内先 `await _syncInFlight` 再调 `_gateway.cancel()`（避免在途同步覆盖已取消状态）。
+- **取消幂等与串行化**：无计划时仅 `!_cancelled` 调一次 `_gateway.cancel()` 并置 `_cancelled = true`。`cancelAll()` 经 `DebouncedSyncQueue.cancelAll()` 递增 epoch、清空挂起同步并在等待在途同步收尾后再调 `_gateway.cancel()`。
 - **失败不记指纹**：仅 `result.ok == true` 写入 `_lastFingerprint`。
 
 ### 11.3 `ReminderPage` 三卡隔离与轻量渲染

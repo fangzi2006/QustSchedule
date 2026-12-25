@@ -51,6 +51,9 @@ class ScheduleOverlayController extends ChangeNotifier {
     required String termId,
     bool preserveIfModified = false,
   }) async {
+    if (preserveIfModified && _overlay.totalModificationCount > 0) {
+      return;
+    }
     final seq = ++_bucketSeq;
     final revAtStart = _revision;
     if (_overlay.accountKey == accountKey && _overlay.termId == termId) {

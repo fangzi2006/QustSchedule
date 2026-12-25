@@ -114,6 +114,9 @@ class _ReminderPageState extends State<ReminderPage>
       }
     } finally {
       _running = false;
+      _queuedEnabled = null;
+      _queuedLeadMinutes = null;
+      _queuedStyle = null;
       for (final waiter in _queuedWaiters) {
         if (!waiter.isCompleted) waiter.complete();
       }

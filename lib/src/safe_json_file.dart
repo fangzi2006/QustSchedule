@@ -407,19 +407,20 @@ class TermJsonFileStore {
   Future<void> _loadRoot(int epoch) async {
     final writeSeqAtStart = _writeSeq;
     final res = await _store.readJson(isValid: _isValidRoot);
-    if (epoch != _cacheEpoch || writeSeqAtStart != _writeSeq) return;
+    if (epoch != _cacheEpoch) return;
     final decoded = res.data;
     if (decoded is! Map<String, dynamic>) {
       if (res.hadUnrecoverableCorruption) {
-        if (epoch != _cacheEpoch || writeSeqAtStart != _writeSeq) return;
+        if (writeSeqAtStart != _writeSeq) return;
         await clear();
-      } else {
+      } else if (!_loadedRoot && writeSeqAtStart == _writeSeq) {
         _cachedScope = '';
         _cachedRawTerms = <String, Map<String, dynamic>>{};
         _loadedRoot = true;
       }
       return;
     }
+    if (_loadedRoot) return;
     final field = scopeField;
     final savedScope = field == null ? '' : ((decoded[field] as String?) ?? '');
     final rawTerms = decoded['terms'];

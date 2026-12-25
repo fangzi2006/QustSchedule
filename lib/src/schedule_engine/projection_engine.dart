@@ -550,11 +550,9 @@ ResolvedWeekView projectScheduleWeek({
       }
     }
 
-    // 未被挪走：仅保留原本就在本周、且当天未放假，或有跨周单次补丁指向本周的课
+    // 未被挪走：仅保留原本就在本周、且当天未放假的课
     if (item.week == week) {
       if (holidayDays.containsKey(item.day)) continue;
-      afterDayOverrides.add(item);
-    } else if (lp != null && lp.targetWeek == week) {
       afterDayOverrides.add(item);
     }
   }

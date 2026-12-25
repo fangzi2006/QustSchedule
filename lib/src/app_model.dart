@@ -505,6 +505,10 @@ class AppModel {
           if (saved != null) {
             if (session.username.isEmpty) {
               session.username = saved.username;
+              if (_lastAuthenticatedAccount == null &&
+                  saved.username.isNotEmpty) {
+                _lastAuthenticatedAccount = saved.username;
+              }
               if (scheduleState.termId.isNotEmpty) {
                 unawaited(
                   _syncOverlayBucket(
@@ -595,6 +599,14 @@ class AppModel {
     final keyBefore = session.accountKey();
     await session.syncIdentityQuietly();
     if (_disposed || epoch != session.authEpoch) return;
+    if (_lastAuthenticatedAccount == null) {
+      final resolvedAccount = session.studentId.isNotEmpty
+          ? session.studentId
+          : session.username;
+      if (resolvedAccount.isNotEmpty) {
+        _lastAuthenticatedAccount = resolvedAccount;
+      }
+    }
     final termId = scheduleState.termId;
     final keyAfter = session.accountKey();
     if (termId.isNotEmpty &&

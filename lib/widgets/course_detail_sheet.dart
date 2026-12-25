@@ -4,6 +4,8 @@
 /// 两处各写一份迟早会不一致。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:zf_academic/zf_academic.dart';
 
@@ -636,10 +638,13 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
                   ),
                   TactileActionButton(
                     variant: TactileActionVariant.text,
-                    onPressed: () {
+                    onPressed: () => runExclusive(() async {
                       Navigator.of(context).pop();
-                      showSyncConflictCenterSheet(context, model: model);
-                    },
+                      unawaited(
+                        showSyncConflictCenterSheet(context, model: model),
+                      );
+                      return true;
+                    }),
                     label: const Text('处理'),
                   ),
                 ],
@@ -713,10 +718,11 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
                 const SizedBox(width: 10),
                 TactileActionButton(
                   variant: TactileActionVariant.tonal,
-                  onPressed: () {
+                  onPressed: () => runExclusive(() async {
                     Navigator.of(context).pop();
                     onPinToTop!();
-                  },
+                    return true;
+                  }),
                   label: const Text('置顶显示'),
                 ),
               ],
@@ -724,27 +730,32 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
               Expanded(
                 child: TactileActionButton(
                   variant: TactileActionVariant.filled,
-                  onPressed: () {
+                  onPressed: () => runExclusive(() async {
                     Navigator.of(context).pop();
                     if (isCustom) {
                       final custom = model.scheduleOverlay.overlay.customCourses
                           .where((c) => c.id == item.customCourseId)
                           .firstOrNull;
                       if (custom != null) {
-                        showCustomCourseEditorSheet(
-                          context,
-                          model: model,
-                          initial: custom,
+                        unawaited(
+                          showCustomCourseEditorSheet(
+                            context,
+                            model: model,
+                            initial: custom,
+                          ),
                         );
                       }
                     } else {
-                      showOfficialCourseEditorSheet(
-                        context,
-                        model: model,
-                        item: item,
+                      unawaited(
+                        showOfficialCourseEditorSheet(
+                          context,
+                          model: model,
+                          item: item,
+                        ),
                       );
                     }
-                  },
+                    return true;
+                  }),
                   label: const Text('编辑'),
                 ),
               ),

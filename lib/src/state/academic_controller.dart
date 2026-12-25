@@ -459,8 +459,12 @@ class AcademicController extends ChangeNotifier {
             exams: needsTermHydration
                 ? (existingExams?.items ?? const <ExamItem>[])
                 : _exams,
-            grades: existingGrades?.items ?? _grades,
-            isNotEvaluated: existingGrades?.isNotEvaluated ?? _isNotEvaluated,
+            grades: needsTermHydration
+                ? (existingGrades?.items ?? const <GradeItem>[])
+                : (existingGrades?.items ?? _grades),
+            isNotEvaluated: needsTermHydration
+                ? (existingGrades?.isNotEvaluated ?? false)
+                : (existingGrades?.isNotEvaluated ?? _isNotEvaluated),
             gradesLoaded:
                 existingGrades != null || _loadedAcademicGradesTerm == target,
           );

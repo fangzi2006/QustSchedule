@@ -1359,9 +1359,7 @@ void main() {
       loginGate.completeError(
         const AcademicError(ErrorCode.invalidCredentials, '密码错误'),
       );
-      try {
-        await fetchFuture;
-      } catch (_) {}
+      await expectLater(fetchFuture, throwsA(isA<AcademicError>()));
       expect(service.breakerOpen, isFalse);
       expect(service.autoLoginFailuresForDebug, isEmpty);
     });

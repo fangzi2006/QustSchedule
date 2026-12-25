@@ -686,15 +686,17 @@ void main() {
       },
     );
 
-    test('DebouncedSyncQueue 重入 cancelAll 清理中途排程定时器且不泄漏未捕获异常', () async {
-      final cancelGate = Completer<void>();
+    test('DebouncedSyncQueue 重入 cancelAll 清理中途排程定时器且微任务窗口内不穿透旧同步', () async {
+      final gate1 = Completer<void>();
+      final gate2 = Completer<void>();
+      var cancelCalls = 0;
       var syncCount = 0;
       var resetCount = 0;
       final queue = DebouncedSyncQueue<int>(
         debounce: const Duration(milliseconds: 20),
         fallbackResult: -1,
         onSync: (force, epoch) async => ++syncCount,
-        onCancel: () => cancelGate.future,
+        onCancel: () => (++cancelCalls == 1 ? gate1 : gate2).future,
       );
       addTearDown(queue.dispose);
 
@@ -705,8 +707,21 @@ void main() {
       expect(identical(c1, c2), isTrue);
       expect(resetCount, 2);
 
-      cancelGate.complete();
+      // 取消在途时排队一次 syncNow；在 c1 刚释放 _cancelInFlight、whenComplete 微任务
+      // 尚未执行前紧接发起新一轮 cancelAll，旧 syncNow 必须被取消而不穿透。
+      Future<void>? c3;
+      unawaited(
+        c1.then((_) {
+          c3 = queue.cancelAll(onResetState: () => resetCount++);
+        }),
+      );
+      final postSync = queue.syncNow();
+      gate1.complete();
       await c1;
+      expect(await postSync, -1);
+
+      gate2.complete();
+      await c3;
       await Future<void>.delayed(const Duration(milliseconds: 40));
       expect(syncCount, 0);
     });

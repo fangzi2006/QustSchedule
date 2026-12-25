@@ -775,13 +775,25 @@ void main() {
         final diagDir = Directory('${dir.path}/diagnostics')..createSync();
         final unrelated = File('${diagDir.path}/other-app-config.json')
           ..writeAsStringSync('{"keep":true}');
+        for (var i = 0; i < DiagnosticController.maxExportFiles + 1; i++) {
+          File('${diagDir.path}/qustschedule-diag-20260101-00000$i.json')
+              .writeAsStringSync('{"old":$i}');
+        }
         final ctrl = DiagnosticController();
         addTearDown(ctrl.dispose);
-        for (var i = 0; i < DiagnosticController.maxExportFiles + 2; i++) {
-          await ctrl.exportReportToFile('{"i":$i}', directory: dir);
-          await Future<void>.delayed(const Duration(milliseconds: 2));
-        }
+        await ctrl.exportReportToFile('{"latest":true}', directory: dir);
         expect(unrelated.existsSync(), isTrue);
+        final keptExports = diagDir
+            .listSync()
+            .whereType<File>()
+            .where(
+              (f) => f.path
+                  .split(Platform.pathSeparator)
+                  .last
+                  .startsWith('qustschedule-diag-'),
+            )
+            .toList();
+        expect(keptExports.length, DiagnosticController.maxExportFiles);
       },
     );
 

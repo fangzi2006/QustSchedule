@@ -111,7 +111,7 @@ class _TimetableEditPageState extends State<TimetableEditPage> {
   bool _confirmingLeave = false;
 
   Future<void> _save() async {
-    if (_submitting) return;
+    if (_submitting || _confirmingLeave) return;
     final draft = _draft;
     if (draft == null) return;
     _submitting = true;

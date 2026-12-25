@@ -9,11 +9,11 @@
 | 状态协调器 | `lib/src/app_model.dart` | `AppModel`, `AppStatus` | 纯容器与跨控制器协调器（非 `ChangeNotifier`、零 1:1 透传）；直持 `updateFlow`；单向协调各子控制器；管 `routeNotifier`/`boot()`/`onAppShown()`/`syncSilently()` |
 | 认证会话 | `lib/src/state/auth_session_controller.dart` | `AuthSessionController`, `PendingSchoolSwitch` | `ChangeNotifier`：`ScheduleService`/`authEpoch`/切校回滚事务/`schoolBaseUrl`/`username`/`loginPrefillUsername`/`studentId`/`studentName`/验证码 `Completer`/请求日志 |
 | 课表周历 | `lib/src/state/schedule_controller.dart` | `ScheduleController`, `WeekNotifier` | `Schedule`/`Terms`/`week`/`weekNotifier`/`refreshingNotifier`/校历/统一投影缓存 (`resolvedWeekFor`、`previewDay`/`hasCourseOnDate` 复用、`_dataMaxPeriod` 缓存、`timetableVersion` 失效、`setCurrentTermExams`、`runOverlayBatch`) |
-| 课表变更层 | `lib/src/state/schedule_overlay_controller.dart`, `lib/src/schedule_engine/*.dart` | `ScheduleOverlayController`, `ScheduleOverlay`, `LegacyRescheduleRule`, `evaluateDirtySync()`, `reconcileScheduleSync()`, `projectScheduleWeek()`, `summarizeDayFromWeekView()` | 按 `(accountKey, termId)` 分桶持久化；`_commit` 空 `termId` 拦截与失败回滚告警；缓存 `unresolvedConflicts`；`CoursePatch` 多时段精确匹配与删课冲突；`resolveConflictKeepUser` 锁定用户期望态；过期已解决冲突清理；统一叠卡投影 |
+| 课表变更层 | `lib/src/state/schedule_overlay_controller.dart`, `lib/src/schedule_engine/*.dart` | `ScheduleOverlayController`, `ScheduleOverlay`, `LegacyRescheduleRule`, `evaluateDirtySync()`, `reconcileScheduleSync()`, `projectScheduleWeek()`, `ScheduleDayProjector`, `ProjectedDayCourse`, `summarizeDayFromWeekView()` | 按 `(accountKey, termId)` 分桶持久化；`_commit` 空 `termId` 拦截与失败回滚告警；缓存 `unresolvedConflicts`；`CoursePatch` 多时段精确匹配与删课冲突；`resolveConflictKeepUser` 锁定用户期望态；过期已解决冲突清理；统一叠卡与跨日投影 |
 | 学业数据 | `lib/src/state/academic_controller.dart` | `AcademicController` | `exams`/`grades`/`gradeStats`（引用记忆化）/`isNotEvaluated`/`_academicLoadSeq`/单向 `syncScheduleContext` & `setSessionBlocked` & `fetchedTermsNotifier`/静默同步与变更比对 |
 | 他期课表 | `lib/src/state/term_schedule_controller.dart`, `lib/src/term_schedule_cache.dart`, `lib/src/term_course_grouper.dart` | `TermScheduleController`, `TermScheduleCache`, `groupTermCourses()` | 其他学期只读课表查询（历史/当前/未来 2 学期）、当前学期零网复用、按 `termId` 分桶落盘 `zf-term-schedules-cache.json`、按课程号归类与考核方式统计 |
 | 偏好防抖 | `lib/src/state/preferences_controller.dart` | `PreferencesController` | `Preferences` 读写、`activeSections` 缓存 + `timetableVersion`、旧 `legacyReschedules` 一次性只读迁移、`setShow*` 单次 `appearanceNotifier` + `showExamsInScheduleNotifier`、滑块 300ms 草稿防抖（零 `UpdateFlowController` 依赖） |
-| 提示气泡 | `lib/src/state/hint_notice_controller.dart` | `HintNoticeController`, `HintScope` | 四槽隔离（`systemGlobalHint`/`academicUpdateHint`/`scheduleHint`/`academicHint`）、喜报遮挡延后计时、`storageNoticeEvent`、`humanizeError` |
+| 提示气泡 | `lib/src/state/hint_notice_controller.dart` | `HintNoticeController`, `HintScope`, `describeError()`, `isReloginRequired()` | 四槽隔离（`systemGlobalHint`/`academicUpdateHint`/`scheduleHint`/`academicHint`）、喜报遮挡延后计时、`storageNoticeEvent`、`humanizeError` |
 | 课表服务 | `lib/src/schedule_service.dart` | `ScheduleService` | Cookie 优先抓取；按 `termId` 分桶 `_inFlightByTerm`；`_createClient`/`ensureIdentity` 跨 `await` 版本/释放校验；`SESSION_EXPIRED` 单 flight 重登 (`_reloginFlight`) + `_sessionVersion`、达阈值即刻翻 `_breakerOpen` 并埋点、`readSavedCredentials()`/`_fallbackAccountKeys()` |
 | 测试门面 | `lib/src/backends.dart` | `ScheduleBackend`, `ZfBackend`, `defaultBackendFactory` | 收窄 `ZhengfangClient` 供 DI 与单测替换 |
 | 学业服务 | `lib/src/academic_service.dart` | `AcademicService`, `GradeStats` | 抓取/缓存考试与成绩；`notEvaluated` 保留旧成绩；原生 `jd` 加权 GPA |
@@ -26,13 +26,14 @@
 | 地点短名 | `lib/src/course_text.dart` | `roomOnly` | 取空白分隔末段并剥离 `^.*?校区` 前缀 |
 | 轻量分词 | `lib/src/formatted_text.dart` | `FormattedSegmentKind`, `FormattedSegment`, `parseFormattedSegments` | 纯 Dart 解析 `**加粗**` 与 `` `行内代码` ``（供 Isolate 与 `widgets/formatted_text_span.dart` 消费） |
 | 稳定哈希 | `lib/src/stable_hash.dart` | `coursePaletteColorCount`, `fnv1a32`, `fnv1a32Hex`, `courseColorIndex` | 纯 Dart FNV-1a 32 位哈希与 9 色板索引（供主题/提醒/小组件共享） |
-| 路由落稳 | `lib/src/route_settled.dart` | `runInBackground`, `peekModalRoute`, `RouteSettledHandle`, `scheduleAfterRouteSettled`, `RouteSettledStateMixin`, `isRouteInteractive`, `isWidgetInBuildPhase`, `RouteActivitySubscription` | 无订阅读取 `ModalRoute` 杜绝 `_ModalScopeStatus` 泄漏；入场与后台 Isolate 并行；重子树在非 `offstage` 且 `completed` 时粘性挂载；异步异常上报 `FlutterError`；统一三路路由活跃度订阅源 |
+| 路由落稳 | `lib/src/route_settled.dart` | `runInBackground`, `peekModalRoute`, `isRouteCovered`, `RouteSettledHandle`, `scheduleAfterRouteSettled`, `RouteSettledStateMixin`, `isRouteInteractive`, `isWidgetInBuildPhase`, `RouteActivitySubscription` | 无订阅读取 `ModalRoute` 杜绝 `_ModalScopeStatus` 泄漏；入场与后台 Isolate 并行；重子树在非 `offstage` 且 `completed` 时粘性挂载；异步异常上报 `FlutterError`；统一三路路由活跃度订阅源 |
 | 动态版本 | `lib/src/app_version.dart` | `appVersion`, `appVersionFull`, `loadAppVersion` | 从 `pubspec.yaml` 资产解析版本 |
 | 偏好存储 | `lib/src/preferences_repository.dart` | `Preferences`, `preferencesSchema` (17), `defaultAutoFitCellHeight`, `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance` | `app_prefs.json` Schema 17 读写、迁移、合并外观落盘、复用单 `SafeJsonFile`、`didResetFromCorruption` |
 | 安全凭据 | `lib/src/credentials_repository.dart` | `SecureCredentialStore` | `flutter_secure_storage` v11 (Keystore/DPAPI)，SHA-256 键名存账密 |
 | 会话快照 | `lib/src/session_repository.dart` | `SessionRepository`, `FileSessionRepository`, `LateSessionRepository` | `zf-session.json` Cookie 持久化 |
-| 安全 JSON | `lib/src/safe_json_file.dart` | `SafeJsonFile`, `SafeJsonFile.normalizeLockKey`, `SafeJsonReadResult`, `isolateJsonDecodeThreshold` (128KB) | Windows 归一化路径串行队列、写合并、单次 `flush` `.tmp` 原子替换 + 元数据轮转 `.bak` 自愈、`>=128KB` Isolate 解码 |
-| 诊断中心 | `lib/src/diagnostics/*.dart` | `DiagnosticController` (`persistNonErrorEvents`, `flushIfDirty`), `DiagnosticSnapshot`, `collectDiagnosticSnapshot()`, `evaluateHealthChecks()`, `encodePrettyJson()` | 250 条内存环形缓冲；正式版仅 `error`/显式刷新/脏态退后台退出写盘 `debug-events.json`（调试模式常态防抖落盘）；存储体检与脱敏导出 |
+| 安全 JSON | `lib/src/safe_json_file.dart` | `SafeJsonFile`, `SafeJsonFile.normalizeLockKey`, `SafeJsonReadResult`, `TermJsonFileStore`, `isolateJsonDecodeThreshold` (128KB) | Windows 归一化路径串行队列、写合并、单次 `flush` `.tmp` 原子替换 + 元数据轮转 `.bak` 自愈、`>=128KB` Isolate 解码、多学期分桶缓存共享存储 |
+| 防抖队列 | `lib/src/debounced_sync_queue.dart` | `DebouncedSyncQueue` | 提醒/小组件共享的防抖 + 单飞合并 + 串行取消队列（`schedule`/`syncNow`/`cancelAll`/`dispose`） |
+| 诊断中心 | `lib/src/diagnostics/*.dart` | `DiagnosticController` (`persistNonErrorEvents`, `flushIfDirty`), `DiagnosticSnapshot`, `collectDiagnosticSnapshot()`, `evaluateHealthChecks()`, `redactPersonalIdentifiers()`, `redactPersonalInJson()`, `encodePrettyJson()` | 250 条内存环形缓冲；正式版仅 `error`/显式刷新/脏态退后台退出写盘 `debug-events.json`；导出脱敏覆盖 `requestLog`/`events` 且轮转仅删 `qustschedule-diag-*.json` |
 
 ---
 
@@ -209,7 +210,7 @@ class AppModel {
 | 类 | 文件名 | 顶层 JSON 与校验 | 损坏处理 |
 | :--- | :--- | :--- | :--- |
 | `FileScheduleCache` | `zf-schedule-cache.json` | `{"baseUrl": 非空, "fetchedAt": ISO8601, "schedule": {"termId": 非空, "maxWeeks": int, "entries": [...], "remarks": [...]}}` | `hadUnrecoverableCorruption` 时 `clear()` 并返 `null` |
-| `FileExamCache` | `zf-exam-cache.json` | `{"updatedAt": ISO8601, "terms": {"<termId>": {"termId", "fetchedAt", "items": [ExamItem]}}}` | 同上；共享 `_TermJsonCacheStore`，单学期写入走 `SafeJsonFile.updateJson` 且无关学期原始 JSON 透传 |
+| `FileExamCache` | `zf-exam-cache.json` | `{"updatedAt": ISO8601, "terms": {"<termId>": {"termId", "fetchedAt", "items": [ExamItem]}}}` | 同上；共享 `TermJsonFileStore`（`safe_json_file.dart`），单学期写入走 `SafeJsonFile.updateJson` 且无关学期原始 JSON 透传 |
 | `FileGradesCache` | `zf-grades-cache.json` | `{"updatedAt": ISO8601, "terms": {"<termId>": {"termId", "fetchedAt", "isNotEvaluated": bool, "items": [GradeItem]}}}` | 同上；`markNotEvaluated(termId)` 在单次 `updateJson` 内保留既有成绩并置 `isNotEvaluated: true` |
 
 ### 3.4 学期选择与学校线路 (`term_selector_helper.dart`, `school.dart`)

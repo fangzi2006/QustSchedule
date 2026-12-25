@@ -71,11 +71,12 @@ class _LoginPageState extends State<LoginPage> {
     r'^https?://',
     caseSensitive: false,
   );
+  static final RegExp _whitespaceRe = RegExp(r'\s');
 
   String? _validateAddress(String? value) {
     final text = (value ?? '').trim();
     if (text.isEmpty) return '请输入教务系统地址';
-    if (text.contains(RegExp(r'\s'))) return '地址不能包含空格';
+    if (text.contains(_whitespaceRe)) return '地址不能包含空格';
     final withScheme = _httpSchemeRe.hasMatch(text) ? text : 'https://$text';
     final uri = Uri.tryParse(withScheme);
     if (uri == null || uri.host.isEmpty || !uri.host.contains('.')) {

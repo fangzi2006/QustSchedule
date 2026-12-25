@@ -366,5 +366,32 @@ void main() {
       final fromDisk = await reopened.loadRaw('2026-2027-1');
       expect(fromDisk.raw?['items'], <String>['ok']);
     });
+
+    test('TermJsonFileStore 冷启动有效读盘与并发 updateRawTerm 不得误返 null', () async {
+      final file = File('${tempDir.path}/term_store_concurrent.json');
+      final seedStore = TermJsonFileStore(file);
+      await seedStore.updateRawTerm(
+        '2026-2027-1',
+        (_) => <String, dynamic>{
+          'items': const <String>['termA'],
+        },
+      );
+
+      final coldStore = TermJsonFileStore(file);
+      final loadFuture = coldStore.loadRaw('2026-2027-1');
+      final updateFuture = coldStore.updateRawTerm(
+        '2026-2027-2',
+        (_) => <String, dynamic>{
+          'items': const <String>['termB'],
+        },
+      );
+
+      final loadedA = await loadFuture;
+      await updateFuture;
+      expect(loadedA.raw?['items'], <String>['termA']);
+
+      final loadedB = await coldStore.loadRaw('2026-2027-2');
+      expect(loadedB.raw?['items'], <String>['termB']);
+    });
   });
 }

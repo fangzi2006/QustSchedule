@@ -3922,6 +3922,12 @@ void main() {
       expect(model.status, AppStatus.ready);
       expect(model.scheduleState.schedule, isNotNull);
 
+      await model.scheduleOverlay.addDayOverride(
+        mode: DayOverrideMode.holiday,
+        startDateIso: '2026-09-07',
+      );
+      expect(model.scheduleOverlay.overlay.totalModificationCount, 1);
+
       failFetch = true;
       await model.changeSchool(schoolB, relogin: true);
       expect(model.status, AppStatus.failed);
@@ -3929,6 +3935,83 @@ void main() {
       expect(model.scheduleOverlay.overlay.totalModificationCount, 0);
       model.dismissError();
       expect(model.status, AppStatus.needLogin);
+    });
+
+    test('静默同步跨学期且目标学期仅有考试缓存时，不残留旧学期成绩与未评教状态', () async {
+      final examCache = InMemoryExamCache();
+      final gradesCache = InMemoryGradesCache();
+      final termBExams = sampleExams('2026-2027-1');
+      const termAGrades = <GradeItem>[
+        GradeItem(
+          courseName: '旧学期线代',
+          credit: 3,
+          rawScore: '92',
+          numericScore: 92,
+          gradePoint: 4.2,
+        ),
+      ];
+      await examCache.save('2026-2027-1', termBExams);
+      await gradesCache.save('2025-2026-2', termAGrades);
+
+      final fetchGate = Completer<void>();
+      final backend = FakeBackend()
+        ..fetchBehavior = ((_, termId) async =>
+            sampleSchedule(termId ?? '2026-2027-1'))
+        ..examsBehavior = ((_, termId) async {
+          if (termId == '2026-2027-1') {
+            await fetchGate.future;
+            return termBExams;
+          }
+          return const <ExamItem>[];
+        })
+        ..gradesBehavior = ((_, termId) async {
+          if (termId == '2025-2026-2') {
+            return termAGrades;
+          }
+          await fetchGate.future;
+          return const <GradeItem>[];
+        });
+
+      final model = AppModel(
+        service: ScheduleService(
+          credentials: InMemoryCredentialStore(),
+          cookieStorage: FakeSessionRepository(),
+          backendFactory: (_) => backend,
+          baseUrl: _baseUrl,
+        ),
+        repository: FakeSessionRepository(),
+        preferences: Preferences.inMemory(),
+        scheduleCache: FakeScheduleCache(),
+        examCache: examCache,
+        gradesCache: gradesCache,
+        schoolBaseUrl: _baseUrl,
+      );
+      addTearDown(model.dispose);
+
+      await model.signIn('20240001', 'pw');
+      model.academic.setAcademicTerm('2025-2026-2');
+      await model.academic.loadAcademicData(
+        termId: '2025-2026-2',
+        forceRefresh: true,
+      );
+      expect(model.academic.loadedAcademicTerm, '2025-2026-2');
+      expect(model.academic.grades.single.courseName, '旧学期线代');
+
+      // 恢复跟随课表学期 2026-2027-1 并触发静默同步：网络返回前命中 B 的考试缓存时不得携带 A 的成绩
+      model.academic.followScheduleTermIfMatched('2025-2026-2');
+      final silentFuture = model.academic.syncQuietly('2026-2027-1');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(model.academic.loadedAcademicTerm, '2026-2027-1');
+      expect(
+        model.academic.exams.first.courseName,
+        termBExams.first.courseName,
+      );
+      expect(model.academic.grades, isEmpty);
+      expect(model.academic.isNotEvaluated, isFalse);
+
+      fetchGate.complete();
+      await silentFuture;
     });
   });
 }

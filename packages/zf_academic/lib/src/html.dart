@@ -83,7 +83,6 @@ List<TagMatch> allTags(String html) {
     final rawTag = match.group(2);
     if (rawTag == null) continue;
     final tag = rawTag.toLowerCase();
-    if (tag == '!doctype') continue;
     final raw = match.group(0) ?? '';
     final start = match.start;
     result.add(TagMatch(
@@ -536,7 +535,6 @@ TagMatch? _nextSiblingElement(String html, TagMatch element) {
     final rawTag = match.group(2);
     if (rawTag == null) continue;
     final tag = rawTag.toLowerCase();
-    if (tag == '!doctype') continue;
     final raw = match.group(0) ?? '';
     final start = match.start;
     return TagMatch(

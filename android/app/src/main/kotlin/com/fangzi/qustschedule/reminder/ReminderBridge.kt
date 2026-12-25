@@ -212,9 +212,12 @@ class ReminderBridge(
         if (rawArgs is String) {
             json = rawArgs
             forceRearm = false
+        } else if (rawArgs is Map<*, *>) {
+            json = rawArgs["payload"] as? String
+            forceRearm = (rawArgs["forceRearm"] as? Boolean) ?: false
         } else {
-            json = call.argument<String>("payload")
-            forceRearm = call.argument<Boolean>("forceRearm") ?: false
+            json = null
+            forceRearm = false
         }
         if (json.isNullOrEmpty()) {
             result.error("BAD_ARGS", "payload json is required", null)

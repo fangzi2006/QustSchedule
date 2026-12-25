@@ -1120,7 +1120,12 @@ class ZhengfangClient {
                 ...currentPending.hidden,
                 ...freshHidden,
               };
-              final nextLogoutToken = freshHidden['csrfTokenLogout'];
+              final nextLogoutToken = freshHidden['csrfTokenLogout'] ??
+                  firstOf(resultTags.where((element) =>
+                          element.tag == 'input' &&
+                          (element.attrs['id'] == 'csrfTokenLogout' ||
+                              element.attrs['name'] == 'csrfTokenLogout')))
+                      ?.attrs['value'];
               if (nextLogoutToken != null) {
                 _csrfTokenLogout = nextLogoutToken;
               }
