@@ -25,9 +25,90 @@ import '../src/course_text.dart';
 import '../theme/app_theme.dart';
 import '../theme/course_palette.dart';
 
-/// 从已渲染周课表收集的真实布局与排版参数快照，用于空闲帧精准预热邻近周的课程块排版缓存。
+/// 单周共享的课程块样式与环境快照，由周视图计算一次并透传给所有 [CourseBlock]，
+/// 避免每张卡片重复执行 7 次 InheritedWidget 查找、2 次 `TextStyle.merge` 与缓存键归一化。
+class CourseBlockStyleSpec {
+  const CourseBlockStyleSpec._({
+    required this.baseTextStyle,
+    required this.boldText,
+    required this.textScaler,
+    required this.textDirection,
+    required this.locale,
+    required this.textScale,
+    required this.titleBaseStyle,
+    required this.detailBaseStyle,
+    required this.titleLayoutStyle,
+    required this.detailLayoutStyle,
+    required this.surfaceContainerLowest,
+    required this.warningStrong,
+    required this.conflictBadge,
+  });
+
+  factory CourseBlockStyleSpec.of(
+    BuildContext context, {
+    required double textScale,
+  }) {
+    final scale = textScale.clamp(0.6, 2.0);
+    final baseTextStyle = DefaultTextStyle.of(context).style;
+    final boldText = MediaQuery.boldTextOf(context);
+    var titleBaseStyle = baseTextStyle.merge(
+      CourseBlock.titleStyle.copyWith(
+        fontSize: CourseBlock.titleStyle.fontSize! * scale,
+      ),
+    );
+    var detailBaseStyle = baseTextStyle.merge(
+      CourseBlock.detailStyle.copyWith(
+        fontSize: CourseBlock.detailStyle.fontSize! * scale,
+      ),
+    );
+    if (boldText) {
+      const boldOverride = TextStyle(fontWeight: FontWeight.bold);
+      titleBaseStyle = titleBaseStyle.merge(boldOverride);
+      detailBaseStyle = detailBaseStyle.merge(boldOverride);
+    }
+    final titleLayoutStyle = titleBaseStyle.copyWith(
+      color: _BlockPlan._cacheDummyColor,
+    );
+    final detailLayoutStyle = detailBaseStyle.copyWith(
+      color: _BlockPlan._cacheDummyColor,
+    );
+    final scheme = Theme.of(context).colorScheme;
+    final appColors = AppColors.of(context);
+    return CourseBlockStyleSpec._(
+      baseTextStyle: baseTextStyle,
+      boldText: boldText,
+      textScaler: MediaQuery.textScalerOf(context),
+      textDirection: Directionality.of(context),
+      locale: Localizations.maybeLocaleOf(context),
+      textScale: textScale,
+      titleBaseStyle: titleBaseStyle,
+      detailBaseStyle: detailBaseStyle,
+      titleLayoutStyle: titleLayoutStyle,
+      detailLayoutStyle: detailLayoutStyle,
+      surfaceContainerLowest: scheme.surfaceContainerLowest,
+      warningStrong: appColors.warningStrong,
+      conflictBadge: appColors.conflictBadge,
+    );
+  }
+
+  final TextStyle baseTextStyle;
+  final bool boldText;
+  final TextScaler textScaler;
+  final TextDirection textDirection;
+  final Locale? locale;
+  final double textScale;
+  final TextStyle titleBaseStyle;
+  final TextStyle detailBaseStyle;
+  final TextStyle titleLayoutStyle;
+  final TextStyle detailLayoutStyle;
+  final Color surfaceContainerLowest;
+  final Color warningStrong;
+  final Color conflictBadge;
+}
+
+/// 从已渲染周课表收集的真实布局与排版参数快照，用于空闲帧精准预热邻近/全学期周的课程块排版缓存。
 class CourseBlockLayoutSnapshot {
-  const CourseBlockLayoutSnapshot({
+  CourseBlockLayoutSnapshot({
     required this.baseTextStyle,
     required this.boldText,
     required this.textScaler,
@@ -39,7 +120,43 @@ class CourseBlockLayoutSnapshot {
     required this.showTeacher,
     required this.showLocation,
     required this.textScale,
-  });
+    TextStyle? titleLayoutStyle,
+    TextStyle? detailLayoutStyle,
+  }) : titleLayoutStyle =
+           titleLayoutStyle ??
+           _buildNormalizedStyle(
+             baseTextStyle: baseTextStyle,
+             template: CourseBlock.titleStyle,
+             textScale: textScale,
+             boldText: boldText,
+           ),
+       detailLayoutStyle =
+           detailLayoutStyle ??
+           _buildNormalizedStyle(
+             baseTextStyle: baseTextStyle,
+             template: CourseBlock.detailStyle,
+             textScale: textScale,
+             boldText: boldText,
+           );
+
+  static TextStyle _buildNormalizedStyle({
+    required TextStyle baseTextStyle,
+    required TextStyle template,
+    required double textScale,
+    required bool boldText,
+  }) {
+    final scale = textScale.clamp(0.6, 2.0);
+    var merged = baseTextStyle.merge(
+      template.copyWith(
+        fontSize: template.fontSize! * scale,
+        color: _BlockPlan._cacheDummyColor,
+      ),
+    );
+    if (boldText) {
+      merged = merged.merge(const TextStyle(fontWeight: FontWeight.bold));
+    }
+    return merged;
+  }
 
   final TextStyle baseTextStyle;
   final bool boldText;
@@ -52,6 +169,8 @@ class CourseBlockLayoutSnapshot {
   final bool showTeacher;
   final bool showLocation;
   final double textScale;
+  final TextStyle titleLayoutStyle;
+  final TextStyle detailLayoutStyle;
 
   @override
   bool operator ==(Object other) =>
@@ -104,6 +223,7 @@ class CourseBlock extends StatelessWidget {
     this.coveredBottomInset = 0,
     this.width,
     this.height,
+    this.styleSpec,
   });
 
   final ScheduleEntry entry;
@@ -143,6 +263,9 @@ class CourseBlock extends StatelessWidget {
   /// 可选外部已知尺寸：由课表网格直传时可完全跳过 [LayoutBuilder] 的二次布局构建开销。
   final double? width;
   final double? height;
+
+  /// 可选周级预解析样式快照（缺省时回退到从当前 [BuildContext] 解析）。
+  final CourseBlockStyleSpec? styleSpec;
 
   /// 显式锁定 letterSpacing: 0，避免合并 Material 3 DefaultTextStyle (bodyMedium)
   /// 时继承默认的 0.25 字间距导致测量与渲染宽度不一致。
@@ -211,25 +334,6 @@ class CourseBlock extends StatelessWidget {
     final innerHeight = outerHeight - chromeInsetY;
     if (innerWidth <= 0 || innerHeight <= 0) return;
 
-    final scale = snapshot.textScale.clamp(0.6, 2.0);
-    var effectiveTitleStyle = snapshot.baseTextStyle.merge(
-      titleStyle.copyWith(
-        fontSize: titleStyle.fontSize! * scale,
-        color: _BlockPlan._cacheDummyColor,
-      ),
-    );
-    var effectiveDetailStyle = snapshot.baseTextStyle.merge(
-      detailStyle.copyWith(
-        fontSize: detailStyle.fontSize! * scale,
-        color: _BlockPlan._cacheDummyColor,
-      ),
-    );
-    if (snapshot.boldText) {
-      const boldOverride = TextStyle(fontWeight: FontWeight.bold);
-      effectiveTitleStyle = effectiveTitleStyle.merge(boldOverride);
-      effectiveDetailStyle = effectiveDetailStyle.merge(boldOverride);
-    }
-
     final location = !snapshot.showLocation || entry.location == null
         ? ''
         : (isExam ? entry.location!.trim() : roomOnly(entry.location!));
@@ -246,8 +350,9 @@ class CourseBlock extends StatelessWidget {
       scaler: snapshot.textScaler,
       textDirection: snapshot.textDirection,
       locale: snapshot.locale,
-      titleStyle: effectiveTitleStyle,
-      detailStyle: effectiveDetailStyle,
+      titleStyle: snapshot.titleLayoutStyle,
+      detailStyle: snapshot.detailLayoutStyle,
+      stylesNormalized: true,
     );
   }
 
@@ -271,30 +376,14 @@ class CourseBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = isExam ? _examColor : CoursePalette.of(entry.name);
-    final scale = textScale.clamp(0.6, 2.0);
-
-    // 关键：提前与 DefaultTextStyle 及系统粗体设置合并，确保传给 TextPainter 的样式
-    // 与 Text 内部实际生成的 effectiveTextStyle 100% 一致（包括 fontFamily 等）。
-    final baseTextStyle = DefaultTextStyle.of(context).style;
-    final boldText = MediaQuery.boldTextOf(context);
-
-    var effectiveTitleStyle = baseTextStyle.merge(
-      CourseBlock.titleStyle.copyWith(
-        fontSize: CourseBlock.titleStyle.fontSize! * scale,
-        color: color.foreground,
-      ),
+    final spec =
+        styleSpec ?? CourseBlockStyleSpec.of(context, textScale: textScale);
+    final effectiveTitleStyle = spec.titleBaseStyle.copyWith(
+      color: color.foreground,
     );
-    var effectiveDetailStyle = baseTextStyle.merge(
-      CourseBlock.detailStyle.copyWith(
-        fontSize: CourseBlock.detailStyle.fontSize! * scale,
-        color: color.foreground.withValues(alpha: 0.72),
-      ),
+    final effectiveDetailStyle = spec.detailBaseStyle.copyWith(
+      color: color.foreground.withValues(alpha: 0.72),
     );
-    if (boldText) {
-      const boldOverride = TextStyle(fontWeight: FontWeight.bold);
-      effectiveTitleStyle = effectiveTitleStyle.merge(boldOverride);
-      effectiveDetailStyle = effectiveDetailStyle.merge(boldOverride);
-    }
 
     final location = !showLocation || entry.location == null
         ? ''
@@ -302,14 +391,9 @@ class CourseBlock extends StatelessWidget {
     final teacherText = isExam
         ? entry.teacher
         : (showTeacher ? entry.teacher : null);
-    final scaler = MediaQuery.textScalerOf(context);
-    final textDirection = Directionality.of(context);
-    final locale = Localizations.maybeLocaleOf(context);
-    final scheme = Theme.of(context).colorScheme;
-    final appColors = AppColors.of(context);
-    final conflictColor = conflict ? appColors.conflictBadge : null;
+    final conflictColor = conflict ? spec.conflictBadge : null;
     final borderColor = hasSyncConflict
-        ? appColors.warningStrong
+        ? spec.warningStrong
         : isExam
         ? color.foreground.withValues(alpha: 0.42)
         : color.border;
@@ -325,50 +409,48 @@ class CourseBlock extends StatelessWidget {
         location: location,
         width: innerWidth,
         height: innerHeight,
-        scaler: scaler,
-        textDirection: textDirection,
-        locale: locale,
-        titleStyle: effectiveTitleStyle,
-        detailStyle: effectiveDetailStyle,
+        scaler: spec.textScaler,
+        textDirection: spec.textDirection,
+        locale: spec.locale,
+        titleStyle: spec.titleLayoutStyle,
+        detailStyle: spec.detailLayoutStyle,
+        stylesNormalized: true,
       );
       return ClipRect(
         child: Center(
-          child: SizedBox(
-            width: innerWidth,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: <Widget>[
-                if (plan.titleLines > 0)
-                  Text(
-                    entry.name,
-                    maxLines: plan.titleLines,
-                    textAlign: TextAlign.center,
-                    overflow: TextOverflow.ellipsis,
-                    style: effectiveTitleStyle,
-                  ),
-                if (plan.teacherLines > 0 && teacherText != null) ...<Widget>[
-                  const SizedBox(height: _gap),
-                  Text(
-                    teacherText,
-                    maxLines: plan.teacherLines,
-                    textAlign: TextAlign.center,
-                    overflow: TextOverflow.ellipsis,
-                    style: effectiveDetailStyle,
-                  ),
-                ],
-                if (plan.locationLines > 0) ...<Widget>[
-                  const SizedBox(height: _gap),
-                  Text(
-                    location,
-                    maxLines: plan.locationLines,
-                    textAlign: TextAlign.center,
-                    overflow: TextOverflow.ellipsis,
-                    style: effectiveDetailStyle,
-                  ),
-                ],
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              if (plan.titleLines > 0)
+                Text(
+                  entry.name,
+                  maxLines: plan.titleLines,
+                  textAlign: TextAlign.center,
+                  overflow: TextOverflow.ellipsis,
+                  style: effectiveTitleStyle,
+                ),
+              if (plan.teacherLines > 0 && teacherText != null) ...<Widget>[
+                const SizedBox(height: _gap),
+                Text(
+                  teacherText,
+                  maxLines: plan.teacherLines,
+                  textAlign: TextAlign.center,
+                  overflow: TextOverflow.ellipsis,
+                  style: effectiveDetailStyle,
+                ),
               ],
-            ),
+              if (plan.locationLines > 0) ...<Widget>[
+                const SizedBox(height: _gap),
+                Text(
+                  location,
+                  maxLines: plan.locationLines,
+                  textAlign: TextAlign.center,
+                  overflow: TextOverflow.ellipsis,
+                  style: effectiveDetailStyle,
+                ),
+              ],
+            ],
           ),
         ),
       );
@@ -384,173 +466,182 @@ class CourseBlock extends StatelessWidget {
       bottom: coveredBottomInset > 0 ? Radius.zero : const Radius.circular(8),
     );
 
+    final paddedContent = Padding(
+      padding: EdgeInsets.fromLTRB(
+        _paddingX + borderWidth,
+        _paddingY + borderWidth + coveredTopInset,
+        _paddingX + borderWidth,
+        _paddingY + borderWidth + coveredBottomInset,
+      ),
+      child: knownWidth != null && knownHeight != null
+          ? buildContent(
+              math.max(0.0, knownWidth - chromeInsetX),
+              math.max(0.0, knownHeight - chromeInsetY),
+            )
+          : LayoutBuilder(
+              builder: (context, constraints) =>
+                  buildContent(constraints.maxWidth, constraints.maxHeight),
+            ),
+    );
+
+    final hasAnyBadge =
+        extraOverlapCount > 0 ||
+        isExam ||
+        hasSyncConflict ||
+        conflict ||
+        isModified;
+
+    final Widget cardBody = !hasAnyBadge
+        ? paddedContent
+        : Stack(
+            children: <Widget>[
+              Positioned.fill(child: paddedContent),
+              if (extraOverlapCount > 0)
+                Positioned(
+                  top: 2,
+                  right: 2,
+                  child: Container(
+                    key: const ValueKey<String>('course-overlap-badge'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: color.foreground.withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      '+$extraOverlapCount',
+                      style: TextStyle(
+                        fontSize: 8.5,
+                        height: 1.1,
+                        fontWeight: FontWeight.w700,
+                        color: spec.surfaceContainerLowest,
+                      ),
+                    ),
+                  ),
+                ),
+              if (isExam)
+                Positioned(
+                  top: 2,
+                  left: 2,
+                  child: Container(
+                    key: const ValueKey<String>('course-exam-badge'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 3.5,
+                      vertical: 0.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: color.foreground.withValues(alpha: 0.90),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      '考',
+                      style: TextStyle(
+                        fontSize: 8,
+                        height: 1.15,
+                        fontWeight: FontWeight.w700,
+                        color: spec.surfaceContainerLowest,
+                      ),
+                    ),
+                  ),
+                )
+              else if (hasSyncConflict)
+                Positioned(
+                  top: 2,
+                  left: 2,
+                  child: Container(
+                    key: const ValueKey<String>('course-sync-badge'),
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: spec.warningStrong,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: spec.surfaceContainerLowest,
+                        width: 1,
+                      ),
+                    ),
+                  ),
+                )
+              else if (conflict)
+                Positioned(
+                  top: 1,
+                  left: 1,
+                  child: Container(
+                    key: const ValueKey<String>('course-conflict-badge'),
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: conflictColor,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: spec.surfaceContainerLowest,
+                        width: 1,
+                      ),
+                    ),
+                  ),
+                )
+              else if (isModified)
+                Positioned(
+                  top: 2,
+                  left: 2,
+                  child: Container(
+                    width: 5,
+                    height: 5,
+                    decoration: BoxDecoration(
+                      color: color.foreground.withValues(alpha: 0.55),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+            ],
+          );
+
+    final card = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      onLongPress: onLongPress,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: color.background,
+          borderRadius: cardRadius,
+          border: Border.all(color: borderColor, width: borderWidth),
+          boxShadow: extraOverlapCount > 0
+              ? const <BoxShadow>[
+                  BoxShadow(
+                    color: Color(0x1C000000),
+                    blurRadius: 5,
+                    offset: Offset(0, 1.5),
+                  ),
+                ]
+              : const <BoxShadow>[],
+        ),
+        child: cardBody,
+      ),
+    );
+
     final hasBottomLip = showBottomStackLip ?? (extraOverlapCount > 0);
+    if (!hasBottomLip) return card;
 
     return Stack(
       clipBehavior: Clip.none,
       children: <Widget>[
-        if (hasBottomLip)
-          Positioned(
-            left: 3,
-            right: 3,
-            bottom: -2.5,
-            height: 6,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: color.foreground.withValues(alpha: 0.22),
-                borderRadius: const BorderRadius.vertical(
-                  bottom: Radius.circular(6),
-                ),
-              ),
-            ),
-          ),
-        Positioned.fill(
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onTap,
-            onLongPress: onLongPress,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: color.background,
-                borderRadius: cardRadius,
-                border: Border.all(color: borderColor, width: borderWidth),
-                boxShadow: extraOverlapCount > 0
-                    ? const <BoxShadow>[
-                        BoxShadow(
-                          color: Color(0x1C000000),
-                          blurRadius: 5,
-                          offset: Offset(0, 1.5),
-                        ),
-                      ]
-                    : const <BoxShadow>[],
-              ),
-              child: Stack(
-                children: <Widget>[
-                  Positioned.fill(
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        _paddingX + borderWidth,
-                        _paddingY + borderWidth + coveredTopInset,
-                        _paddingX + borderWidth,
-                        _paddingY + borderWidth + coveredBottomInset,
-                      ),
-                      child: knownWidth != null && knownHeight != null
-                          ? buildContent(
-                              math.max(0.0, knownWidth - chromeInsetX),
-                              math.max(0.0, knownHeight - chromeInsetY),
-                            )
-                          : LayoutBuilder(
-                              builder: (context, constraints) => buildContent(
-                                constraints.maxWidth,
-                                constraints.maxHeight,
-                              ),
-                            ),
-                    ),
-                  ),
-                  if (extraOverlapCount > 0)
-                    Positioned(
-                      top: 2,
-                      right: 2,
-                      child: Container(
-                        key: const ValueKey<String>('course-overlap-badge'),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 1,
-                        ),
-                        decoration: BoxDecoration(
-                          color: color.foreground.withValues(alpha: 0.85),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          '+$extraOverlapCount',
-                          style: TextStyle(
-                            fontSize: 8.5,
-                            height: 1.1,
-                            fontWeight: FontWeight.w700,
-                            color: scheme.surfaceContainerLowest,
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (isExam)
-                    Positioned(
-                      top: 2,
-                      left: 2,
-                      child: Container(
-                        key: const ValueKey<String>('course-exam-badge'),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 3.5,
-                          vertical: 0.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: color.foreground.withValues(alpha: 0.90),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          '考',
-                          style: TextStyle(
-                            fontSize: 8,
-                            height: 1.15,
-                            fontWeight: FontWeight.w700,
-                            color: scheme.surfaceContainerLowest,
-                          ),
-                        ),
-                      ),
-                    )
-                  else if (hasSyncConflict)
-                    Positioned(
-                      top: 2,
-                      left: 2,
-                      child: Container(
-                        key: const ValueKey<String>('course-sync-badge'),
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          color: appColors.warningStrong,
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: scheme.surfaceContainerLowest,
-                            width: 1,
-                          ),
-                        ),
-                      ),
-                    )
-                  else if (conflict)
-                    Positioned(
-                      top: 1,
-                      left: 1,
-                      child: Container(
-                        key: const ValueKey<String>('course-conflict-badge'),
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: conflictColor,
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: scheme.surfaceContainerLowest,
-                            width: 1,
-                          ),
-                        ),
-                      ),
-                    )
-                  else if (isModified)
-                    Positioned(
-                      top: 2,
-                      left: 2,
-                      child: Container(
-                        width: 5,
-                        height: 5,
-                        decoration: BoxDecoration(
-                          color: color.foreground.withValues(alpha: 0.55),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                    ),
-                ],
+        Positioned(
+          left: 3,
+          right: 3,
+          bottom: -2.5,
+          height: 6,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: color.foreground.withValues(alpha: 0.22),
+              borderRadius: const BorderRadius.vertical(
+                bottom: Radius.circular(6),
               ),
             ),
           ),
         ),
+        Positioned.fill(child: card),
       ],
     );
   }
@@ -607,6 +698,7 @@ class _BlockPlan {
     required Locale? locale,
     required TextStyle titleStyle,
     required TextStyle detailStyle,
+    bool stylesNormalized = false,
   }) {
     if (width <= 0 || height <= 0) {
       return const _BlockPlan();
@@ -634,8 +726,12 @@ class _BlockPlan {
     }
 
     final widthMilli = (width * 1000).round();
-    final titleLayoutStyle = titleStyle.copyWith(color: _cacheDummyColor);
-    final detailLayoutStyle = detailStyle.copyWith(color: _cacheDummyColor);
+    final titleLayoutStyle = stylesNormalized
+        ? titleStyle
+        : titleStyle.copyWith(color: _cacheDummyColor);
+    final detailLayoutStyle = stylesNormalized
+        ? detailStyle
+        : detailStyle.copyWith(color: _cacheDummyColor);
     final key = _BlockPlanCacheKey(
       title: titleText,
       teacher: teacherText,

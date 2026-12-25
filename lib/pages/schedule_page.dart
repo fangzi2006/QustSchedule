@@ -817,7 +817,7 @@ class _WeekPager extends StatefulWidget {
   State<_WeekPager> createState() => _WeekPagerState();
 }
 
-/// 翻页动画时长。比原来（220ms）更利落，同时为 1~3 周与跨多周借位滑入提供统一节奏。
+/// 翻页动画时长。比原来（220ms）更利落。
 const Duration _flipDuration = Duration(milliseconds: 180);
 
 class _WeekPagerState extends State<_WeekPager> {
@@ -845,12 +845,12 @@ class _WeekPagerState extends State<_WeekPager> {
   Timer? _prewarmDelayTimer;
   int _prewarmGen = 0;
   bool _prewarmInFlight = false;
+  int? _prewarmAnchorWeek;
   CourseBlockLayoutSnapshot? _layoutSnapshot;
-  int? _lastPrewarmedWeek;
-  int _lastPrewarmedMaxWeek = -1;
-  int _lastPrewarmedRevision = -1;
-  CourseBlockLayoutSnapshot? _lastPrewarmedSnapshot;
-  bool _prewarmCompleted = false;
+  int _prewarmedMaxWeek = -1;
+  int _prewarmedRevision = -1;
+  CourseBlockLayoutSnapshot? _prewarmedSnapshot;
+  final Set<int> _prewarmedWeeks = <int>{};
   bool _postFramePrewarmScheduled = false;
 
   /// 是否已开启相邻 1 周预缓存（首帧保持 false 避免冷启动同步建三周，
@@ -941,6 +941,7 @@ class _WeekPagerState extends State<_WeekPager> {
   void _cancelNeighborPrewarm() {
     _prewarmGen++;
     _prewarmInFlight = false;
+    _prewarmAnchorWeek = null;
     _prewarmDelayTimer?.cancel();
     _prewarmDelayTimer = null;
   }
@@ -954,18 +955,27 @@ class _WeekPagerState extends State<_WeekPager> {
     _layoutSnapshot = snapshot;
     if (widget.appearanceDragging.value) return;
     if (!snapshotChanged &&
-        _lastPrewarmedRevision == model.scheduleState.dataRevision) {
+        _prewarmedRevision == model.scheduleState.dataRevision &&
+        _prewarmedWeeks.length >= model.scheduleState.maxWeek) {
       return;
     }
     if (_postFramePrewarmScheduled) return;
     _postFramePrewarmScheduled = true;
-    // 推迟到布局阶段结束后的 post-frame 再入队邻近周分片预热，保持 LayoutBuilder 阶段纯净。
+    // 推迟到布局阶段结束后的 post-frame 再入队两级全学期分片预热，保持 LayoutBuilder 阶段纯净。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _postFramePrewarmScheduled = false;
       if (mounted) {
         _scheduleNeighborPrewarm();
       }
     });
+  }
+
+  bool _hasImmediateNeighborsPrewarmed(int currentWeek, int maxWeek) {
+    final nextReady =
+        currentWeek + 1 > maxWeek || _prewarmedWeeks.contains(currentWeek + 1);
+    final prevReady =
+        currentWeek - 1 < 1 || _prewarmedWeeks.contains(currentWeek - 1);
+    return nextReady && prevReady;
   }
 
   void _enableNeighborCacheIfReady() {
@@ -996,47 +1006,61 @@ class _WeekPagerState extends State<_WeekPager> {
     final currentWeek = widget.shownWeek.value;
     final maxWeek = model.scheduleState.maxWeek;
     final revision = model.scheduleState.dataRevision;
-    final samePrewarmTarget =
-        _lastPrewarmedWeek == currentWeek &&
-        _lastPrewarmedMaxWeek == maxWeek &&
-        _lastPrewarmedRevision == revision &&
-        _lastPrewarmedSnapshot == snapshot;
-    if (samePrewarmTarget && (_prewarmCompleted || _prewarmInFlight)) {
-      if (_prewarmCompleted) _enableNeighborCacheIfReady();
+    final cacheScopeChanged =
+        _prewarmedMaxWeek != maxWeek ||
+        _prewarmedRevision != revision ||
+        _prewarmedSnapshot != snapshot;
+    if (cacheScopeChanged) {
+      _prewarmedMaxWeek = maxWeek;
+      _prewarmedRevision = revision;
+      _prewarmedSnapshot = snapshot;
+      _prewarmedWeeks.clear();
+    }
+    _prewarmedWeeks.add(currentWeek);
+
+    if (_hasImmediateNeighborsPrewarmed(currentWeek, maxWeek)) {
+      _enableNeighborCacheIfReady();
+    }
+
+    if (_prewarmedWeeks.length >= maxWeek) {
+      _cancelNeighborPrewarm();
       return;
     }
 
-    _lastPrewarmedWeek = currentWeek;
-    _lastPrewarmedMaxWeek = maxWeek;
-    _lastPrewarmedRevision = revision;
-    _lastPrewarmedSnapshot = snapshot;
-    _prewarmCompleted = false;
+    if (!cacheScopeChanged &&
+        _prewarmInFlight &&
+        (_prewarmAnchorWeek == currentWeek ||
+            _hasImmediateNeighborsPrewarmed(currentWeek, maxWeek))) {
+      return;
+    }
 
     _cancelNeighborPrewarm();
 
-    final neighborWeeks = <int>[];
-    var immediateNeighborCount = 0;
-    for (var delta = 1; delta <= 2; delta++) {
-      if (currentWeek + delta <= maxWeek) {
-        neighborWeeks.add(currentWeek + delta);
-        if (delta == 1) immediateNeighborCount++;
+    // 两级优先级队列：先热紧邻 ±1 周（完成后立即开启邻周缓存），再由近及远扫完全学期。
+    final targetWeeks = <int>[];
+    for (var delta = 1; delta < maxWeek; delta++) {
+      final forward = currentWeek + delta;
+      if (forward <= maxWeek && !_prewarmedWeeks.contains(forward)) {
+        targetWeeks.add(forward);
       }
-      if (currentWeek - delta >= 1) {
-        neighborWeeks.add(currentWeek - delta);
-        if (delta == 1) immediateNeighborCount++;
+      final backward = currentWeek - delta;
+      if (backward >= 1 && !_prewarmedWeeks.contains(backward)) {
+        targetWeeks.add(backward);
       }
     }
-    if (neighborWeeks.isEmpty) {
-      _prewarmCompleted = true;
+    if (targetWeeks.isEmpty) {
+      _enableNeighborCacheIfReady();
       return;
     }
 
     const chunkSize = 3;
+    const frameBudget = Duration(microseconds: 1500);
     var weekCursor = 0;
     var entryCursor = 0;
     List<_PrewarmBlockSpec>? currentWeekSpecs;
     final gen = _prewarmGen;
     _prewarmInFlight = true;
+    _prewarmAnchorWeek = currentWeek;
 
     void scheduleNextFrameSlice() {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1049,21 +1073,29 @@ class _WeekPagerState extends State<_WeekPager> {
             model.scheduleState.schedule == null) {
           if (gen == _prewarmGen) {
             _prewarmInFlight = false;
+            _prewarmAnchorWeek = null;
           }
           return;
         }
         final stopwatch = Stopwatch()..start();
-        while (weekCursor < neighborWeeks.length) {
-          final targetWeek = neighborWeeks[weekCursor];
+        while (weekCursor < targetWeeks.length) {
+          final targetWeek = targetWeeks[weekCursor];
           currentWeekSpecs ??= _collectPrewarmSpecsForWeek(
             model.scheduleState.resolvedWeekFor(targetWeek),
             snapshot,
           );
           final specs = currentWeekSpecs!;
           if (entryCursor >= specs.length) {
+            _prewarmedWeeks.add(targetWeek);
             weekCursor++;
             entryCursor = 0;
             currentWeekSpecs = null;
+            if (_hasImmediateNeighborsPrewarmed(currentWeek, maxWeek)) {
+              _enableNeighborCacheIfReady();
+            }
+            if (stopwatch.elapsed >= frameBudget) {
+              break;
+            }
             continue;
           }
           final end = (entryCursor + chunkSize < specs.length)
@@ -1083,22 +1115,24 @@ class _WeekPagerState extends State<_WeekPager> {
               borderWidth: spec.borderWidth,
             );
           }
-          if (stopwatch.elapsed >= const Duration(milliseconds: 2)) {
+          if (entryCursor >= specs.length) {
+            _prewarmedWeeks.add(targetWeek);
+            weekCursor++;
+            entryCursor = 0;
+            currentWeekSpecs = null;
+            if (_hasImmediateNeighborsPrewarmed(currentWeek, maxWeek)) {
+              _enableNeighborCacheIfReady();
+            }
+          }
+          if (stopwatch.elapsed >= frameBudget) {
             break;
           }
         }
-        if (weekCursor >= immediateNeighborCount) {
-          _enableNeighborCacheIfReady();
-        }
-        if (weekCursor >= neighborWeeks.length) {
+        if (weekCursor >= targetWeeks.length) {
           _prewarmInFlight = false;
-          if (mounted &&
-              gen == _prewarmGen &&
-              _lastPrewarmedWeek == currentWeek &&
-              _lastPrewarmedMaxWeek == maxWeek &&
-              _lastPrewarmedRevision == revision &&
-              _lastPrewarmedSnapshot == snapshot) {
-            _prewarmCompleted = true;
+          _prewarmAnchorWeek = null;
+          if (_hasImmediateNeighborsPrewarmed(currentWeek, maxWeek)) {
+            _enableNeighborCacheIfReady();
           }
           return;
         }
@@ -1120,6 +1154,7 @@ class _WeekPagerState extends State<_WeekPager> {
           model.scheduleState.schedule == null) {
         if (gen == _prewarmGen) {
           _prewarmInFlight = false;
+          _prewarmAnchorWeek = null;
         }
         return;
       }
@@ -1181,20 +1216,11 @@ class _WeekPagerState extends State<_WeekPager> {
     _animatingTo = target;
     _cancelNeighborPrewarm();
 
-    final absDelta = page == null ? 0.0 : (target - page).abs();
-    final animation = (absDelta > 3.0 && model.scheduleState.maxWeek > 1)
-        // 跨 4 周及以上：与 1~3 周保持完全一致的 _flipDuration 与 Curves.easeOut 节奏，
-        // 视觉上等长滑过 3 页（前 2 页滑出 → 无缝跳过中间页 → 滑入目标页）。
-        ? _controller.animateToPageWithSkip(
-            target,
-            duration: _flipDuration,
-            curve: Curves.easeOut,
-          )
-        : _controller.animateToPage(
-            target,
-            duration: _flipDuration,
-            curve: Curves.easeOut,
-          );
+    final animation = _controller.animateToPage(
+      target,
+      duration: _flipDuration,
+      curve: Curves.easeOut,
+    );
 
     animation.whenComplete(() {
       if (!mounted || _animatingTo != target) return;
@@ -1467,6 +1493,15 @@ class _WeekView extends StatelessWidget {
           }
 
           final dayWidth = (constraints.maxWidth - timeColumnWidth) / 7;
+          final styleSpec = CourseBlockStyleSpec.of(
+            context,
+            textScale: model.prefs.courseTextScale,
+          );
+          final timeAxis = ScheduleTimeAxisSpec.of(
+            context,
+            sections: model.prefs.activeSections,
+            timetableVersion: model.prefs.timetableVersion,
+          );
 
           final captureSnapshot = onLayoutSnapshot;
           if (captureSnapshot != null &&
@@ -1475,17 +1510,19 @@ class _WeekView extends StatelessWidget {
               rows > 0) {
             captureSnapshot(
               CourseBlockLayoutSnapshot(
-                baseTextStyle: DefaultTextStyle.of(context).style,
-                boldText: MediaQuery.boldTextOf(context),
-                textScaler: MediaQuery.textScalerOf(context),
-                textDirection: Directionality.of(context),
-                locale: Localizations.maybeLocaleOf(context),
+                baseTextStyle: styleSpec.baseTextStyle,
+                boldText: styleSpec.boldText,
+                textScaler: styleSpec.textScaler,
+                textDirection: styleSpec.textDirection,
+                locale: styleSpec.locale,
                 dayWidth: dayWidth,
                 rowHeight: rowHeight,
                 rows: rows,
                 showTeacher: model.prefs.showTeacher,
                 showLocation: model.prefs.showLocation,
                 textScale: model.prefs.courseTextScale,
+                titleLayoutStyle: styleSpec.titleLayoutStyle,
+                detailLayoutStyle: styleSpec.detailLayoutStyle,
               ),
             );
           }
@@ -1516,21 +1553,15 @@ class _WeekView extends StatelessWidget {
                   rowHeight: rowHeight,
                   gridHeight: gridHeight,
                   timeColumnWidth: timeColumnWidth,
+                  timeAxis: timeAxis,
                   resolved: resolved,
-                  timeLabels: buildScheduleTimeLabels(
-                    context,
-                    rows: rows,
-                    rowHeight: rowHeight,
-                    timeColumnWidth: timeColumnWidth,
-                    startLabelOf: model.scheduleState.startLabelOf,
-                    endLabelOf: model.scheduleState.endLabelOf,
-                  ),
                   courseBlocks: _buildClusterBlocks(
                     context,
                     resolved,
                     rows,
                     dayWidth,
                     rowHeight,
+                    styleSpec,
                   ),
                 ),
                 // 备注放在网格下面、跟着一起滚，不固定在屏幕上。
@@ -1576,6 +1607,7 @@ class _WeekView extends StatelessWidget {
     int rows,
     double dayWidth,
     double rowHeight,
+    CourseBlockStyleSpec styleSpec,
   ) {
     final blocks = <Widget>[];
     final cellWidth = math.max(24.0, dayWidth - 4);
@@ -1599,6 +1631,7 @@ class _WeekView extends StatelessWidget {
             entry: scheduleBlockEntryFromResolved(item),
             width: cellWidth,
             height: p.outerHeight,
+            styleSpec: styleSpec,
             showTeacher: model.prefs.showTeacher,
             showLocation: model.prefs.showLocation,
             textScale: model.prefs.courseTextScale,
@@ -1763,8 +1796,8 @@ class _InteractiveGridBody extends StatefulWidget {
     required this.rowHeight,
     required this.gridHeight,
     required this.timeColumnWidth,
+    required this.timeAxis,
     required this.resolved,
-    required this.timeLabels,
     required this.courseBlocks,
   });
 
@@ -1775,8 +1808,8 @@ class _InteractiveGridBody extends StatefulWidget {
   final double rowHeight;
   final double gridHeight;
   final double timeColumnWidth;
+  final ScheduleTimeAxisSpec timeAxis;
   final ResolvedWeekView resolved;
-  final List<Widget> timeLabels;
   final List<Widget> courseBlocks;
 
   @override
@@ -1840,19 +1873,17 @@ class _InteractiveGridBodyState extends State<_InteractiveGridBody> {
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
               onTapUp: _onGridTapUp,
-              child: RepaintBoundary(
-                child: CustomPaint(
-                  painter: ScheduleGridPainter(
-                    rows: widget.rows,
-                    rowHeight: widget.rowHeight,
-                    lineColor: AppColors.of(context).gridLine,
-                    timeColumnWidth: widget.timeColumnWidth,
-                  ),
+              child: CustomPaint(
+                painter: ScheduleGridPainter(
+                  rows: widget.rows,
+                  rowHeight: widget.rowHeight,
+                  lineColor: AppColors.of(context).gridLine,
+                  timeColumnWidth: widget.timeColumnWidth,
+                  timeAxis: widget.timeAxis,
                 ),
               ),
             ),
           ),
-          ...widget.timeLabels,
           if (selected != null)
             Positioned(
               left:

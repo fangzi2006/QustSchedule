@@ -24,6 +24,8 @@ import 'package:qustschedule/widgets/course_editor_sheet.dart';
 import 'package:qustschedule/widgets/course_tile.dart';
 import 'package:qustschedule/widgets/floating_dock.dart';
 import 'package:qustschedule/widgets/overlap_and_conflict_sheets.dart';
+import 'package:qustschedule/widgets/schedule_grid_shared.dart'
+    show ScheduleGridPainter;
 import 'package:qustschedule/widgets/semester_calendar_picker.dart';
 import 'package:qustschedule/widgets/tactile_button.dart';
 import 'package:zf_academic/zf_academic_io.dart';
@@ -666,9 +668,7 @@ void main() {
       expect(model.scheduleState.week, 1);
     });
 
-    testWidgets('跨多周跳转（含“今”回本周）以一致的 180ms 节奏先滑过前 2 页再无缝跳过中间页并滑入目标页', (
-      tester,
-    ) async {
+    testWidgets('跨多周跳转（含“今”回本周）以一致的 180ms 节奏连续平滑滚动至目标页', (tester) async {
       final model = buildModel();
       tester.view.physicalSize = const Size(400, 640);
       tester.view.devicePixelRatio = 1;
@@ -683,60 +683,44 @@ void main() {
       await tester.pumpAndSettle();
       expect(pagerPage(tester), 0);
 
-      // 1. 正向跨多周（第 1 周 -> 第 12 周）：从第 1 页连续滑过前 2 页，不直接瞬切
+      // 1. 正向跨多周（第 1 周 -> 第 12 周）：180ms 内平滑滚向目标页且顶栏立即切至第 12 周
       model.scheduleState.goToWeek(12);
       await tester.pump();
       expect(pagerPage(tester), 0);
       expect(find.text('第 12 周'), findsOneWidget);
 
-      // 前段（~50ms / 180ms）仍在前 2 页滑出阶段（0 < page < 2）
-      await tester.pump(const Duration(milliseconds: 50));
-      expect(pagerPage(tester), greaterThan(0.2));
-      expect(pagerPage(tester), lessThan(2.0));
+      await tester.pump(const Duration(milliseconds: 90));
+      final forwardMid = pagerPage(tester);
+      expect(forwardMid, greaterThan(0.5));
+      expect(forwardMid, lessThan(11.0));
 
-      // 跨过前 2 页后（~120ms / 180ms）已无缝跳过第 4~10 周，落在最后 1 页（10 < page < 11）滑向第 12 周
-      await tester.pump(const Duration(milliseconds: 70));
-      expect(pagerPage(tester), greaterThan(10.0));
-      expect(pagerPage(tester), lessThan(11.0));
-
-      await tester.pump(const Duration(milliseconds: 70));
+      await tester.pump(const Duration(milliseconds: 100));
       await tester.pumpAndSettle();
       expect(pagerPage(tester), 11);
       expect(model.scheduleState.week, 12);
 
-      // 2. 点击右下角“今”按钮跨多周回到本周（第 12 周 -> 第 1 周）：走同一套前 2 页 + 跳过中间页 + 末页滑入
+      // 2. 点击右下角“今”按钮跨多周回到本周（第 12 周 -> 第 1 周）
       await tester.tap(find.text('今'));
       await tester.pump();
       expect(pagerPage(tester), 11);
       expect(find.text('第 1 周'), findsOneWidget);
 
-      await tester.pump(const Duration(milliseconds: 50));
-      expect(pagerPage(tester), greaterThan(9.0));
-      expect(pagerPage(tester), lessThan(10.8));
-
-      await tester.pump(const Duration(milliseconds: 70));
-      expect(pagerPage(tester), greaterThan(0.0));
-      expect(pagerPage(tester), lessThan(1.0));
+      await tester.pump(const Duration(milliseconds: 90));
+      final backMid = pagerPage(tester);
+      expect(backMid, greaterThan(0.0));
+      expect(backMid, lessThan(10.5));
 
       await tester.pumpAndSettle();
       expect(pagerPage(tester), 0);
       expect(model.scheduleState.week, 1);
 
-      // 3. 反向跨多周（先跳第 12 周再回第 2 周）与跨 2 周（第 2 周 -> 第 4 周）：同样保持 180ms 节奏
+      // 3. 反向跨多周（第 12 周 -> 第 2 周）与跨 2 周（第 2 周 -> 第 4 周）
       model.scheduleState.goToWeek(12);
       await tester.pumpAndSettle();
       model.scheduleState.goToWeek(2);
       await tester.pump();
       expect(pagerPage(tester), 11);
       expect(find.text('第 2 周'), findsOneWidget);
-
-      await tester.pump(const Duration(milliseconds: 50));
-      expect(pagerPage(tester), greaterThan(9.0));
-      expect(pagerPage(tester), lessThan(10.8));
-
-      await tester.pump(const Duration(milliseconds: 70));
-      expect(pagerPage(tester), greaterThan(1.0));
-      expect(pagerPage(tester), lessThan(2.0));
 
       await tester.pumpAndSettle();
       expect(pagerPage(tester), 1);
@@ -781,38 +765,70 @@ void main() {
   });
 
   group('时间轴与课程块', () {
-    testWidgets('左侧时间轴三行居中显示节次与作息时间，点击课程块弹出详情', (tester) async {
+    testWidgets('左侧时间轴合入缓存网格画笔并输出无障碍语义，跨周与改格高复用缓存，点击课程块弹出详情', (tester) async {
+      ScheduleGridPainter.clearTimeAxisCacheForTest();
       final model = buildModel();
       model.hydrateForTest(schedule: sparseSchedule(), week: 1);
-      await tester.pumpWidget(wrap(SchedulePage(model: model)));
+      final semanticsHandle = tester.ensureSemantics();
+      try {
+        await tester.pumpWidget(wrap(SchedulePage(model: model)));
 
-      expect(find.text('节'), findsNothing);
-      expect(find.text('08:30'), findsOneWidget);
-      expect(find.text('09:20'), findsOneWidget);
+        expect(find.text('节'), findsNothing);
+        // 时间轴不再为每节构建独立 FittedBox 节点。
+        expect(
+          find.descendant(
+            of: find.byType(SingleChildScrollView),
+            matching: find.byType(FittedBox),
+          ),
+          findsNothing,
+        );
 
-      final period = tester.widget<Text>(find.text('1'));
-      final start = tester.widget<Text>(find.text('08:30'));
-      final end = tester.widget<Text>(find.text('09:15'));
+        final gridPainter = tester
+            .widgetList<CustomPaint>(find.byType(CustomPaint))
+            .map((w) => w.painter)
+            .whereType<ScheduleGridPainter>()
+            .first;
+        final axis = gridPainter.timeAxis!;
+        expect(
+          axis.periodStyle.fontSize,
+          greaterThan(axis.clockStyle.fontSize!),
+        );
+        expect(axis.clockStyle.color, const Color(0xFF8C929B));
+        expect(ScheduleGridPainter.debugTimeAxisBuildCountForTest, 1);
 
-      expect(period.style!.fontSize, greaterThan(start.style!.fontSize!));
-      expect(start.style!.fontSize, end.style!.fontSize);
-      expect(start.style!.color, end.style!.color);
-      expect(start.style!.color, const Color(0xFF8C929B));
-      expect(
-        tester.getCenter(find.text('1')).dy,
-        lessThan(tester.getCenter(find.text('08:30')).dy),
-      );
-      expect(
-        tester.getCenter(find.text('08:30')).dy,
-        lessThan(tester.getCenter(find.text('09:15')).dy),
-      );
+        final p1Node = find.semantics
+            .byLabel('第1节 08:30-09:15')
+            .evaluate()
+            .single;
+        final p2Node = find.semantics
+            .byLabel('第2节 09:20-10:05')
+            .evaluate()
+            .single;
+        expect(p1Node.rect.center.dy, lessThan(p2Node.rect.center.dy));
 
-      await tester.tap(find.byType(CourseBlock).first);
-      await tester.pumpAndSettle();
+        // 调整格高不重建时间轴 TextPainter 缓存。
+        model.prefs.setCellHeight(72);
+        await tester.pump();
+        expect(ScheduleGridPainter.debugTimeAxisBuildCountForTest, 1);
 
-      expect(find.text('周次'), findsOneWidget);
-      expect(find.text('1-2 周'), findsWidgets);
-      expect(find.text('张老师'), findsNWidgets(2));
+        // 普通无角标无底条课程块已拍平内外冗余 Stack。
+        expect(
+          find.descendant(
+            of: find.byType(CourseBlock).first,
+            matching: find.byType(Stack),
+          ),
+          findsNothing,
+        );
+
+        await tester.tap(find.byType(CourseBlock).first);
+        await tester.pumpAndSettle();
+
+        expect(find.text('周次'), findsOneWidget);
+        expect(find.text('1-2 周'), findsWidgets);
+        expect(find.text('张老师'), findsNWidgets(2));
+      } finally {
+        semanticsHandle.dispose();
+      }
     });
 
     testWidgets('最小格子高度 + 系统字号放大：时间轴不溢出（黄黑条纹回归）', (tester) async {
@@ -848,20 +864,29 @@ void main() {
         ),
         week: 1,
       );
-      await tester.pumpWidget(
-        MaterialApp(
-          builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context)
-                .copyWith(textScaler: const TextScaler.linear(1.3)),
-            child: child!,
+      final semanticsHandle = tester.ensureSemantics();
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(1.3)),
+              child: child!,
+            ),
+            home: SchedulePage(model: model),
           ),
-          home: SchedulePage(model: model),
-        ),
-      );
-      await tester.pump(const Duration(milliseconds: 32));
+        );
+        await tester.pump(const Duration(milliseconds: 32));
 
-      expect(find.text('10'), findsOneWidget);
-      expect(tester.takeException(), isNull);
+        final p10Node = find.semantics
+            .byLabel(RegExp(r'^第10节'))
+            .evaluate()
+            .single;
+        expect(p10Node.rect.height, closeTo(minCellHeight, 0.5));
+        expect(tester.takeException(), isNull);
+      } finally {
+        semanticsHandle.dispose();
+      }
     });
   });
 
@@ -1664,6 +1689,63 @@ void main() {
       }
       expect(CourseBlock.debugTextLayoutCountForTest, layoutsAfterFirst);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('两级全学期空闲预热覆盖远周：跨 11 周直跳第 12 周零新增排版求解且时间轴零重建', (tester) async {
+      ScheduleGridPainter.clearTimeAxisCacheForTest();
+      CourseBlock.clearBlockPlanCacheForTest();
+      const schedule = Schedule(
+        termId: '2026-2027-1',
+        maxWeeks: 16,
+        entries: <ScheduleEntry>[
+          ScheduleEntry(
+            id: 'w1_early',
+            name: '计算机组成原理',
+            teacher: '赵老师',
+            location: '崂山校区 D1-101',
+            day: 1,
+            startPeriod: 1,
+            endPeriod: 2,
+            weeks: <int>[1, 2],
+          ),
+          ScheduleEntry(
+            id: 'w12_late',
+            name: '编译原理课程设计',
+            teacher: '钱老师',
+            location: '高密校区 M3-402',
+            day: 3,
+            startPeriod: 3,
+            endPeriod: 4,
+            weeks: <int>[12],
+          ),
+        ],
+      );
+      final model = buildCachedModel(schedule);
+      addTearDown(model.dispose);
+      await model.boot();
+      model.scheduleState.goToWeek(1);
+
+      await tester.pumpWidget(wrap(SchedulePage(model: model)));
+      await tester.pump();
+      // 推进足够空闲帧让两级全学期预热完成。
+      for (var i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+
+      final solvesBeforeJump = CourseBlock.debugBlockPlanSolveCountForTest;
+      final axisBuildsBeforeJump =
+          ScheduleGridPainter.debugTimeAxisBuildCountForTest;
+      expect(axisBuildsBeforeJump, 1);
+
+      model.scheduleState.goToWeek(12);
+      await tester.pumpAndSettle();
+
+      expect(find.text('编译原理课程设计'), findsOneWidget);
+      expect(CourseBlock.debugBlockPlanSolveCountForTest, solvesBeforeJump);
+      expect(
+        ScheduleGridPainter.debugTimeAxisBuildCountForTest,
+        axisBuildsBeforeJump,
+      );
     });
   });
 

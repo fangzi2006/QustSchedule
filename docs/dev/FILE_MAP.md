@@ -119,17 +119,17 @@
 | [`lib/widgets/app_bottom_sheet.dart`](../../lib/widgets/app_bottom_sheet.dart) | `showAppModalBottomSheet()`, `ScrollableBottomSheetFrame` | 统一圆角底部弹窗容器 |
 | [`lib/widgets/app_snack_bar.dart`](../../lib/widgets/app_snack_bar.dart) | `AppSnackBarType`, `buildAppSnackBar()`, `showAppSnackBar()` | 浅色悬浮胶囊提示条 |
 | [`lib/widgets/calibrate_sheet.dart`](../../lib/widgets/calibrate_sheet.dart) | `showCalibrateSheet()` | 学期周次校准底部抽屉（供课表页与设置页共享） |
-| [`lib/widgets/course_tile.dart`](../../lib/widgets/course_tile.dart) | `CourseBlock`, `CourseBlockLayoutSnapshot` | 课表卡片（`TextPainter` 求解器 + 1536 方案 LRU / 1024 字段测量缓存 + 空闲预热 + 叠卡与同步冲突徽标） |
+| [`lib/widgets/course_tile.dart`](../../lib/widgets/course_tile.dart) | `CourseBlock`, `CourseBlockStyleSpec`, `CourseBlockLayoutSnapshot` | 课表卡片（周级样式上提 + 常见分支树拍平 + `TextPainter` 求解器 + 1536 方案 LRU / 1024 字段测量缓存 + 空闲预热 + 叠卡与同步冲突徽标） |
 | [`lib/widgets/course_detail_sheet.dart`](../../lib/widgets/course_detail_sheet.dart) | `showEntryDetails()`, `showResolvedCourseDetails()`, `showGroupedCourseDetails()`, `showReadOnlyOverlapSheet()`, `showExamDetails()`, `resolveOfficialBase()`, `resolveOfficialCourseBase()`, `compressWeeks()` | 课程/归类课程/只读重叠/考试详情（含考核方式与课程性质）、教务原课单/多时段基线解析与原地编辑/隐藏/还原底部抽屉 |
 | [`lib/widgets/course_editor_sheet.dart`](../../lib/widgets/course_editor_sheet.dart) | `showOfficialCourseEditorSheet()`, `showCustomCourseEditorSheet()`, `SchedulePillSwitch` | 统一课程编辑抽屉（单次/整门课切换、节次快捷胶囊、分帧周次冲突预热、无障碍 `Semantics` 与动态行高、自建课/日程） |
 | [`lib/widgets/overlap_and_conflict_sheets.dart`](../../lib/widgets/overlap_and_conflict_sheets.dart) | `showOverlapClusterSheet()`, `showDayOverrideEditorSheet()`, `showSyncConflictCenterSheet()` | 重叠叠卡选择器（支持置顶）、放假/整天调课编辑抽屉（复用缓存且无 14 天截断）、数据同步冲突三方对照决策抽屉（窄订阅 + `ListView.builder`） |
 | [`lib/widgets/semester_calendar_picker.dart`](../../lib/widgets/semester_calendar_picker.dart) | `showSemesterDatePicker()` | 带学期周次与按月缓存有课圆点的月历选择抽屉（无障碍 `Semantics` 与动态行高） |
-| [`lib/widgets/week_pager.dart`](../../lib/widgets/week_pager.dart) | `WeekPagerController` | 周视图翻页控制器（跨 4+ 周 180ms 跳页 + 邻周预热） |
+| [`lib/widgets/week_pager.dart`](../../lib/widgets/week_pager.dart) | `WeekPagerController` | 周视图翻页控制器（锚点单页翻页 + 1/3 阈值 + 零死区延迟拖） |
 | [`lib/widgets/desktop_widget_preview.dart`](../../lib/widgets/desktop_widget_preview.dart) | `DesktopWidgetPreview`, `WidgetPreviewSpec`, `PreviewWallpaper`, `samplePreviewClock()`, `buildSampleWidgetSnapshot()` | 与原生零漂移同构的纯 Flutter 小组件预览（6 档量化圆角无描边、零横网格线、统一轴宽/扣减、1–14 节多栏分泳道与下一节课全断点规格） |
 | [`lib/widgets/formatted_text_span.dart`](../../lib/widgets/formatted_text_span.dart) | `buildTextSpanFromSegments()`, `buildFormattedTextSpan()` | 更新日志行内富文本 `TextSpan` 拼装（消费 `formatted_text.dart`） |
 | [`lib/widgets/page_skeleton.dart`](../../lib/widgets/page_skeleton.dart) | `CardList/Document/PreviewSettingsTransitionPlaceholder` | 260ms 路由入场零 Ticker 静态骨架 |
 | [`lib/widgets/reminder_permission_tile.dart`](../../lib/widgets/reminder_permission_tile.dart) | `ReminderPermissionTile`, `showReminderGuideToast()` | 权限状态条目与跳设置指路 Toast |
-| [`lib/widgets/schedule_grid_shared.dart`](../../lib/widgets/schedule_grid_shared.dart) | `kScheduleTimeColumnWidth`, `WeekBlockPlacement`, `computeWeekBlockPlacements()`, `computeAutoFitScheduleRowHeight()`, `scheduleBlockEntryFromResolved()`, `ScheduleGridPainter`, `buildScheduleTimeLabels()`, `ScheduleRemarksSection` | 主周课表与其他学期课表共享的网格画笔、时间轴标签、叠卡排布求解与实践/其他备注卡片组 |
+| [`lib/widgets/schedule_grid_shared.dart`](../../lib/widgets/schedule_grid_shared.dart) | `kScheduleTimeColumnWidth`, `WeekBlockPlacement`, `computeWeekBlockPlacements()`, `computeAutoFitScheduleRowHeight()`, `scheduleBlockEntryFromResolved()`, `ScheduleTimeAxisSpec`, `ScheduleGridPainter`, `ScheduleRemarksSection` | 主周课表与其他学期课表共享的网格与缓存时间轴合并画笔、叠卡排布求解与实践/其他备注卡片组 |
 | [`lib/widgets/section_title.dart`](../../lib/widgets/section_title.dart) | `SectionTitle` | 分组小标题 |
 | [`lib/widgets/status_popup.dart`](../../lib/widgets/status_popup.dart) | `StatusPopup` | 顶栏右侧状态气泡 |
 | [`lib/widgets/time_wheel_picker.dart`](../../lib/widgets/time_wheel_picker.dart) | `showTimeWheel()`, `showTimeRangeWheel()`, `showWeekCalibrationWheel()` | 时间/节数/周次滚轮选择器 |
