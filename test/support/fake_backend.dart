@@ -5,6 +5,7 @@ library;
 import 'package:qustschedule/src/backends.dart';
 import 'package:qustschedule/src/schedule_cache.dart';
 import 'package:qustschedule/src/session_repository.dart';
+import 'package:qustschedule/src/term_calendar.dart';
 import 'package:zf_academic/zf_academic_io.dart';
 
 Schedule sampleSchedule([String termId = '2026-2027-1']) => Schedule(
@@ -46,32 +47,45 @@ CookieStoreSnapshot snapshotOf(String baseUrl, {String value = 'old'}) =>
       ],
     );
 
-List<ExamItem> sampleExams([String termId = '2026-2027-1']) => <ExamItem>[
-  ExamItem(
-    courseName: '大学物理B',
-    examType: '$termId期末考试',
-    startTime: DateTime(2026, 12, 25, 8, 30),
-    endTime: DateTime(2026, 12, 25, 10, 30),
-    campus: '崂山校区',
-    classroom: '弘毅楼 201',
-    seatNumber: '32',
-    examForm: '闭卷',
-    rawTimeStr: '2026-12-25 08:30-10:30',
-    status: '正常',
-  ),
-  ExamItem(
-    courseName: '离散数学',
-    examType: '$termId期末考试',
-    startTime: DateTime(2026, 12, 28, 14, 0),
-    endTime: DateTime(2026, 12, 28, 16, 0),
-    campus: '崂山校区',
-    classroom: '弘毅楼 305',
-    seatNumber: '15',
-    examForm: '闭卷',
-    rawTimeStr: '2026-12-28 14:00-16:00',
-    status: '正常',
-  ),
-];
+List<ExamItem> sampleExams([String termId = '2026-2027-1']) {
+  final now = DateTime.now();
+  final firstDay = DateTime(now.year, now.month, now.day + 10);
+  final secondDay = DateTime(now.year, now.month, now.day + 13);
+  final firstDate = formatIsoDate(firstDay);
+  final secondDate = formatIsoDate(secondDay);
+  return <ExamItem>[
+    ExamItem(
+      courseName: '大学物理B',
+      examType: '$termId期末考试',
+      startTime: DateTime(firstDay.year, firstDay.month, firstDay.day, 8, 30),
+      endTime: DateTime(firstDay.year, firstDay.month, firstDay.day, 10, 30),
+      campus: '崂山校区',
+      classroom: '弘毅楼 201',
+      seatNumber: '32',
+      examForm: '闭卷',
+      rawTimeStr: '$firstDate 08:30-10:30',
+      status: '正常',
+    ),
+    ExamItem(
+      courseName: '离散数学',
+      examType: '$termId期末考试',
+      startTime: DateTime(
+        secondDay.year,
+        secondDay.month,
+        secondDay.day,
+        14,
+        0,
+      ),
+      endTime: DateTime(secondDay.year, secondDay.month, secondDay.day, 16, 0),
+      campus: '崂山校区',
+      classroom: '弘毅楼 305',
+      seatNumber: '15',
+      examForm: '闭卷',
+      rawTimeStr: '$secondDate 14:00-16:00',
+      status: '正常',
+    ),
+  ];
+}
 
 List<GradeItem> sampleGrades([String termId = '2026-2027-1']) => <GradeItem>[
   GradeItem(

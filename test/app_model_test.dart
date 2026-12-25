@@ -1758,6 +1758,20 @@ void main() {
       );
       final backend = FakeBackend(
         fetchBehavior: (call, termId) async => longSchedule,
+        examsBehavior: (_, _) async => <ExamItem>[
+          ExamItem(
+            courseName: '离散数学',
+            examType: '2026-2027-1期末考试',
+            startTime: DateTime(2026, 12, 28, 14, 0),
+            endTime: DateTime(2026, 12, 28, 16, 0),
+            campus: '崂山校区',
+            classroom: '弘毅楼 305',
+            seatNumber: '15',
+            examForm: '闭卷',
+            rawTimeStr: '2026-12-28 14:00-16:00',
+            status: '正常',
+          ),
+        ],
       );
       final rig = buildRig(backend: backend);
       final model = rig.model;
