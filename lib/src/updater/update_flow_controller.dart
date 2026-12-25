@@ -593,6 +593,12 @@ class UpdateFlowController extends ChangeNotifier {
         _requestCloseEvent++;
       }
       return true;
+    } on FileSystemException {
+      if (_disposed || epoch != _downloadEpoch) return false;
+      _downloadedFile = null;
+      _stage = UpdateFlowStage.error;
+      _errorMessage = '安装包文件已被系统清理，请重新下载';
+      return false;
     } catch (e) {
       if (_disposed || epoch != _downloadEpoch) return false;
       _errorMessage = '唤起系统安装器失败: $e';

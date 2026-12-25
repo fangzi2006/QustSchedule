@@ -26,23 +26,40 @@ private class TodayRemoteViewsFactory(
     private val appWidgetId: Int,
 ) : RemoteViewsService.RemoteViewsFactory {
 
-    private var items: List<TimelineItemData> = emptyList()
-    private var style: WidgetStyleData = WidgetStyleData.defaultFor(KIND_TODAY)
-    private var theme: ResolvedWidgetTheme = WidgetThemeResolver.resolve(context, style)
-    private var nowMs: Long = 0L
-    private var isNarrow: Boolean = false
+    private data class RenderState(
+        val items: List<TimelineItemData>,
+        val style: WidgetStyleData,
+        val theme: ResolvedWidgetTheme,
+        val nowMs: Long,
+        val isNarrow: Boolean,
+    )
+
+    @Volatile
+    private var state: RenderState = RenderState(
+        items = emptyList(),
+        style = WidgetStyleData.defaultFor(KIND_TODAY),
+        theme = WidgetThemeResolver.resolve(context, WidgetStyleData.defaultFor(KIND_TODAY)),
+        nowMs = 0L,
+        isNarrow = false,
+    )
 
     override fun onCreate() {}
 
     override fun onDataSetChanged() {
         val snapshot = WidgetStore.loadSnapshot(context)
-        style = snapshot?.styleOf(KIND_TODAY) ?: WidgetStyleData.defaultFor(KIND_TODAY)
-        theme = WidgetThemeResolver.resolve(context, style)
-        nowMs = System.currentTimeMillis()
+        val style = snapshot?.styleOf(KIND_TODAY) ?: WidgetStyleData.defaultFor(KIND_TODAY)
+        val theme = WidgetThemeResolver.resolve(context, style)
+        val nowMs = System.currentTimeMillis()
         val widthDp = WidgetStore.loadTodayWidthDp(context, appWidgetId)
-        isNarrow = TodayItemViewBinder.isNarrowWidth(widthDp)
+        val isNarrow = TodayItemViewBinder.isNarrowWidth(widthDp)
         val vm = WidgetContentResolver.resolveToday(snapshot, style, nowMs)
-        items = vm.items
+        state = RenderState(
+            items = vm.items,
+            style = style,
+            theme = theme,
+            nowMs = nowMs,
+            isNarrow = isNarrow,
+        )
 
         if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
             val expectedSig = TodayWidgetProvider.headerSignature(vm, style)
@@ -61,23 +78,24 @@ private class TodayRemoteViewsFactory(
     }
 
     override fun onDestroy() {
-        items = emptyList()
+        state = state.copy(items = emptyList())
     }
 
-    override fun getCount(): Int = items.size
+    override fun getCount(): Int = state.items.size
 
     override fun getViewAt(position: Int): RemoteViews {
-        if (position !in items.indices) {
+        val snap = state
+        if (position !in snap.items.indices) {
             return RemoteViews(context.packageName, R.layout.widget_today_item)
         }
         return TodayItemViewBinder.buildItemView(
             context = context,
-            item = items[position],
-            style = style,
-            theme = theme,
-            nowMs = nowMs,
-            isNarrow = isNarrow,
-            isLast = position == items.lastIndex,
+            item = snap.items[position],
+            style = snap.style,
+            theme = snap.theme,
+            nowMs = snap.nowMs,
+            isNarrow = snap.isNarrow,
+            isLast = position == snap.items.lastIndex,
         )
     }
 

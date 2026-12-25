@@ -427,6 +427,62 @@ void main() {
         isTrue,
       );
     });
+
+    test('previous == null 时取消第 1 周课程不误把单次补丁迁移到第 2 周', () {
+      final entry = _entry(
+        id: 'm1',
+        jxbId: 'JXB_M',
+        name: '高等数学',
+        day: 1,
+        start: 1,
+        end: 2,
+        weeks: const <int>[2, 3],
+      );
+      final uid = courseUidOf(entry, termId);
+      final origin = OriginAnchor(
+        courseUid: uid,
+        week: 1,
+        day: 1,
+        startPeriod: 1,
+        endPeriod: 2,
+      );
+      final overlay = ScheduleOverlay(
+        accountKey: 'acct',
+        termId: termId,
+        lessonPatches: <LessonPatch>[
+          LessonPatch(
+            id: 'lp_w1',
+            origin: origin,
+            location: '改地点',
+            baseSnapshot: const LessonSnapshot(
+              week: 1,
+              day: 1,
+              startPeriod: 1,
+              endPeriod: 2,
+              name: '高等数学',
+              teacher: '张老师',
+              location: 'A101',
+            ),
+          ),
+        ],
+      );
+
+      final res = reconcileScheduleSync(
+        previous: null,
+        fetched: Schedule(
+          termId: termId,
+          maxWeeks: 18,
+          entries: <ScheduleEntry>[entry],
+        ),
+        overlay: overlay,
+        maxWeek: 18,
+      );
+      expect(res.overlay.lessonPatches.single.origin.week, 1);
+      expect(
+        res.newConflicts.any((c) => c.kind == SyncConflictKind.remoteDeleted),
+        isTrue,
+      );
+    });
   });
 
   group('ProjectionEngine（叠卡聚类 + 节前调休 + 放假 + 多维度叠加）', () {

@@ -930,6 +930,7 @@ class _WeekPagerState extends State<_WeekPager> {
   }
 
   /// 外部改了周次（点箭头 / 选周 / 回到本周 / 校准）→ 驱动虚拟轨道翻到目标页。
+  /// 预热器的暂停/重启统一交由 `WeekPager.onMotionChanged` 驱动，避免同周无动作跳转误杀预热。
   void _onWeekChanged() {
     if (_syncingFromPage) return;
     if (!mounted || !_controller.hasClients) return;
@@ -937,7 +938,6 @@ class _WeekPagerState extends State<_WeekPager> {
       0,
       model.scheduleState.maxWeek - 1,
     );
-    _prewarmer.cancel();
     unawaited(_controller.animateToPage(target));
   }
 
@@ -1205,27 +1205,11 @@ class _WeekView extends StatelessWidget {
               : model.prefs.cellHeight;
           onEffectiveCellHeightChanged?.call(rowHeight);
 
-          if (!hasAnyItem &&
-              resolved.dayBanners.isEmpty &&
-              model.status == AppStatus.ready) {
-            return _EmptyWeek(
-              model: model,
-              week: week,
-              bottomInset: scrollBottomInset,
-            );
-          }
-
           final dayWidth = (constraints.maxWidth - timeColumnWidth) / 7;
           final styleSpec = CourseBlockStyleSpec.of(
             context,
             textScale: model.prefs.courseTextScale,
           );
-          final timeAxis = ScheduleTimeAxisSpec.of(
-            context,
-            sections: model.prefs.activeSections,
-            timetableVersion: model.prefs.timetableVersion,
-          );
-
           final captureSnapshot = onLayoutSnapshot;
           if (captureSnapshot != null &&
               dayWidth > 0 &&
@@ -1249,6 +1233,22 @@ class _WeekView extends StatelessWidget {
               ),
             );
           }
+
+          if (!hasAnyItem &&
+              resolved.dayBanners.isEmpty &&
+              model.status == AppStatus.ready) {
+            return _EmptyWeek(
+              model: model,
+              week: week,
+              bottomInset: scrollBottomInset,
+            );
+          }
+
+          final timeAxis = ScheduleTimeAxisSpec.of(
+            context,
+            sections: model.prefs.activeSections,
+            timetableVersion: model.prefs.timetableVersion,
+          );
 
           final gridHeight = rows * rowHeight;
           final hasRemarks = model.showScheduleRemarksSection;

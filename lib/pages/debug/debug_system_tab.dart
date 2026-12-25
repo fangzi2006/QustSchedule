@@ -1,6 +1,6 @@
 part of '../debug_page.dart';
 
-class _ReminderAndWidgetTab extends StatelessWidget {
+class _ReminderAndWidgetTab extends StatefulWidget {
   const _ReminderAndWidgetTab({
     required this.snapshot,
     required this.reminders,
@@ -16,14 +16,40 @@ class _ReminderAndWidgetTab extends StatelessWidget {
   final bool showDestructiveTools;
 
   @override
-  Widget build(BuildContext context) {
-    final model = snapshot.model;
+  State<_ReminderAndWidgetTab> createState() => _ReminderAndWidgetTabState();
+}
+
+class _ReminderAndWidgetTabState extends State<_ReminderAndWidgetTab> {
+  Object? _memoKey;
+  ReminderPlan? _memoReminderPlan;
+  WidgetSnapshot? _memoWidgetSnapshot;
+
+  void _syncMemo(AppModel model) {
     final schedule = model.scheduleState.schedule;
     final termStart = model.scheduleState.termStart;
+    final currentExams = schedule == null
+        ? const <ExamItem>[]
+        : model.academic.currentTermExamsFor(schedule.termId);
+    final nextKey = Object.hash(
+      schedule,
+      termStart,
+      model.scheduleState.maxWeek,
+      model.scheduleOverlay.revision,
+      model.prefs.timetableVersion,
+      model.prefs.reminderLeadMinutes,
+      model.prefs.reminderStyle,
+      model.prefs.widgetConfig,
+      model.prefs.showExamsInSchedule,
+      widget.snapshot.reminderPlan?.fingerprint,
+      widget.desktopWidgets?.lastSnapshot?.fingerprint,
+      Object.hashAll(currentExams),
+    );
+    if (nextKey == _memoKey) return;
+    _memoKey = nextKey;
 
-    // Android 复用 snapshot.reminderPlan；桌面沙盒无 ReminderService 时就地推演预览。
-    final ReminderPlan? reminderPlan =
-        snapshot.reminderPlan ??
+    // Android 复用 snapshot.reminderPlan；桌面沙盒无 ReminderService 时就地推演预览（按源键记忆化）。
+    _memoReminderPlan =
+        widget.snapshot.reminderPlan ??
         ((schedule != null && termStart != null)
             ? planCourseReminders(
                 entries: schedule.entries,
@@ -39,8 +65,9 @@ class _ReminderAndWidgetTab extends StatelessWidget {
               )
             : null);
 
-    final WidgetSnapshot? widgetSnapshot =
-        desktopWidgets?.buildSnapshot() ??
+    _memoWidgetSnapshot =
+        widget.desktopWidgets?.lastSnapshot ??
+        widget.desktopWidgets?.buildSnapshot() ??
         ((schedule != null && termStart != null)
             ? buildWidgetSnapshot(
                 termId: schedule.termId,
@@ -52,12 +79,23 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                 styles: model.prefs.widgetConfig,
                 now: DateTime.now(),
                 overlay: model.scheduleOverlay.overlay,
-                exams: model.academic.loadedAcademicTerm == schedule.termId
-                    ? model.academic.exams
-                    : const <ExamItem>[],
+                exams: currentExams,
                 showExamsInWeekGrid: model.prefs.showExamsInSchedule,
               )
             : null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final snapshot = widget.snapshot;
+    final reminders = widget.reminders;
+    final desktopWidgets = widget.desktopWidgets;
+    final onResample = widget.onResample;
+    final showDestructiveTools = widget.showDestructiveTools;
+    final model = snapshot.model;
+    _syncMemo(model);
+    final reminderPlan = _memoReminderPlan;
+    final widgetSnapshot = _memoWidgetSnapshot;
 
     final status = snapshot.reminderStatus;
     final pinnedCounts = snapshot.widgetPinnedCounts;
@@ -131,7 +169,7 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                             model: model,
                             category: DiagnosticCategory.reminder,
                             event: 'debug_reminder_resync',
-                            action: () => reminders!.syncNow(force: true),
+                            action: () => reminders.syncNow(force: true),
                             successMessage: '已重排课前提醒',
                             onResample: onResample,
                           ),
@@ -144,7 +182,7 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                             model: model,
                             category: DiagnosticCategory.reminder,
                             event: 'debug_reminder_preview',
-                            action: reminders!.previewReminder,
+                            action: reminders.previewReminder,
                             successMessage: '已发送立即预览通知',
                           ),
                         ),
@@ -157,7 +195,7 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                             category: DiagnosticCategory.reminder,
                             event: 'debug_reminder_test_5s',
                             action: () =>
-                                reminders!.sendTestReminder(delaySeconds: 5),
+                                reminders.sendTestReminder(delaySeconds: 5),
                             successMessage: '已安排 5 秒后测试提醒',
                           ),
                         ),
@@ -170,7 +208,7 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                               model: model,
                               category: DiagnosticCategory.reminder,
                               event: 'debug_stop_fluid',
-                              action: reminders!.stopFluid,
+                              action: reminders.stopFluid,
                               successMessage: '已发送停止流体云指令',
                               onResample: onResample,
                             ),
@@ -238,7 +276,7 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                           : '${widgetSnapshot.days.length} 天 · 考试 ${widgetSnapshot.upcomingExams.length} · 周网 ${widgetSnapshot.weeks.length}',
                     ),
                     if (desktopWidgets != null)
-                      ('最近载荷体积', '${desktopWidgets!.lastPayloadBytes} B'),
+                      ('最近载荷体积', '${desktopWidgets.lastPayloadBytes} B'),
                   ],
                 ),
                 if (desktopWidgets != null) ...<Widget>[
@@ -256,7 +294,7 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                             model: model,
                             category: DiagnosticCategory.widget,
                             event: 'debug_widget_resync',
-                            action: () => desktopWidgets!.syncNow(force: true),
+                            action: () => desktopWidgets.syncNow(force: true),
                             successMessage: '已推送最新小组件快照',
                             onResample: onResample,
                           ),
@@ -270,7 +308,7 @@ class _ReminderAndWidgetTab extends StatelessWidget {
                               model: model,
                               category: DiagnosticCategory.widget,
                               event: 'debug_widget_clear',
-                              action: desktopWidgets!.clearAll,
+                              action: desktopWidgets.clearAll,
                               successMessage: '已清空原生小组件快照',
                               onResample: onResample,
                             ),

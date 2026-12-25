@@ -32,6 +32,8 @@ class _LoginPageState extends State<LoginPage> {
   final _addressController = TextEditingController();
   bool _obscure = true;
   bool _advanced = false;
+  bool _submitting = false;
+  late Listenable _popupListenable;
 
   AppModel get model => widget.model;
 
@@ -40,6 +42,21 @@ class _LoginPageState extends State<LoginPage> {
     super.initState();
     _usernameController.text = model.session.loginPrefillUsername;
     _addressController.text = model.session.schoolBaseUrl;
+    _popupListenable = Listenable.merge(<Listenable>[
+      model.hints,
+      model.routeNotifier,
+    ]);
+  }
+
+  @override
+  void didUpdateWidget(covariant LoginPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.model != widget.model) {
+      _popupListenable = Listenable.merge(<Listenable>[
+        model.hints,
+        model.routeNotifier,
+      ]);
+    }
   }
 
   @override
@@ -50,20 +67,41 @@ class _LoginPageState extends State<LoginPage> {
     super.dispose();
   }
 
-  Future<void> _submit() async {
-    if (!_formKey.currentState!.validate()) return;
-    final address = _addressController.text.trim();
-    if (!sameSchool(address, model.session.schoolBaseUrl)) {
-      // 换了地址：只切服务端地址，**不**替用户用旧凭据登录 ——
-      // 这里用户已经填了账号密码，就用填的这套（见下一行 signIn）。
-      await model.changeSchool(address, relogin: false);
-      if (!mounted) return;
+  String? _validateAddress(String? value) {
+    final text = (value ?? '').trim();
+    if (text.isEmpty) return '请输入教务系统地址';
+    if (text.contains(RegExp(r'\s'))) return '地址不能包含空格';
+    final withScheme = text.startsWith('http://') || text.startsWith('https://')
+        ? text
+        : 'https://$text';
+    final uri = Uri.tryParse(withScheme);
+    if (uri == null || uri.host.isEmpty || !uri.host.contains('.')) {
+      return '请输入有效的教务地址';
     }
-    FocusScope.of(context).unfocus();
-    await model.signIn(
-      _usernameController.text.trim(),
-      _passwordController.text,
-    );
+    return null;
+  }
+
+  Future<void> _submit() async {
+    if (_submitting || model.status == AppStatus.signingIn) return;
+    if (!_formKey.currentState!.validate()) return;
+    _submitting = true;
+    try {
+      final address = _addressController.text.trim();
+      if (address.isNotEmpty &&
+          !sameSchool(address, model.session.schoolBaseUrl)) {
+        // 换了地址：只切服务端地址，**不**替用户用旧凭据登录 ——
+        // 这里用户已经填了账号密码，就用填的这套（见下一行 signIn）。
+        await model.changeSchool(address, relogin: false);
+        if (!mounted) return;
+      }
+      FocusScope.of(context).unfocus();
+      await model.signIn(
+        _usernameController.text.trim(),
+        _passwordController.text,
+      );
+    } finally {
+      _submitting = false;
+    }
   }
 
   @override
@@ -236,6 +274,7 @@ class _LoginPageState extends State<LoginPage> {
                                     const SizedBox(height: 4),
                                     TextFormField(
                                       controller: _addressController,
+                                      validator: _validateAddress,
                                       decoration: const InputDecoration(
                                         labelText: '教务系统地址',
                                         hintText:
@@ -306,10 +345,7 @@ class _LoginPageState extends State<LoginPage> {
             top: MediaQuery.paddingOf(context).top + 8,
             right: 10,
             child: ListenableBuilder(
-              listenable: Listenable.merge(<Listenable>[
-                model.hints,
-                model.routeNotifier,
-              ]),
+              listenable: _popupListenable,
               builder: (context, _) =>
                   StatusPopup(model: model, onOpenDebug: widget.onOpenDebug),
             ),

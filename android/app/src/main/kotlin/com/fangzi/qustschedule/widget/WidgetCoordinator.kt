@@ -78,12 +78,13 @@ internal object WidgetCoordinator {
         val nextIds = NextClassWidgetProvider.updateAll(appContext, manager)
 
         val weekComponent = ComponentName(appContext, WeekGridWidgetProvider::class.java)
-        val hasWeek = manager.getAppWidgetIds(weekComponent).isNotEmpty()
+        val weekIds = manager.getAppWidgetIds(weekComponent)
+        val hasWeek = weekIds.isNotEmpty()
         val todayIso = WidgetContentResolver.formatIsoDate(System.currentTimeMillis())
         val lastWeekIso = WidgetStore.loadLastWeekRenderDateIso(appContext)
         val needWeekRefresh = hasWeek && (includeWeekRequested || lastWeekIso != todayIso)
         if (needWeekRefresh) {
-            WeekGridWidgetProvider.updateAll(appContext, manager)
+            WeekGridWidgetProvider.updateWidgets(appContext, manager, weekIds)
         }
 
         val flags = ActiveWidgetFlags(
@@ -104,6 +105,25 @@ internal object WidgetCoordinator {
         scheduleOrCancelAlarm(appContext, manager, WidgetStore.loadSnapshot(appContext))
     }
 
+    /** 单次查询 3 类小组件实例计数，同步刷新闹钟并在存在活跃 Flutter 桥接时推送计数。 */
+    fun onWidgetTopologyChanged(context: Context) {
+        val appContext = context.applicationContext
+        val counts = getPinnedCounts(appContext)
+        val flags = ActiveWidgetFlags(
+            hasToday = (counts[KIND_TODAY] ?: 0) > 0,
+            hasNext = (counts[KIND_NEXT] ?: 0) > 0,
+            hasWeek = (counts[KIND_WEEK] ?: 0) > 0,
+        )
+        if (flags.hasAny) {
+            WidgetRefreshScheduler.scheduleNext(appContext, WidgetStore.loadSnapshot(appContext), flags)
+        } else {
+            WidgetRefreshScheduler.cancel(appContext)
+        }
+        if (WidgetBridge.hasActiveBridge()) {
+            WidgetBridge.dispatchPinnedCountsChanged(counts)
+        }
+    }
+
     fun getPinnedCounts(context: Context): Map<String, Int> {
         val appContext = context.applicationContext
         val manager = AppWidgetManager.getInstance(appContext)
@@ -115,6 +135,7 @@ internal object WidgetCoordinator {
     }
 
     fun notifyPinnedCountsChanged(context: Context) {
+        if (!WidgetBridge.hasActiveBridge()) return
         val appContext = context.applicationContext
         WidgetBridge.dispatchPinnedCountsChanged(getPinnedCounts(appContext))
     }

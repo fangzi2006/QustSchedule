@@ -62,7 +62,7 @@ class DebugPage extends StatefulWidget {
 
 class _DebugPageState extends State<DebugPage> {
   final ValueNotifier<int> _refreshTick = ValueNotifier<int>(0);
-  late final Listenable _liveSources;
+  late Listenable _liveSources;
   Map<String, Object?>? _storageReport;
   ReminderRuntimeStatus? _reminderStatus;
   bool _sampling = false;
@@ -79,6 +79,20 @@ class _DebugPageState extends State<DebugPage> {
       widget.model.diagnostics,
       _refreshTick,
     ]);
+  }
+
+  @override
+  void didUpdateWidget(covariant DebugPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.model != widget.model) {
+      _liveSources = Listenable.merge(<Listenable>[
+        widget.model.routeNotifier,
+        widget.model.scheduleState,
+        widget.model.academic,
+        widget.model.diagnostics,
+        _refreshTick,
+      ]);
+    }
   }
 
   @override
@@ -144,13 +158,15 @@ class _DebugPageState extends State<DebugPage> {
       context: context,
       builder: (sheetCtx) => StatefulBuilder(
         builder: (innerCtx, setSheetState) {
-          String buildJson() => encodePrettyJson(
-            _snapshot(context).toExportJson(
+          Future<String> buildJsonAsync() {
+            final payload = _snapshot(context).toExportJson(
               redactPersonalInfo: redactPersonal,
               includeRawBodies: includeRaw,
               includePreviousSession: includePrevious,
-            ),
-          );
+            );
+            return runInBackground(() => encodePrettyJson(payload));
+          }
+
           final reqCount = widget.model.session.requestLog.length;
           final evCount = widget.model.diagnostics.events.length;
           final prevCount =
@@ -248,9 +264,8 @@ class _DebugPageState extends State<DebugPage> {
                           actionError = null;
                         });
                         try {
-                          await Clipboard.setData(
-                            ClipboardData(text: buildJson()),
-                          );
+                          final encoded = await buildJsonAsync();
+                          await Clipboard.setData(ClipboardData(text: encoded));
                           if (sheetCtx.mounted) Navigator.of(sheetCtx).pop();
                           if (!mounted) return;
                           showAppSnackBar(
@@ -297,8 +312,9 @@ class _DebugPageState extends State<DebugPage> {
                           actionError = null;
                         });
                         try {
+                          final encoded = await buildJsonAsync();
                           final res = await widget.model.diagnostics
-                              .exportReportWithPicker(buildJson());
+                              .exportReportWithPicker(encoded);
                           if (res.cancelled) {
                             if (innerCtx.mounted) {
                               setSheetState(() {
@@ -388,30 +404,37 @@ class _DebugPageState extends State<DebugPage> {
           ],
           bottom: const TabBar(isScrollable: true, tabs: tabs),
         ),
-        body: ListenableBuilder(
-          listenable: _liveSources,
-          builder: (context, _) {
-            final snap = _snapshot(context);
-            return TabBarView(
-              children: <Widget>[
-                _OverviewTab(
-                  snapshot: snap,
-                  reminders: widget.reminders,
-                  onResample: _sampleAsyncDiagnostics,
-                  showDestructiveTools: widget.showDestructiveTools,
-                ),
-                _NetworkAndEventsTab(model: widget.model),
-                _DataTab(model: widget.model),
-                _ReminderAndWidgetTab(
-                  snapshot: snap,
-                  reminders: widget.reminders,
-                  desktopWidgets: widget.desktopWidgets,
-                  onResample: _sampleAsyncDiagnostics,
-                  showDestructiveTools: widget.showDestructiveTools,
-                ),
-              ],
-            );
-          },
+        body: TabBarView(
+          children: <Widget>[
+            ListenableBuilder(
+              listenable: _liveSources,
+              builder: (context, _) => _OverviewTab(
+                snapshot: _snapshot(context),
+                reminders: widget.reminders,
+                onResample: _sampleAsyncDiagnostics,
+                showDestructiveTools: widget.showDestructiveTools,
+              ),
+            ),
+            ListenableBuilder(
+              listenable: _liveSources,
+              builder: (context, _) =>
+                  _NetworkAndEventsTab(model: widget.model),
+            ),
+            ListenableBuilder(
+              listenable: _liveSources,
+              builder: (context, _) => _DataTab(model: widget.model),
+            ),
+            ListenableBuilder(
+              listenable: _liveSources,
+              builder: (context, _) => _ReminderAndWidgetTab(
+                snapshot: _snapshot(context),
+                reminders: widget.reminders,
+                desktopWidgets: widget.desktopWidgets,
+                onResample: _sampleAsyncDiagnostics,
+                showDestructiveTools: widget.showDestructiveTools,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -740,15 +763,26 @@ Future<void> _runDebugAction(
     );
     if (ok != true) return;
   }
-  await action();
-  model.diagnostics.record(category, event, message: successMessage);
-  if (onResample != null) await onResample();
-  if (context.mounted) {
-    showAppSnackBar(
-      context,
-      message: successMessage,
-      type: AppSnackBarType.success,
-    );
+  try {
+    await action();
+    model.diagnostics.record(category, event, message: successMessage);
+    if (onResample != null) await onResample();
+    if (context.mounted) {
+      showAppSnackBar(
+        context,
+        message: successMessage,
+        type: AppSnackBarType.success,
+      );
+    }
+  } catch (error) {
+    model.diagnostics.recordError(category, '${event}_failed', error);
+    if (context.mounted) {
+      showAppSnackBar(
+        context,
+        message: '操作失败: $error',
+        type: AppSnackBarType.error,
+      );
+    }
   }
 }
 

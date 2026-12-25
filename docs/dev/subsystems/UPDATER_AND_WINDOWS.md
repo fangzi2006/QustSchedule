@@ -9,7 +9,7 @@
 - `UpdateFlowStage`：`idle` -> `available` -> `downloading` -> `readyToInstall` / `error`。
 - 事件计数器：`backgroundReadyEvent` / `backgroundErrorEvent`（`!isDialogOpen` 后台终态时 `++`）；`requestCloseEvent`（`executeInstall()` 成功且 `isDialogOpen` 时 `++`）。
 - 同版本保持：`setAvailableUpdate` 若 `release.version` + `targetAsset.name` 相同且处于 `downloading`/`readyToInstall`，保留进度/文件不重置。
-- **竞态与权限防线**：`startDownload()` 在 `_isTriggeringInstall == true` 时直接拦截；`cancelDownload()` 重置 `_isTriggeringInstall = false` 并递增 `_downloadEpoch`；已有 `_downloadedFile` 直接 `readyToInstall`；下载前经 `_service.fetchExpectedSha256` 拉取 `SHA256SUMS`（需 `release != null && _allowAvailableFallback`）。**Android**：下载完查 `_gateway.canRequestPackageInstalls()`（异常按 `false` 处理）置 `_needsPermission`，弹窗打开且已授权立即 `executeInstall()`，未授权则切回前台经 `refreshInstallPermissionAndAutoInstall()` 续装；`executeInstall()` 的 `catch`/`finally` 严格校验 `epoch == _downloadEpoch && !_disposed`，全部出口状态变更在 `finally` 合并为单次 `notifyListeners()`。**Windows**：进 `readyToInstall` 绝不自动退出，须用户点击触发 `executeInstall()`。
+- **竞态与权限防线**：`startDownload()` 在 `_isTriggeringInstall == true` 时直接拦截；`cancelDownload()` 重置 `_isTriggeringInstall = false` 并递增 `_downloadEpoch`；已有 `_downloadedFile` 直接 `readyToInstall`；下载前经 `_service.fetchExpectedSha256` 拉取 `SHA256SUMS`（需 `release != null && _allowAvailableFallback`）。**Android**：下载完查 `_gateway.canRequestPackageInstalls()`（异常按 `true` 降级放行，不阻断安装）置 `_needsPermission`，弹窗打开且已授权立即 `executeInstall()`，未授权则切回前台经 `refreshInstallPermissionAndAutoInstall()` 续装；`executeInstall()` 的 `catch`/`finally` 严格校验 `epoch == _downloadEpoch && !_disposed`，全部出口状态变更在 `finally` 合并为单次 `notifyListeners()`。**Windows**：进 `readyToInstall` 绝不自动退出，须用户点击触发 `executeInstall()`。
 
 ### 1.2 `UpdateService` (`lib/src/updater/update_service.dart`) & `update_models.dart`
 

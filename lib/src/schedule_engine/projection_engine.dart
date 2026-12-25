@@ -300,17 +300,11 @@ ResolvedWeekView projectRawScheduleWeek({
     );
   }
 
-  final clustersByDay = <int, List<OverlapCluster>>{};
-  for (var d = 1; d <= 7; d++) {
-    final dayItems = items.where((it) => it.day == d).toList();
-    if (dayItems.isEmpty) continue;
-    clustersByDay[d] = _clusterDayItems(
-      week: week,
-      day: d,
-      items: dayItems,
-      pinnedInstances: const <String, String>{},
-    );
-  }
+  final clustersByDay = _buildClustersByDay(
+    week: week,
+    items: items,
+    pinnedInstances: const <String, String>{},
+  );
 
   return ResolvedWeekView(
     week: week,
@@ -371,17 +365,14 @@ ResolvedWeekView projectScheduleWeek({
   final moveInDaySummaries = <int, String>{};
   final sourceWeeksNeeded = <int>{week};
 
-  // 本周 7 天的 ISO 映射
-  final weekDateIsoByDay = <int, String>{};
+  // 本周 7 天的 UTC 日期表（仅放假区间判定使用）
   final weekDateUtcByDay = <int, DateTime>{};
   for (var d = 1; d <= 7; d++) {
-    final dt = DateTime.utc(
+    weekDateUtcByDay[d] = DateTime.utc(
       startMondayUtc.year,
       startMondayUtc.month,
       startMondayUtc.day + (week - 1) * 7 + (d - 1),
     );
-    weekDateUtcByDay[d] = dt;
-    weekDateIsoByDay[d] = formatIsoDate(dt);
   }
 
   for (final rule in overlay.dayOverrides) {
@@ -444,12 +435,11 @@ ResolvedWeekView projectScheduleWeek({
     final cp = coursePatchByUid[uid];
     if (cp != null && cp.hidden) continue;
 
-    final entryWeeks = entry.weeks.isEmpty
-        ? <int>[for (var w = 1; w <= maxWeek; w++) w]
-        : entry.weeks;
-
     for (final w in sourceWeeksNeeded) {
-      if (!entryWeeks.contains(w)) continue;
+      final matchesWeek = entry.weeks.isEmpty
+          ? (w >= 1 && w <= maxWeek)
+          : entry.weeks.contains(w);
+      if (!matchesWeek) continue;
       final anchor = OriginAnchor(
         courseUid: uid,
         week: w,
@@ -518,15 +508,8 @@ ResolvedWeekView projectScheduleWeek({
 
   // Stage 3：应用放假与整天调课（只产出落在目标周的实例；目标日原有课共存不抑制）
   final afterDayOverrides = <ResolvedCourseItem>[];
+  final hasMoveOutRules = moveOutByDateIso.isNotEmpty;
   for (final item in candidates) {
-    final itemDateUtc = DateTime.utc(
-      startMondayUtc.year,
-      startMondayUtc.month,
-      startMondayUtc.day + (item.week - 1) * 7 + (item.day - 1),
-    );
-    final itemDateIso = formatIsoDate(itemDateUtc);
-    final movedRule = moveOutByDateIso[itemDateIso];
-
     final lp = item.originAnchor == null
         ? null
         : lessonPatchByOrigin[item.originAnchor!.key];
@@ -538,25 +521,33 @@ ResolvedWeekView projectScheduleWeek({
       continue;
     }
 
-    if (movedRule != null) {
-      // 该日被整天挪走：仅当目标日落在本周时投影进来
-      final dstUtc = _parseIsoDateUtc(movedRule.targetDateIso ?? '');
-      if (dstUtc != null && _weekOfUtc(startMondayUtc, dstUtc) == week) {
-        // 若目标日同时被标为放假，则遵循放假
-        if (!holidayDays.containsKey(dstUtc.weekday)) {
-          afterDayOverrides.add(
-            item.copyWith(
-              week: week,
-              day: dstUtc.weekday,
-              overrideKind: item.source == CourseSource.custom
-                  ? CourseOverrideKind.custom
-                  : CourseOverrideKind.dayRescheduled,
-              overrideSummary: '由 ${_shortDateLabel(itemDateUtc)} 调入',
-            ),
-          );
+    if (hasMoveOutRules) {
+      final itemDateUtc = DateTime.utc(
+        startMondayUtc.year,
+        startMondayUtc.month,
+        startMondayUtc.day + (item.week - 1) * 7 + (item.day - 1),
+      );
+      final movedRule = moveOutByDateIso[formatIsoDate(itemDateUtc)];
+      if (movedRule != null) {
+        // 该日被整天挪走：仅当目标日落在本周时投影进来
+        final dstUtc = _parseIsoDateUtc(movedRule.targetDateIso ?? '');
+        if (dstUtc != null && _weekOfUtc(startMondayUtc, dstUtc) == week) {
+          // 若目标日同时被标为放假，则遵循放假
+          if (!holidayDays.containsKey(dstUtc.weekday)) {
+            afterDayOverrides.add(
+              item.copyWith(
+                week: week,
+                day: dstUtc.weekday,
+                overrideKind: item.source == CourseSource.custom
+                    ? CourseOverrideKind.custom
+                    : CourseOverrideKind.dayRescheduled,
+                overrideSummary: '由 ${_shortDateLabel(itemDateUtc)} 调入',
+              ),
+            );
+          }
         }
+        continue;
       }
-      continue;
     }
 
     // 未被挪走：仅保留原本就在本周、且当天未放假，或有跨周单次补丁指向本周的课
@@ -680,18 +671,12 @@ ResolvedWeekView projectScheduleWeek({
     }
   }
 
-  // Stage 5：按天聚类为统一叠卡（OverlapCluster）并生成表头微标
-  final clustersByDay = <int, List<OverlapCluster>>{};
-  for (var d = 1; d <= 7; d++) {
-    final dayItems = finalItems.where((it) => it.day == d).toList();
-    if (dayItems.isEmpty) continue;
-    clustersByDay[d] = _clusterDayItems(
-      week: week,
-      day: d,
-      items: dayItems,
-      pinnedInstances: overlay.pinnedInstances,
-    );
-  }
+  // Stage 5：单遍按天分桶并聚类为统一叠卡（OverlapCluster），同时生成表头微标
+  final clustersByDay = _buildClustersByDay(
+    week: week,
+    items: finalItems,
+    pinnedInstances: overlay.pinnedInstances,
+  );
 
   final dayBanners = <int, DayBannerInfo>{};
   for (var d = 1; d <= 7; d++) {
@@ -725,6 +710,32 @@ ResolvedWeekView projectScheduleWeek({
     dayBanners: dayBanners,
     unplacedExams: List<ProjectedExam>.unmodifiable(unplacedExams),
   );
+}
+
+Map<int, List<OverlapCluster>> _buildClustersByDay({
+  required int week,
+  required List<ResolvedCourseItem> items,
+  required Map<String, String> pinnedInstances,
+}) {
+  if (items.isEmpty) return const <int, List<OverlapCluster>>{};
+  final byDay = <int, List<ResolvedCourseItem>>{};
+  for (final it in items) {
+    if (it.day >= 1 && it.day <= 7) {
+      (byDay[it.day] ??= <ResolvedCourseItem>[]).add(it);
+    }
+  }
+  final clustersByDay = <int, List<OverlapCluster>>{};
+  for (var d = 1; d <= 7; d++) {
+    final dayItems = byDay[d];
+    if (dayItems == null || dayItems.isEmpty) continue;
+    clustersByDay[d] = _clusterDayItems(
+      week: week,
+      day: d,
+      items: dayItems,
+      pinnedInstances: pinnedInstances,
+    );
+  }
+  return clustersByDay;
 }
 
 int _defaultPinPriority(ResolvedCourseItem item) {
@@ -1032,7 +1043,7 @@ int maxExamWeekOf(
     final s = exam.startTime!;
     final dUtc = DateTime.utc(s.year, s.month, s.day);
     if (dUtc.isBefore(mUtc)) continue;
-    final w = weekOf(mUtc, dUtc);
+    final w = _weekOfUtc(mUtc, dUtc);
     if (w > maxW) maxW = w;
   }
   return maxW > cap ? cap : maxW;
@@ -1049,13 +1060,21 @@ List<ProjectedExam> projectExamsForWeek({
   if (exams.isEmpty || week < 1) return const <ProjectedExam>[];
   final m = mondayOf(termStart);
   final mUtc = DateTime.utc(m.year, m.month, m.day);
-  final validSections = <SectionTime>[
-    for (final s in sections)
-      if (s.period >= 1 &&
-          s.period <= maxGridSection &&
-          s.endMinutes > s.startMinutes)
-        s,
-  ]..sort((a, b) => a.period.compareTo(b.period));
+  final validSections = <SectionTime>[];
+  var isSorted = true;
+  var lastPeriod = -1;
+  for (final s in sections) {
+    if (s.period >= 1 &&
+        s.period <= maxGridSection &&
+        s.endMinutes > s.startMinutes) {
+      if (s.period < lastPeriod) isSorted = false;
+      lastPeriod = s.period;
+      validSections.add(s);
+    }
+  }
+  if (!isSorted && validSections.length > 1) {
+    validSections.sort((a, b) => a.period.compareTo(b.period));
+  }
 
   final result = <ProjectedExam>[];
   final seen = <String>{};
@@ -1064,7 +1083,7 @@ List<ProjectedExam> projectExamsForWeek({
     final start = exam.startTime!;
     final end = exam.endTime!;
     final dUtc = DateTime.utc(start.year, start.month, start.day);
-    if (dUtc.isBefore(mUtc) || weekOf(mUtc, dUtc) != week) continue;
+    if (dUtc.isBefore(mUtc) || _weekOfUtc(mUtc, dUtc) != week) continue;
 
     final id =
         'exam_${fnv1a32Hex('${exam.courseName}|${start.millisecondsSinceEpoch}|${end.millisecondsSinceEpoch}|${exam.classroom}|${exam.seatNumber}')}';

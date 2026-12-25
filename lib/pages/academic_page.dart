@@ -66,6 +66,7 @@ class _AcademicPageState extends State<AcademicPage> {
   bool get _isEffectivelyActive => _isTabActive && _tickersEnabled;
 
   late Listenable _pageListenable;
+  late Listenable _popupListenable;
 
   @override
   void initState() {
@@ -73,6 +74,11 @@ class _AcademicPageState extends State<AcademicPage> {
     _pageListenable = Listenable.merge(<Listenable>[
       model.academic,
       model.scheduleState,
+    ]);
+    _popupListenable = Listenable.merge(<Listenable>[
+      model.hints,
+      model.routeNotifier,
+      model.academic,
     ]);
     _lifecycle = AppLifecycleListener(
       onShow: _onAppForeground,
@@ -105,6 +111,11 @@ class _AcademicPageState extends State<AcademicPage> {
       _pageListenable = Listenable.merge(<Listenable>[
         model.academic,
         model.scheduleState,
+      ]);
+      _popupListenable = Listenable.merge(<Listenable>[
+        model.hints,
+        model.routeNotifier,
+        model.academic,
       ]);
     }
     if (oldWidget.isActiveListenable != widget.isActiveListenable) {
@@ -320,11 +331,7 @@ class _AcademicPageState extends State<AcademicPage> {
                 top: 6,
                 right: 10,
                 child: ListenableBuilder(
-                  listenable: Listenable.merge(<Listenable>[
-                    model.hints,
-                    model.routeNotifier,
-                    model.academic,
-                  ]),
+                  listenable: _popupListenable,
                   builder: (context, _) =>
                       StatusPopup(model: model, scope: HintScope.academic),
                 ),
@@ -1325,6 +1332,18 @@ class _CardSegmentShape extends OutlinedBorder {
     radius: radius * t,
     side: side.scale(t),
   );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _CardSegmentShape &&
+          other.isFirst == isFirst &&
+          other.isLast == isLast &&
+          other.radius == radius &&
+          other.side == side;
+
+  @override
+  int get hashCode => Object.hash(isFirst, isLast, radius, side);
 }
 
 class _GpaStatsCard extends StatelessWidget {

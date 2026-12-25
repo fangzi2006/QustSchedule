@@ -811,8 +811,11 @@ class _ReleaseNotesView extends StatelessWidget {
     );
   }
 
+  static final RegExp _lineBreakRe = RegExp(r'\r?\n');
+  static final RegExp _headingPrefixRe = RegExp(r'^#+\s*');
+
   List<_NoteSection> _parseNotes(String markdown) {
-    final lines = markdown.split(RegExp(r'\r?\n'));
+    final lines = markdown.split(_lineBreakRe);
     final sections = <_NoteSection>[];
 
     String? currentTitle;
@@ -837,7 +840,7 @@ class _ReleaseNotesView extends StatelessWidget {
 
       if (line.startsWith('#')) {
         commitCurrentSection();
-        currentTitle = line.replaceFirst(RegExp(r'^#+\s*'), '').trim();
+        currentTitle = line.replaceFirst(_headingPrefixRe, '').trim();
         continue;
       }
 

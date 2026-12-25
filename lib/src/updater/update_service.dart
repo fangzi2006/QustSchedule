@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -120,10 +121,54 @@ class UpdateService {
     caseSensitive: false,
   );
   static final RegExp _pathSplitRe = RegExp(r'[/\\]');
+  static final RegExp _httpSchemeRe = RegExp(
+    r'^https?://',
+    caseSensitive: false,
+  );
+  static final RegExp _sha256LineRe = RegExp(r'^([a-fA-F0-9]{64})\s+[*]?(.+)$');
   static final RegExp _contentRangeRe = RegExp(
     r'^bytes\s+(\d+)-(\d+)/(\d+|\*)$',
     caseSensitive: false,
   );
+
+  static const int _maxApiResponseBytes = 512 * 1024;
+  static const int _maxSha256SumsBytes = 256 * 1024;
+
+  static Future<String> _readResponseTextBounded(
+    HttpClientResponse response, {
+    required int maxBytes,
+    required Duration timeout,
+  }) async {
+    final builder = BytesBuilder(copy: false);
+    final done = Completer<String>();
+    late final StreamSubscription<List<int>> sub;
+    sub = response.listen(
+      (chunk) {
+        if (done.isCompleted) return;
+        if (builder.length + chunk.length > maxBytes) {
+          unawaited(sub.cancel());
+          done.completeError(const FormatException('响应体体积超出上限'));
+          return;
+        }
+        builder.add(chunk);
+      },
+      onError: (Object error, StackTrace st) {
+        if (!done.isCompleted) done.completeError(error, st);
+      },
+      onDone: () {
+        if (!done.isCompleted) {
+          done.complete(utf8.decode(builder.takeBytes(), allowMalformed: true));
+        }
+      },
+      cancelOnError: true,
+    );
+    try {
+      return await done.future.timeout(timeout);
+    } catch (_) {
+      unawaited(sub.cancel());
+      rethrow;
+    }
+  }
 
   static ({int start, int end, int? total})? _parseContentRange(String? raw) {
     if (raw == null) return null;
@@ -270,8 +315,7 @@ class UpdateService {
     if (prefix.isEmpty) return rawUrl;
 
     var normalized = prefix;
-    if (!normalized.startsWith('http://') &&
-        !normalized.startsWith('https://')) {
+    if (!_httpSchemeRe.hasMatch(normalized)) {
       normalized = 'https://$normalized';
     }
     while (normalized.endsWith('/')) {
@@ -362,16 +406,28 @@ class UpdateService {
 
     final onAndroid = isAndroid ?? Platform.isAndroid;
     if (onAndroid) {
-      final archKey = androidArch ?? currentArchitecture().$1;
+      final archKey = (androidArch ?? currentArchitecture().$1).toLowerCase();
       for (final a in assets) {
         final name = a.name.toLowerCase();
-        if (name.endsWith('.apk') && name.contains(archKey.toLowerCase())) {
+        if (name.endsWith('.apk') && name.contains(archKey)) {
           return a;
         }
       }
-      for (final a in assets) {
-        final name = a.name.toLowerCase();
-        if (name.endsWith('.apk') && name.contains('arm64')) return a;
+      // 仅 64 位架构回退匹配 arm64 变体；32 位设备优先匹配未带架构后缀的通用包，避免误下 64 位包。
+      if (archKey.contains('arm64')) {
+        for (final a in assets) {
+          final name = a.name.toLowerCase();
+          if (name.endsWith('.apk') && name.contains('arm64')) return a;
+        }
+      } else {
+        for (final a in assets) {
+          final name = a.name.toLowerCase();
+          if (name.endsWith('.apk') &&
+              !name.contains('arm64') &&
+              !name.contains('x86')) {
+            return a;
+          }
+        }
       }
       for (final a in assets) {
         if (a.name.toLowerCase().endsWith('.apk')) return a;
@@ -494,20 +550,16 @@ class UpdateService {
     for (final candidate in candidates) {
       final targetUrl = buildProxiedUrl(rawApiUrl, candidate);
       HttpClientRequest? request;
+      Future<HttpClientRequest>? pendingReq;
       try {
-        request = await _client
-            .getUrl(Uri.parse(targetUrl))
-            .timeout(_apiTimeout);
+        pendingReq = _client.getUrl(Uri.parse(targetUrl));
+        request = await pendingReq.timeout(_apiTimeout);
         request.headers.set('User-Agent', 'QustSchedule-App');
         request.headers.set('Accept', 'application/vnd.github.v3+json');
 
         final response = await request.close().timeout(_apiTimeout);
-        final responseBody = await response
-            .transform(utf8.decoder)
-            .join()
-            .timeout(_apiTimeout);
-
         if (response.statusCode == 403) {
+          await response.drain<void>().timeout(_apiTimeout);
           hadRateLimit = true;
           // 若通过直连仍报 403，说明 IP 确实超限
           if (candidate.isEmpty) {
@@ -521,6 +573,11 @@ class UpdateService {
         }
 
         if (response.statusCode == 200) {
+          final responseBody = await _readResponseTextBounded(
+            response,
+            maxBytes: _maxApiResponseBytes,
+            timeout: _apiTimeout,
+          );
           final json = jsonDecode(responseBody) as Map<String, dynamic>;
           final release = ReleaseInfo.fromJson(json);
           final (_, archDisplay) = currentArchitecture();
@@ -541,12 +598,15 @@ class UpdateService {
           );
         }
 
+        await response.drain<void>().timeout(_apiTimeout);
         // 400（很多只代理文件的 gh-proxy 遇到 api 会报 400）或 502：继续尝试下一节点
         lastError = 'HTTP ${response.statusCode}';
       } catch (e) {
-        try {
-          request?.abort();
-        } catch (_) {}
+        if (request != null) {
+          _abortLateRequest(request);
+        } else if (pendingReq != null) {
+          unawaited(pendingReq.then(_abortLateRequest, onError: (Object _) {}));
+        }
         lastError = e.toString();
         continue;
       }
@@ -583,18 +643,17 @@ class UpdateService {
   /// 解析标准 `sha256sum` 生成的校验清单（支持 `./` 或 `*` 前缀）。
   static Map<String, String> parseSha256Sums(String content) {
     final result = <String, String>{};
-    final lineRegex = RegExp(r'^([a-fA-F0-9]{64})\s+[*]?(.+)$');
-    for (final rawLine in content.split(RegExp(r'\r?\n'))) {
+    for (final rawLine in LineSplitter.split(content)) {
       final line = rawLine.trim();
       if (line.isEmpty) continue;
-      final match = lineRegex.firstMatch(line);
+      final match = _sha256LineRe.firstMatch(line);
       if (match == null) continue;
       final digest = match.group(1)!.toLowerCase();
       var filePath = match.group(2)!.trim();
       if (filePath.startsWith('./') || filePath.startsWith(r'.\')) {
         filePath = filePath.substring(2);
       }
-      final fileName = filePath.split(RegExp(r'[/\\]')).last;
+      final fileName = filePath.split(_pathSplitRe).last;
       if (fileName.isNotEmpty) {
         result[fileName] = digest;
       }
@@ -661,7 +720,11 @@ class UpdateService {
           continue;
         }
         final body = await _raceWithCancel(
-          res.transform(utf8.decoder).join().timeout(_apiTimeout),
+          _readResponseTextBounded(
+            res,
+            maxBytes: _maxSha256SumsBytes,
+            timeout: _apiTimeout,
+          ),
           cancelSignal,
         );
         final digest = parseSha256Sums(body)[targetAsset.name];
@@ -1228,6 +1291,9 @@ class UpdateService {
       void resetIdleTimer() {
         idleTimer?.cancel();
         idleTimer = Timer(_downloadIdleTimeout, () {
+          try {
+            activeReq?.abort();
+          } catch (_) {}
           failStream(
             TimeoutException('Chunk $workerIndex stream idle timeout'),
           );

@@ -5,7 +5,7 @@
 library;
 
 import 'errors.dart';
-import 'html.dart' show allTags, innerOf, stripTags;
+import 'html.dart' show TagMatch, allTags, innerOf, stripTags;
 import 'types.dart' show ScheduleDetail, ScheduleEntry, ScheduleRemark, Term;
 import 'urls.dart' show parseTerm, zfCodeToSemester;
 import 'util.dart' show field, firstOf, number, rowKey;
@@ -40,10 +40,10 @@ List<Term> _uniqueById(List<Term> items) {
 }
 
 /// 收集页面里所有可选学期。先看能否直接从某个 option 文本解析，再回退到"学年 × 学期"组合。
-List<Term> termsFromHtml(String html) {
-  final tags = allTags(html);
+List<Term> termsFromHtml(String html, {List<TagMatch>? tags}) {
+  final resolvedTags = tags ?? allTags(html);
   final combined = <Term>[];
-  for (final node in tags) {
+  for (final node in resolvedTags) {
     if (node.tag != 'option' || node.attrs.containsKey('disabled')) continue;
     final parsed = parseTerm(node.attrs['value'] ?? '') ??
         parseTerm(stripTags(innerOf(html, node)));
@@ -53,7 +53,7 @@ List<Term> termsFromHtml(String html) {
 
   final years = <int>[];
   final parts = <int>[];
-  for (final element in tags) {
+  for (final element in resolvedTags) {
     if (element.tag != 'select') continue;
     final name = (element.attrs['name'] ?? '').split('\$').last;
     if (!_yearNames.contains(name) && !_semesterNames.contains(name)) continue;
@@ -83,8 +83,9 @@ List<Term> termsFromHtml(String html) {
 }
 
 /// 当前页面已经选中的学期。
-Term? selectedTermFromHtml(String html) {
-  for (final node in allTags(html)) {
+Term? selectedTermFromHtml(String html, {List<TagMatch>? tags}) {
+  final resolvedTags = tags ?? allTags(html);
+  for (final node in resolvedTags) {
     if (node.tag != 'option' || !node.attrs.containsKey('selected')) continue;
     final parsed = parseTerm(node.attrs['value'] ?? '') ??
         parseTerm(stripTags(innerOf(html, node)));
@@ -92,7 +93,7 @@ Term? selectedTermFromHtml(String html) {
   }
   var year = 0;
   int? semester;
-  for (final element in allTags(html)) {
+  for (final element in resolvedTags) {
     if (element.tag != 'select' && element.tag != 'input') continue;
     final name = (element.attrs['name'] ?? '').split('\$').last;
     if (!_yearNames.contains(name) && !_semesterNames.contains(name)) continue;

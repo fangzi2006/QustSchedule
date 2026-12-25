@@ -215,6 +215,17 @@ class WidgetContentResolverTest {
         val tomorrow = WidgetContentResolver.resolveNext(snapshot, style, msOf(2026, 9, 7, 10, 0))
         assertEquals(NextStatusKind.TOMORROW, tomorrow.statusKind)
         assertEquals("线性代数", tomorrow.title)
+
+        // 提前 300ms 落在 [endMs - 500ms, endMs) 区间时仍必须安排下课后的兜底刷新，不得跳过进入死区
+        val nearEndNow = c1.endMs - 300L
+        val plan = WidgetContentResolver.computeNextRefreshPlan(
+            snapshot = snapshot,
+            nowMs = nearEndNow,
+            hasToday = true,
+            hasNext = true,
+            hasWeek = false,
+        )
+        assertEquals(nearEndNow + 5_000L, plan.triggerAtMs)
     }
 
     @Test

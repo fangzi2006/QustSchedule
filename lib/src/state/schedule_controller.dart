@@ -173,9 +173,13 @@ class ScheduleController extends ChangeNotifier {
 
   /// 批量合并「课表写入 + overlay 分桶激活 + 三方合并」的多次变更，
   /// 待全部依赖状态就绪后仅发送一次 [notifyListeners]，杜绝半成品中间帧与连环重建。
+  ///
+  /// [resetToTodayOnCommit] 为 true 时，若批内合入 overlay/考试使最大周次增长，
+  /// 会重新按今天对齐周次（避免冷启动/首登在考试周被过早钳制在基础周次）。
   Future<T> runOverlayBatch<T>(
     Future<T> Function() action, {
     bool Function()? shouldCommit,
+    bool resetToTodayOnCommit = false,
   }) async {
     _overlayBatchDepth++;
     try {
@@ -187,8 +191,15 @@ class ScheduleController extends ChangeNotifier {
             _pendingBatchNotify && !_disposed && (shouldCommit?.call() ?? true);
         _pendingBatchNotify = false;
         if (shouldNotify) {
+          final prevMaxWeek = _maxWeek;
           _maxWeek = _computeEffectiveMaxWeek(_schedule);
-          if (_week > _maxWeek) _setWeek(_maxWeek);
+          if (resetToTodayOnCommit &&
+              _termStart != null &&
+              _maxWeek > prevMaxWeek) {
+            _setWeek(weekOf(_termStart!, DateTime.now()).clamp(1, _maxWeek));
+          } else if (_week > _maxWeek) {
+            _setWeek(_maxWeek);
+          }
           _invalidateWeekCaches();
           notifyListeners();
         }

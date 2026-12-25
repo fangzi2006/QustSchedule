@@ -443,6 +443,7 @@ class _TermSchedulePageState extends State<TermSchedulePage>
       onCourseDragDelta: (dxFraction) => _onViewDragDelta(-dxFraction),
       onCourseDragEnd: (vx) => _onViewDragEnd(pixelVelocityX: vx),
       weekChild: weekPager,
+      coursesCacheKey: schedule,
       coursesBuilder: (context) => _TermCourseListView(
         key: ValueKey<String>('term-course-list:${schedule.termId}'),
         summary: _controller.courseSummary,
@@ -474,6 +475,7 @@ class _TermDualViewPager extends StatefulWidget {
     required this.onCourseDragDelta,
     required this.onCourseDragEnd,
     required this.weekChild,
+    required this.coursesCacheKey,
     required this.coursesBuilder,
   });
 
@@ -484,6 +486,7 @@ class _TermDualViewPager extends StatefulWidget {
   final ValueChanged<double> onCourseDragDelta;
   final ValueChanged<double> onCourseDragEnd;
   final Widget weekChild;
+  final Object coursesCacheKey;
   final WidgetBuilder coursesBuilder;
 
   @override
@@ -493,6 +496,7 @@ class _TermDualViewPager extends StatefulWidget {
 class _TermDualViewPagerState extends State<_TermDualViewPager> {
   late bool _coursesMounted;
   bool _isAnimating = false;
+  Widget? _cachedCoursesChild;
 
   @override
   void initState() {
@@ -509,6 +513,9 @@ class _TermDualViewPagerState extends State<_TermDualViewPager> {
   @override
   void didUpdateWidget(covariant _TermDualViewPager oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.coursesCacheKey != widget.coursesCacheKey) {
+      _cachedCoursesChild = null;
+    }
     if (oldWidget.viewMode != widget.viewMode) {
       oldWidget.viewMode.removeListener(_onStateChanged);
       widget.viewMode.addListener(_onStateChanged);
@@ -578,8 +585,8 @@ class _TermDualViewPagerState extends State<_TermDualViewPager> {
 
     Widget? coursesLayer;
     if (_coursesMounted) {
-      Widget coursesBody = widget.coursesBuilder(context);
-      coursesBody = RawGestureDetector(
+      final cachedBody = _cachedCoursesChild ??= widget.coursesBuilder(context);
+      final coursesBody = RawGestureDetector(
         behavior: HitTestBehavior.translucent,
         gestures: <Type, GestureRecognizerFactory>{
           HorizontalDragGestureRecognizer:
@@ -603,7 +610,7 @@ class _TermDualViewPagerState extends State<_TermDualViewPager> {
                 },
               ),
         },
-        child: coursesBody,
+        child: cachedBody,
       );
       coursesLayer = RepaintBoundary(
         child: Offstage(
@@ -1198,7 +1205,6 @@ class _TermWeekPagerState extends State<_TermWeekPager> {
       0,
       widget.maxWeek - 1,
     );
-    _prewarmer.cancel();
     unawaited(_pagerController.animateToPage(targetPage));
   }
 
@@ -1356,6 +1362,50 @@ class _TermWeekViewState extends State<_TermWeekView> {
               );
               return LayoutBuilder(
                 builder: (context, constraints) {
+                  final clearHeight = math.max(
+                    0.0,
+                    constraints.maxHeight - bottomSafe,
+                  );
+                  final rowHeight = model.prefs.autoFitCellHeight
+                      ? computeAutoFitScheduleRowHeight(
+                          clearHeight,
+                          rows,
+                          minHeight: minCellHeight,
+                        )
+                      : model.prefs.cellHeight;
+                  widget.onGridMetricsChanged?.call(
+                    rowHeight,
+                    constraints.maxHeight,
+                  );
+                  final dayWidth =
+                      (constraints.maxWidth - kScheduleTimeColumnWidth) / 7;
+                  final styleSpec = CourseBlockStyleSpec.of(
+                    context,
+                    textScale: model.prefs.courseTextScale,
+                  );
+                  final captureSnapshot = widget.onLayoutSnapshot;
+                  if (captureSnapshot != null &&
+                      dayWidth > 0 &&
+                      rowHeight > 0 &&
+                      rows > 0) {
+                    captureSnapshot(
+                      CourseBlockLayoutSnapshot(
+                        baseTextStyle: styleSpec.baseTextStyle,
+                        boldText: styleSpec.boldText,
+                        textScaler: styleSpec.textScaler,
+                        textDirection: styleSpec.textDirection,
+                        locale: styleSpec.locale,
+                        dayWidth: dayWidth,
+                        rowHeight: rowHeight,
+                        rows: rows,
+                        showTeacher: model.prefs.showTeacher,
+                        showLocation: model.prefs.showLocation,
+                        textScale: model.prefs.courseTextScale,
+                        titleLayoutStyle: styleSpec.titleLayoutStyle,
+                        detailLayoutStyle: styleSpec.detailLayoutStyle,
+                      ),
+                    );
+                  }
                   if (resolved.items.isEmpty) {
                     return Center(
                       child: Padding(
@@ -1395,55 +1445,11 @@ class _TermWeekViewState extends State<_TermWeekView> {
                     );
                   }
 
-                  final clearHeight = math.max(
-                    0.0,
-                    constraints.maxHeight - bottomSafe,
-                  );
-                  final rowHeight = model.prefs.autoFitCellHeight
-                      ? computeAutoFitScheduleRowHeight(
-                          clearHeight,
-                          rows,
-                          minHeight: minCellHeight,
-                        )
-                      : model.prefs.cellHeight;
-                  widget.onGridMetricsChanged?.call(
-                    rowHeight,
-                    constraints.maxHeight,
-                  );
-                  final dayWidth =
-                      (constraints.maxWidth - kScheduleTimeColumnWidth) / 7;
-                  final styleSpec = CourseBlockStyleSpec.of(
-                    context,
-                    textScale: model.prefs.courseTextScale,
-                  );
                   final timeAxis = ScheduleTimeAxisSpec.of(
                     context,
                     sections: model.prefs.activeSections,
                     timetableVersion: model.prefs.timetableVersion,
                   );
-                  final captureSnapshot = widget.onLayoutSnapshot;
-                  if (captureSnapshot != null &&
-                      dayWidth > 0 &&
-                      rowHeight > 0 &&
-                      rows > 0) {
-                    captureSnapshot(
-                      CourseBlockLayoutSnapshot(
-                        baseTextStyle: styleSpec.baseTextStyle,
-                        boldText: styleSpec.boldText,
-                        textScaler: styleSpec.textScaler,
-                        textDirection: styleSpec.textDirection,
-                        locale: styleSpec.locale,
-                        dayWidth: dayWidth,
-                        rowHeight: rowHeight,
-                        rows: rows,
-                        showTeacher: model.prefs.showTeacher,
-                        showLocation: model.prefs.showLocation,
-                        textScale: model.prefs.courseTextScale,
-                        titleLayoutStyle: styleSpec.titleLayoutStyle,
-                        detailLayoutStyle: styleSpec.detailLayoutStyle,
-                      ),
-                    );
-                  }
                   final gridHeight = rows * rowHeight;
                   final hasRemarks = remarks.isNotEmpty;
                   final fitsViewport =

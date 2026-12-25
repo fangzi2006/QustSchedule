@@ -124,6 +124,8 @@ class WidgetBridge(
         @Volatile
         private var activeBridge: WidgetBridge? = null
 
+        internal fun hasActiveBridge(): Boolean = activeBridge != null
+
         internal fun dispatchPinnedCountsChanged(counts: Map<String, Int>) {
             activeBridge?.sendPinnedCountsChanged(counts)
         }

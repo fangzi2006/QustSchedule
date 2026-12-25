@@ -623,8 +623,9 @@ class ZhengfangClient {
           serverErrorMessage: '教务返回了错误/维护页面，不是学期数据',
         );
         final beforeCount = items.length;
-        final current = selectedTermFromHtml(body);
-        items.addAll(termsFromHtml(body));
+        final bodyTags = allTags(body);
+        final current = selectedTermFromHtml(body, tags: bodyTags);
+        items.addAll(termsFromHtml(body, tags: bodyTags));
         if (current != null) {
           items.add(current);
           selected.add(current);
@@ -690,10 +691,11 @@ class ZhengfangClient {
     );
     lastScheduleRows = rows;
     final entries = jsonSchedule(rows);
-    // 备注：实践课程 / 其他课程（sjkList，可能没有——取不到就是空，不影响主流程）。
+    // 备注：实践课程 / 其他课程（sjkList，可能没有——取不到就是空，不影响主流程；禁回退 data 防重复）。
     final remarkRows = listRowsOrEmptyFromDecoded(
       decoded.value,
       const ['sjkList', 'sjk_list'],
+      includeDefaultKeys: false,
     );
     lastScheduleRemarkRows = remarkRows;
     final remarks = jsonScheduleRemarks(remarkRows);
@@ -1130,7 +1132,35 @@ class ZhengfangClient {
         throw AcademicError(ErrorCode.invalidCredentials, failure.message);
       }
       if (failure != null && failure.code == ErrorCode.captchaRequired) {
-        if (fromCaptchaRetry) return refreshCaptcha();
+        if (fromCaptchaRetry) {
+          final currentPending = _pending;
+          if (currentPending is FormPendingLogin) {
+            final freshHidden = hiddenFields(result.body, tags: resultTags);
+            if (freshHidden.isNotEmpty) {
+              final mergedHidden = <String, String>{
+                ...currentPending.hidden,
+                ...freshHidden,
+              };
+              final nextLogoutToken = freshHidden['csrfTokenLogout'];
+              if (nextLogoutToken != null) {
+                _csrfTokenLogout = nextLogoutToken;
+              }
+              _pending = FormPendingLogin(
+                id: currentPending.id,
+                generation: currentPending.generation,
+                expiresAt: currentPending.expiresAt,
+                username: currentPending.username,
+                password: currentPending.password,
+                pageUrl:
+                    result.url.isNotEmpty ? result.url : currentPending.pageUrl,
+                hidden: mergedHidden,
+                captchaField: currentPending.captchaField,
+                captchaUrl: currentPending.captchaUrl,
+              );
+            }
+          }
+          return refreshCaptcha();
+        }
         throw AcademicError(ErrorCode.captchaRequired, failure.message);
       }
     } else {

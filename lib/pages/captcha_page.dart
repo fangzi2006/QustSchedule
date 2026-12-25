@@ -84,14 +84,19 @@ class _CaptchaPageState extends State<CaptchaPage> {
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     final code = _controller.text.trim();
     if (code.isEmpty) return;
     setState(() => _busy = true);
     FocusScope.of(context).unfocus();
-    await model.submitCaptcha(code);
-    if (!mounted) return;
-    setState(() => _busy = false);
-    if (model.status != AppStatus.needCaptcha) return;
+    try {
+      await model.submitCaptcha(code);
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
+    if (!mounted || model.status != AppStatus.needCaptcha) return;
     _controller.clear();
     _focus.requestFocus();
   }

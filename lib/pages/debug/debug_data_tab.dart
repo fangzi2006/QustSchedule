@@ -10,9 +10,16 @@ class _DataTab extends StatefulWidget {
 }
 
 class _DataTabState extends State<_DataTab> {
+  final TextEditingController _rawSearchCtrl = TextEditingController();
   int _mode = 0; // 0=原始课表, 1=解析与调课, 2=学业与GPA
   String _rawSearch = '';
   int? _simWeek;
+
+  @override
+  void dispose() {
+    _rawSearchCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -92,6 +99,7 @@ class _DataTabState extends State<_DataTab> {
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: SelectionContainer.disabled(
           child: TextField(
+            controller: _rawSearchCtrl,
             decoration: InputDecoration(
               isDense: true,
               hintText: '搜索 kbList 课程名或星期（${rows.length} 行）',

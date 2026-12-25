@@ -36,20 +36,25 @@ class SecureCredentialStore implements CredentialStore {
 
   @override
   Future<void> save(String accountKey, Credentials credentials) async {
-    await _storage.write(
-      key: _userKey(accountKey),
-      value: credentials.username,
-    );
-    await _storage.write(
-      key: credentialStoreKey(accountKey),
-      value: credentials.password,
-    );
+    await Future.wait<void>(<Future<void>>[
+      _storage.write(key: _userKey(accountKey), value: credentials.username),
+      _storage.write(
+        key: credentialStoreKey(accountKey),
+        value: credentials.password,
+      ),
+    ]);
   }
 
   @override
   Future<void> remove(String accountKey) async {
-    await _storage.delete(key: _userKey(accountKey));
-    await _storage.delete(key: credentialStoreKey(accountKey));
+    try {
+      await Future.wait<void>(<Future<void>>[
+        _storage.delete(key: _userKey(accountKey)),
+        _storage.delete(key: credentialStoreKey(accountKey)),
+      ]);
+    } catch (_) {
+      // Keystore / DPAPI 删除异常不阻塞退出登录的后续清理。
+    }
   }
 
   @override

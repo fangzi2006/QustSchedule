@@ -43,16 +43,25 @@ class ScheduleOverlayController extends ChangeNotifier {
   }
 
   /// 切换到指定 `(accountKey, termId)` 的变更层桶（退出登录时不删磁盘数据）。
+  ///
+  /// [preserveIfModified] 为 true 时（后台静默补全身份切桶），若读盘前或读盘期间
+  /// 当前内存已发生用户修改，则放弃覆盖，防止冲掉在途编辑。
   Future<void> activateBucket({
     required String accountKey,
     required String termId,
+    bool preserveIfModified = false,
   }) async {
     final seq = ++_bucketSeq;
+    final revAtStart = _revision;
     if (_overlay.accountKey == accountKey && _overlay.termId == termId) {
       return;
     }
     final loaded = await _store.load(accountKey: accountKey, termId: termId);
     if (_disposed || seq != _bucketSeq) return;
+    if (preserveIfModified &&
+        (_revision != revAtStart || _overlay.totalModificationCount > 0)) {
+      return;
+    }
     _overlay = loaded;
     _lastUndoSnapshot = null;
     _revision++;

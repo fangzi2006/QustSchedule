@@ -33,6 +33,7 @@ class ReminderStore(context: Context) {
             .putInt(KEY_LEAD_MINUTES, payload.leadMinutes)
             .putString(KEY_STYLE, payload.style)
             .commit()
+        payloadCache = json to payload
     }
 
     /**
@@ -60,6 +61,7 @@ class ReminderStore(context: Context) {
             editor.putBoolean(KEY_DIRTY, false)
         }
         editor.commit()
+        payloadCache = json to payload
     }
 
     fun lastExactAllowed(): Boolean? =
@@ -73,8 +75,12 @@ class ReminderStore(context: Context) {
     /** 解析失败返回 null（保留原文，避免脏数据把旧 payload 覆盖掉）。 */
     fun loadPayload(): ReminderPayload? {
         val json = loadPayloadJson() ?: return null
+        val cached = payloadCache
+        if (cached != null && cached.first == json) return cached.second
         return try {
-            ReminderPayload.parse(json)
+            ReminderPayload.parse(json).also { parsed ->
+                payloadCache = json to parsed
+            }
         } catch (error: ReminderPayloadException) {
             Log.w(TAG, "stored payload invalid: ${error.message}")
             null
@@ -137,6 +143,7 @@ class ReminderStore(context: Context) {
 
     /** 关闭提醒 / 退出登录：连 payload 一起清，避免旧课表继续响。 */
     fun clear() {
+        payloadCache = null
         prefs.edit()
             .remove(KEY_PAYLOAD_JSON)
             .remove(KEY_FINGERPRINT)
@@ -152,6 +159,9 @@ class ReminderStore(context: Context) {
     companion object {
         const val TAG = "ReminderStore"
         const val PREFS = "reminder_store"
+
+        @Volatile
+        private var payloadCache: Pair<String, ReminderPayload>? = null
 
         const val KEY_PAYLOAD_JSON = "payload_json"
         const val KEY_FINGERPRINT = "fingerprint"

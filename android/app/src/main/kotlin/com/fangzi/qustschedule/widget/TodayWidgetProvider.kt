@@ -23,8 +23,7 @@ class TodayWidgetProvider : AppWidgetProvider() {
     ) {
         WidgetWorker.runBroadcastAsync(this, TAG) {
             updateWidgets(context, appWidgetManager, appWidgetIds)
-            WidgetCoordinator.syncAlarmState(context)
-            WidgetCoordinator.notifyPinnedCountsChanged(context)
+            WidgetCoordinator.onWidgetTopologyChanged(context)
         }
     }
 
@@ -45,15 +44,13 @@ class TodayWidgetProvider : AppWidgetProvider() {
             for (id in appWidgetIds) {
                 WidgetStore.removeTodayWidgetMeta(context, id)
             }
-            WidgetCoordinator.syncAlarmState(context)
-            WidgetCoordinator.notifyPinnedCountsChanged(context)
+            WidgetCoordinator.onWidgetTopologyChanged(context)
         }
     }
 
     override fun onDisabled(context: Context) {
         WidgetWorker.runBroadcastAsync(this, TAG) {
-            WidgetCoordinator.syncAlarmState(context)
-            WidgetCoordinator.notifyPinnedCountsChanged(context)
+            WidgetCoordinator.onWidgetTopologyChanged(context)
         }
     }
 
@@ -69,10 +66,12 @@ class TodayWidgetProvider : AppWidgetProvider() {
         fun updateAll(context: Context, manager: AppWidgetManager): IntArray {
             val ids = manager.getAppWidgetIds(ComponentName(context, TodayWidgetProvider::class.java))
             if (ids.isNotEmpty()) {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                val bumpedRev = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+                if (bumpedRev) {
                     WidgetStore.bumpTodayRevision(context)
                 }
-                updateWidgets(context, manager, ids)
+                // API < 31 刚递增 URI rev 后新 Factory 会自动触发 onDataSetChanged，免重复 notify。
+                updateWidgets(context, manager, ids, notifyList = !bumpedRev)
             }
             return ids
         }
@@ -100,11 +99,19 @@ class TodayWidgetProvider : AppWidgetProvider() {
             context: Context,
             manager: AppWidgetManager,
             appWidgetIds: IntArray,
+            notifyList: Boolean = true,
         ) {
             val snapshot = WidgetStore.loadSnapshot(context)
             for (id in appWidgetIds) {
                 val options = manager.getAppWidgetOptions(id)
-                updateWidgetWithSnapshot(context, manager, id, options, snapshot)
+                updateWidgetWithSnapshot(
+                    context,
+                    manager,
+                    id,
+                    options,
+                    snapshot,
+                    notifyList = notifyList,
+                )
             }
         }
 
@@ -250,7 +257,7 @@ class TodayWidgetProvider : AppWidgetProvider() {
                 views.setViewVisibility(R.id.widget_today_list_container, View.VISIBLE)
                 views.setViewVisibility(R.id.widget_today_empty_box, View.GONE)
                 views.setViewVisibility(R.id.widget_today_exam_box, View.GONE)
-                bindListItems(context, manager, views, appWidgetId, vm.items, style, theme, nowMs, isNarrow, notifyList)
+                bindListItems(context, views, appWidgetId, vm.items, style, theme, nowMs, isNarrow)
             } else if (vm.examBanner != null) {
                 views.setViewVisibility(R.id.widget_today_list_container, View.GONE)
                 views.setViewVisibility(R.id.widget_today_empty_box, View.GONE)
@@ -273,11 +280,14 @@ class TodayWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_today_root, launchIntent)
             views.setOnClickPendingIntent(R.id.widget_today_list_container, launchIntent)
             manager.updateAppWidget(appWidgetId, views)
+            if (vm.items.isNotEmpty() && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && notifyList) {
+                @Suppress("DEPRECATION")
+                manager.notifyAppWidgetViewDataChanged(appWidgetId, R.id.widget_today_list)
+            }
         }
 
         private fun bindListItems(
             context: Context,
-            manager: AppWidgetManager,
             views: RemoteViews,
             appWidgetId: Int,
             items: List<TimelineItemData>,
@@ -285,7 +295,6 @@ class TodayWidgetProvider : AppWidgetProvider() {
             theme: ResolvedWidgetTheme,
             nowMs: Long,
             isNarrow: Boolean,
-            notifyList: Boolean,
         ) {
             views.setPendingIntentTemplate(
                 R.id.widget_today_list,
@@ -318,10 +327,6 @@ class TodayWidgetProvider : AppWidgetProvider() {
                 }
                 @Suppress("DEPRECATION")
                 views.setRemoteAdapter(R.id.widget_today_list, serviceIntent)
-                if (notifyList) {
-                    @Suppress("DEPRECATION")
-                    manager.notifyAppWidgetViewDataChanged(appWidgetId, R.id.widget_today_list)
-                }
             }
         }
 

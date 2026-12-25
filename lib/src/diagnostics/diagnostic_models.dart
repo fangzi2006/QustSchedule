@@ -101,7 +101,7 @@ final class HealthCheckItem {
 // ---------------------------------------------------------------------------
 
 final RegExp _sensitivePairRegex = RegExp(
-  r'(password|passwd|pwd|mm|jsessionid|csrftoken|token|secret|cookie|set-cookie)\s*([:=])\s*["\x27]?([^"\x27\s;&,}\]]+)',
+  r'(?<![A-Za-z0-9_:])(password|passwd|pwd|mm|jsessionid|csrftoken|token|secret|cookie|set-cookie)(["\x27]?)\s*([:=])\s*(["\x27]?)([^"\x27\s;&,}\]]+)',
   caseSensitive: false,
 );
 
@@ -136,7 +136,8 @@ String redactSensitiveText(String text) {
   if (text.isEmpty) return text;
   return text.replaceAllMapped(
     _sensitivePairRegex,
-    (m) => '${m.group(1) ?? ''}${m.group(2) ?? '='}[REDACTED]',
+    (m) =>
+        '${m.group(1) ?? ''}${m.group(2) ?? ''}${m.group(3) ?? '='}${m.group(4) ?? ''}[REDACTED]',
   );
 }
 

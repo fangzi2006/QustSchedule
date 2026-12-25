@@ -17,8 +17,7 @@ class WeekGridWidgetProvider : AppWidgetProvider() {
     ) {
         WidgetWorker.runBroadcastAsync(this, TAG) {
             updateWidgets(context, appWidgetManager, appWidgetIds)
-            WidgetCoordinator.syncAlarmState(context)
-            WidgetCoordinator.notifyPinnedCountsChanged(context)
+            WidgetCoordinator.onWidgetTopologyChanged(context)
         }
     }
 
@@ -44,16 +43,14 @@ class WeekGridWidgetProvider : AppWidgetProvider() {
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         WidgetWorker.runBroadcastAsync(this, TAG) {
             removeCachedWidgetIds(appWidgetIds)
-            WidgetCoordinator.syncAlarmState(context)
-            WidgetCoordinator.notifyPinnedCountsChanged(context)
+            WidgetCoordinator.onWidgetTopologyChanged(context)
         }
     }
 
     override fun onDisabled(context: Context) {
         WidgetWorker.runBroadcastAsync(this, TAG) {
             clearRenderCache()
-            WidgetCoordinator.syncAlarmState(context)
-            WidgetCoordinator.notifyPinnedCountsChanged(context)
+            WidgetCoordinator.onWidgetTopologyChanged(context)
         }
     }
 
@@ -99,7 +96,7 @@ class WeekGridWidgetProvider : AppWidgetProvider() {
             return ids
         }
 
-        private fun updateWidgets(
+        internal fun updateWidgets(
             context: Context,
             manager: AppWidgetManager,
             appWidgetIds: IntArray,

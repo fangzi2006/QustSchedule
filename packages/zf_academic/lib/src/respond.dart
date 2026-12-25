@@ -614,8 +614,9 @@ List<Map<String, dynamic>> _extractListRowsFromDecoded(
 /// 从已解码 JSON 根对象安全提取可选列表字段（零重复 `jsonDecode`）。
 List<Map<String, dynamic>> listRowsOrEmptyFromDecoded(
   Object? root,
-  List<String> keys,
-) {
+  List<String> keys, {
+  bool includeDefaultKeys = true,
+}) {
   if (root == null) return const <Map<String, dynamic>>[];
   final object = _asObject(root);
   final containers = root is List
@@ -625,7 +626,9 @@ List<Map<String, dynamic>> listRowsOrEmptyFromDecoded(
           _asObject(object?['data']),
           _asObject(object?['result']),
         ];
-  final searchKeys = <String>[...keys, 'data', 'aaData', 'rows', 'list'];
+  final searchKeys = includeDefaultKeys
+      ? <String>[...keys, 'data', 'aaData', 'rows', 'list']
+      : keys;
   for (final container in containers) {
     if (container == null) continue;
     for (final key in searchKeys) {

@@ -757,5 +757,32 @@ void main() {
       );
       expect(find.text('清空原生快照'), findsOneWidget);
     });
+
+    test(
+      'redactSensitiveText 脱敏 JSON 敏感键且不误伤 HH:mm:ss；导出轮转仅删本应用前缀文件',
+      () async {
+        final redacted = redactSensitiveText(
+          '{"password":"secret123","csrftoken":"tok_abc","time":"12:mm:34","fmt":"HH:mm:ss"}',
+        );
+        expect(redacted, contains('"password":"[REDACTED]"'));
+        expect(redacted, contains('"csrftoken":"[REDACTED]"'));
+        expect(redacted, contains('HH:mm:ss'));
+
+        final dir = await Directory.systemTemp.createTemp('qust_diag_rotate_');
+        addTearDown(() async {
+          if (dir.existsSync()) await dir.delete(recursive: true);
+        });
+        final diagDir = Directory('${dir.path}/diagnostics')..createSync();
+        final unrelated = File('${diagDir.path}/other-app-config.json')
+          ..writeAsStringSync('{"keep":true}');
+        final ctrl = DiagnosticController();
+        addTearDown(ctrl.dispose);
+        for (var i = 0; i < DiagnosticController.maxExportFiles + 2; i++) {
+          await ctrl.exportReportToFile('{"i":$i}', directory: dir);
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+        expect(unrelated.existsSync(), isTrue);
+      },
+    );
   });
 }

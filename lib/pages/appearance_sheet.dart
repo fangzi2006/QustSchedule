@@ -82,7 +82,7 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
     duration: const Duration(milliseconds: 220),
     reverseDuration: const Duration(milliseconds: 240),
   );
-  late final Animation<double> _ghostProgress = CurvedAnimation(
+  late final CurvedAnimation _ghostProgress = CurvedAnimation(
     parent: _ghostController,
     curve: Curves.easeOutCubic,
     reverseCurve: Curves.easeInOutCubic,
@@ -163,6 +163,7 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
       }
     }
     _detachListeners(model, widget.effectiveCellHeight);
+    _ghostProgress.dispose();
     _ghostController.dispose();
     // 关面板（包括点外面关掉）立即落盘，不等防抖定时器。
     unawaited(model.prefs.flushAppearance());

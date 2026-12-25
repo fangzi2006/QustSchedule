@@ -105,14 +105,17 @@ List<TagMatch> allTags(String html) {
 
 bool isVoid(String tag) => _voidTags.contains(tag);
 
+final RegExp _scriptCloseRe = RegExp(r'</script\s*>', caseSensitive: false);
+final RegExp _styleCloseRe = RegExp(r'</style\s*>', caseSensitive: false);
+
 /// 元素的结束标签下标；自闭合或未闭合时返回 -1（支持同名标签多层嵌套）。
 int closingIndex(String html, TagMatch element) {
   final target = element.tag;
   if (isVoid(target) || element.raw.endsWith('/>')) return -1;
   if (target == 'script' || target == 'style') {
-    final pattern = RegExp('</$target\\s*>', caseSensitive: false);
-    final found = pattern.firstMatch(html.substring(element.endOfStartTag));
-    return found == null ? -1 : element.endOfStartTag + found.start;
+    final pattern = target == 'script' ? _scriptCloseRe : _styleCloseRe;
+    final found = _firstOrNull(pattern.allMatches(html, element.endOfStartTag));
+    return found == null ? -1 : found.start;
   }
 
   var depth = 1;
@@ -319,11 +322,7 @@ bool hasPasswordInput(String html) => _hasPasswordInputInTags(allTags(html));
 bool _isLoginPageWithTags(String html, List<TagMatch> tags) {
   if (_hasPasswordInputInTags(tags)) return true;
   if (_loginLocationRe.hasMatch(html)) return true;
-  final stripped = html
-      .replaceAll(_scriptBlockRe, ' ')
-      .replaceAll(_styleBlockRe, ' ')
-      .replaceAll(_commentBlockRe, ' ');
-  if (stripTags(stripped) != '') return false;
+  if (stripTags(html).isNotEmpty) return false;
   for (final match in _scriptCaptureRe.allMatches(html)) {
     final code = match.group(1) ?? '';
     if (_casRedirectRe.hasMatch(code)) {
@@ -349,15 +348,24 @@ LoginForm? loginForm(String html, {List<TagMatch>? tags}) {
       .where((element) => element.tag == 'form')
       .toList();
   if (forms.isEmpty) return null;
-  bool containsPassword(TagMatch form) => hasPasswordInput(innerOf(html, form));
-  bool containsExecution(TagMatch form) =>
-      allTags(innerOf(html, form)).any((element) =>
-          element.tag == 'input' && element.attrs['name'] == 'execution');
-  final chosen = _firstOrNull(forms.where(
-          (form) => containsExecution(form) && containsPassword(form))) ??
-      _firstOrNull(forms.where(containsPassword)) ??
-      forms.first;
-  return LoginForm(attrs: chosen.attrs, inner: innerOf(html, chosen));
+  final parsed = <({TagMatch form, String inner, List<TagMatch> innerTags})>[
+    for (final form in forms)
+      () {
+        final inner = innerOf(html, form);
+        return (form: form, inner: inner, innerTags: allTags(inner));
+      }(),
+  ];
+  bool containsPassword(List<TagMatch> innerTags) =>
+      _hasPasswordInputInTags(innerTags);
+  bool containsExecution(List<TagMatch> innerTags) => innerTags.any((element) =>
+      element.tag == 'input' && element.attrs['name'] == 'execution');
+  final chosen = _firstOrNull(parsed.where((entry) =>
+          containsExecution(entry.innerTags) &&
+          containsPassword(entry.innerTags))) ??
+      _firstOrNull(
+          parsed.where((entry) => containsPassword(entry.innerTags))) ??
+      parsed.first;
+  return LoginForm(attrs: chosen.form.attrs, inner: chosen.inner);
 }
 
 class CaptchaControl {

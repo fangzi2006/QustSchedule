@@ -480,6 +480,7 @@ class AppModel {
       if (_disposed) return;
 
       if (cached != null && sameSchool(cached.baseUrl, session.schoolBaseUrl)) {
+        final bootEpoch = session.authEpoch;
         final bool dueForSilentSync =
             prefs.autoRefresh &&
             scheduleState.shouldSilentRefresh(cached.fetchedAt);
@@ -489,7 +490,7 @@ class AppModel {
         // 命中本地缓存后并行恢复课表、调课覆盖与离线学业考试缓存，一次性进入 ready，
         // 避免首帧出图后再异步触发考试通知导致课表页二次整页重建。
         await _restoreCachedSchedule(cached);
-        if (_disposed) return;
+        if (_disposed || bootEpoch != session.authEpoch) return;
 
         if (supportDir != null) {
           unawaited(diagnostics.bindDirectory(supportDir));
@@ -499,10 +500,18 @@ class AppModel {
           final saved = await session.service.readSavedCredentials(
             username: session.username,
           );
-          if (_disposed) return;
+          if (_disposed || bootEpoch != session.authEpoch) return;
           if (saved != null) {
             if (session.username.isEmpty) {
               session.username = saved.username;
+              if (scheduleState.termId.isNotEmpty) {
+                unawaited(
+                  _syncOverlayBucket(
+                    scheduleState.termId,
+                    preserveIfModified: true,
+                  ),
+                );
+              }
             }
             willSilentSync = true;
           }
@@ -519,7 +528,7 @@ class AppModel {
         );
         if (snapshot != null &&
             (session.studentName.isEmpty || session.studentId.isEmpty)) {
-          unawaited(session.syncIdentityQuietly());
+          unawaited(_syncIdentityAndOverlayQuietly());
         }
         if (willSilentSync) {
           unawaited(syncSilently());
@@ -551,15 +560,22 @@ class AppModel {
 
   Future<void> _restoreCachedSchedule(CachedSchedule cached) async {
     final termId = cached.schedule.termId;
-    await scheduleState.runOverlayBatch(() async {
-      scheduleState.applyCachedSchedule(cached, notify: false);
-      academic.syncScheduleContext(termId: termId, terms: scheduleState.terms);
-      await Future.wait<void>(<Future<void>>[
-        _syncOverlayBucket(termId),
-        if (termId.isNotEmpty)
-          academic.restoreCachedData(termId, includeGrades: false),
-      ]);
-    }, shouldCommit: () => !_disposed);
+    await scheduleState.runOverlayBatch(
+      () async {
+        scheduleState.applyCachedSchedule(cached, notify: false);
+        academic.syncScheduleContext(
+          termId: termId,
+          terms: scheduleState.terms,
+        );
+        await Future.wait<void>(<Future<void>>[
+          _syncOverlayBucket(termId),
+          if (termId.isNotEmpty)
+            academic.restoreCachedData(termId, includeGrades: false),
+        ]);
+      },
+      shouldCommit: () => !_disposed,
+      resetToTodayOnCommit: true,
+    );
     if (_disposed) return;
     _setStatus(AppStatus.ready);
     if (termId.isNotEmpty) {
@@ -567,11 +583,30 @@ class AppModel {
     }
   }
 
-  Future<void> _syncOverlayBucket(String termId) async {
+  Future<void> _syncIdentityAndOverlayQuietly() async {
+    final epoch = session.authEpoch;
+    final keyBefore = session.accountKey();
+    await session.syncIdentityQuietly();
+    if (_disposed || epoch != session.authEpoch) return;
+    final termId = scheduleState.termId;
+    final keyAfter = session.accountKey();
+    if (termId.isNotEmpty &&
+        keyBefore.endsWith('|') &&
+        !keyAfter.endsWith('|') &&
+        scheduleOverlay.overlay.totalModificationCount == 0) {
+      await _syncOverlayBucket(termId, preserveIfModified: true);
+    }
+  }
+
+  Future<void> _syncOverlayBucket(
+    String termId, {
+    bool preserveIfModified = false,
+  }) async {
     if (termId.isEmpty || _disposed) return;
     await scheduleOverlay.activateBucket(
       accountKey: session.accountKey(),
       termId: termId,
+      preserveIfModified: preserveIfModified,
     );
     if (_disposed) return;
     // 一次性迁移旧 Preferences.legacyReschedules 到新分桶变更层，迁完清空旧列表避免重复生效。
@@ -736,14 +771,14 @@ class AppModel {
 
       SyncReconcileResult? reconcile;
       var committed = false;
+      final resetToToday = !hasData || scheduleState.termId != fetched.termId;
       await scheduleState.runOverlayBatch(
         () async {
           scheduleState.clearBlockedSync(notify: false);
           scheduleState.applyFetchedSchedule(
             fetched,
             baseUrl: session.schoolBaseUrl,
-            resetToTodayIfNeeded:
-                !hasData || scheduleState.termId != fetched.termId,
+            resetToTodayIfNeeded: resetToToday,
             notify: false,
           );
           academic.syncScheduleContext(
@@ -773,6 +808,7 @@ class AppModel {
             !_disposed &&
             epoch == session.authEpoch &&
             scheduleState.scheduleLoad == loadFuture,
+        resetToTodayOnCommit: resetToToday,
       );
       if (!committed ||
           _disposed ||
@@ -805,7 +841,7 @@ class AppModel {
       } else {
         unawaited(_loadTermsQuietly());
       }
-      unawaited(session.syncIdentityQuietly());
+      unawaited(_syncIdentityAndOverlayQuietly());
       return true;
     } on AcademicError catch (error) {
       if (_disposed || scheduleState.scheduleLoad != loadFuture) return false;

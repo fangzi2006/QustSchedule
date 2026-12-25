@@ -67,11 +67,15 @@ class ReminderScheduler(context: Context) {
         val now = System.currentTimeMillis()
         val manager = appContext.getSystemService(AlarmManager::class.java)
         var exactAllowed = ReminderPermissions.canScheduleExactAlarms(appContext)
-        val previousPayload = store.loadPayload()
         val previousCodes = store.alarmCodes().toSet()
         val previousExact = store.lastExactAllowed()
         val wasDirty = store.isDirty()
         val cleanLegacyDismiss = !store.isLegacyDismissCleaned()
+        val canDiffReuse = !forceRearm &&
+            !wasDirty &&
+            previousExact == exactAllowed &&
+            store.fingerprint() == payload.fingerprint
+        val previousPayload = if (canDiffReuse) store.loadPayload() else null
 
         val plan = computeSyncPlan(
             payload = payload,
