@@ -331,7 +331,7 @@ void main() {
           descending: desc,
         ).map((c) => c.name).toList();
 
-    test('默认排序与单项零拷贝；按学分/性质/考核方式/开课周次排序且缺失值沉底', () {
+    test('默认排序与单项零拷贝；按学分/性质/考核方式排序且缺失值沉底', () {
       expect(
         identical(
           sortTermCourses(sample, field: TermCourseSortField.original),
@@ -387,21 +387,89 @@ void main() {
         field: TermCourseSortField.examMethod,
         descending: true,
       );
-      expect(byExamAsc.last.name, '形势与政策');
-      expect(byExamDesc.last.name, '形势与政策');
-      expect(byExamAsc.first.examMethod, isNot(byExamDesc.first.examMethod));
-
-      expect(names(TermCourseSortField.startWeek), <String>[
-        '大学英语',
+      expect(byExamAsc.map((c) => c.name).toList(), <String>[
         '高等数学',
+        '大学英语',
         '工程伦理',
         '形势与政策',
       ]);
-      expect(names(TermCourseSortField.startWeek, desc: true), <String>[
+      expect(byExamDesc.map((c) => c.name).toList(), <String>[
         '工程伦理',
         '高等数学',
         '大学英语',
         '形势与政策',
+      ]);
+    });
+
+    test('结构化分类器处理复合多关键词、否定词与多段合并串', () {
+      final natures = <String>[
+        '',
+        '非必修',
+        '辅修选修',
+        '辅修必修',
+        '集中实践教学环节',
+        '通识选修',
+        '通识核心选修',
+        '专业选修',
+        '专业核心选修',
+        '专业方向限定选修',
+        '创新创业实践必修',
+        '通识教育必修',
+        '专业必修',
+        '专业核心必修',
+        '必修课',
+      ]..sort(compareCourseNature);
+      expect(natures, <String>[
+        '必修课',
+        '专业核心必修',
+        '专业必修',
+        '通识教育必修',
+        '创新创业实践必修',
+        '专业方向限定选修',
+        '专业核心选修',
+        '专业选修',
+        '通识核心选修',
+        '通识选修',
+        '集中实践教学环节',
+        '辅修必修',
+        '辅修选修',
+        '非必修',
+        '',
+      ]);
+
+      final exams = <String>[
+        '',
+        '非考试',
+        '免考',
+        '实践操作',
+        '课程论文',
+        '机试考查',
+        '开卷考查',
+        '不闭卷考查',
+        '非闭卷考查',
+        '考查',
+        '上机考试',
+        '开卷考试',
+        '闭卷考试',
+        '考查 / 考试',
+        '考试',
+      ]..sort(compareExamMethod);
+      expect(exams, <String>[
+        '考试',
+        '考查 / 考试',
+        '闭卷考试',
+        '开卷考试',
+        '上机考试',
+        '考查',
+        '开卷考查',
+        '机试考查',
+        '课程论文',
+        '实践操作',
+        '不闭卷考查',
+        '非闭卷考查',
+        '免考',
+        '非考试',
+        '',
       ]);
     });
   });

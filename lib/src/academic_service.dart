@@ -7,6 +7,7 @@ import 'package:zf_academic/zf_academic.dart';
 
 import 'academic_cache.dart';
 import 'schedule_service.dart';
+import 'term_course_grouper.dart' show courseNatureComparator;
 
 /// 成绩与学分统计指标。
 class GradeStats {
@@ -99,8 +100,7 @@ String gradeDetailKey(GradeItem grade) =>
 /// 成绩列表排序字段。
 enum GradeSortField {
   original('默认排序', true),
-  score('成绩', true),
-  gradePoint('绩点', true),
+  score('成绩与绩点', true),
   credit('学分', true),
   courseNature('课程性质', false);
 
@@ -160,15 +160,6 @@ int _cmpNullableNum(double? a, double? b, bool descending) {
   return descending ? b.compareTo(a) : a.compareTo(b);
 }
 
-int _cmpNonEmptyText(String a, String b, bool descending) {
-  final ta = a.trim();
-  final tb = b.trim();
-  if (ta.isEmpty && tb.isEmpty) return 0;
-  if (ta.isEmpty) return 1;
-  if (tb.isEmpty) return -1;
-  return descending ? tb.compareTo(ta) : ta.compareTo(tb);
-}
-
 /// 按指定字段对成绩列表排序（缺失值始终沉底；默认序或 `<= 1` 项零拷贝返回）。
 List<GradeItem> sortGrades(
   List<GradeItem> grades, {
@@ -176,6 +167,9 @@ List<GradeItem> sortGrades(
   bool descending = true,
 }) {
   if (field == GradeSortField.original || grades.length <= 1) return grades;
+  final cmpNature = field == GradeSortField.courseNature
+      ? courseNatureComparator(descending: descending)
+      : null;
   final list = List<GradeItem>.of(grades, growable: false);
   list.sort((a, b) {
     final primary = switch (field) {
@@ -185,17 +179,8 @@ List<GradeItem> sortGrades(
         _gradeScoreValue(b),
         descending,
       ),
-      GradeSortField.gradePoint => _cmpNullableNum(
-        a.gradePoint,
-        b.gradePoint,
-        descending,
-      ),
       GradeSortField.credit => _cmpNullableNum(a.credit, b.credit, descending),
-      GradeSortField.courseNature => _cmpNonEmptyText(
-        a.courseNature,
-        b.courseNature,
-        descending,
-      ),
+      GradeSortField.courseNature => cmpNature!(a.courseNature, b.courseNature),
     };
     if (primary != 0) return primary;
     if (field != GradeSortField.score) {
@@ -206,10 +191,12 @@ List<GradeItem> sortGrades(
       );
       if (byScore != 0) return byScore;
     }
-    if (field != GradeSortField.gradePoint) {
-      final byJd = _cmpNullableNum(a.gradePoint, b.gradePoint, true);
-      if (byJd != 0) return byJd;
-    }
+    final byJd = _cmpNullableNum(
+      a.gradePoint,
+      b.gradePoint,
+      field == GradeSortField.score ? descending : true,
+    );
+    if (byJd != 0) return byJd;
     if (field != GradeSortField.credit) {
       final byCredit = _cmpNullableNum(a.credit, b.credit, true);
       if (byCredit != 0) return byCredit;

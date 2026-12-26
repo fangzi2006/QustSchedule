@@ -1770,7 +1770,7 @@ void main() {
 
     await tester.tap(fieldBtn);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('成绩'));
+    await tester.tap(find.text('成绩与绩点'));
     await tester.pumpAndSettle();
 
     expect(dirBtn, findsOneWidget);
@@ -1793,7 +1793,7 @@ void main() {
     // 菜单中再次点击当前已选字段也可直接翻转方向（升序 -> 降序）
     await tester.tap(fieldBtn);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('成绩').last);
+    await tester.tap(find.text('成绩与绩点').last);
     await tester.pumpAndSettle();
     expect(
       tester.getTopLeft(find.text('高等数学')).dy,

@@ -403,14 +403,243 @@ enum TermCourseSortField {
   original('默认排序', false),
   credit('学分', true),
   courseNature('课程性质', false),
-  examMethod('考核方式', false),
-  startWeek('开课周次', false);
+  examMethod('考核方式', false);
 
   const TermCourseSortField(this.label, this.defaultDescending);
 
   final String label;
   final bool defaultDescending;
 }
+
+typedef _RankGroup = (int rank, List<String> keywords);
+typedef _CategoryKey = ({int primary, int secondary, int composite});
+
+final RegExp _categorySplitRe = RegExp(r'\s*[/、,，;；]\s*');
+final RegExp _negationRe = RegExp(
+  r'(?:非|不)\s*(?:半开卷|限定选修|指定选修|公共选修|通识选修|任意选修|'
+  r'闭卷|开卷|笔试|机试|上机|口试|考试|考查|必修|限选|选修|任选|公选)',
+);
+final RegExp _pureNatureStripRe = RegExp(
+  r'(?:限定选修|指定选修|任意选修|方向选修|模块选修|必修|限选|指选|选修|任选|公选|校选|课程|课|类|\s)+',
+);
+final RegExp _pureExamStripRe = RegExp(r'(?:考试|统考|联考|笔试|考查|考核|免考|免试|\s)+');
+
+const List<String> _specialProgramKeywords = <String>[
+  '辅修',
+  '双学位',
+  '微专业',
+  '第二课堂',
+  '素质拓展',
+  '重修',
+  '免修',
+];
+
+const List<_RankGroup> _natureObligationGroups = <_RankGroup>[
+  (0, <String>['必修']),
+  (1, <String>['限定选修', '指定选修', '方向选修', '模块选修', '限选', '指选']),
+  (2, <String>['选修']),
+  (3, <String>['任意选修', '公共选修', '通识选修', '任选', '公选', '校选']),
+];
+
+const List<_RankGroup> _natureFallbackGroups = <_RankGroup>[
+  (0, <String>['核心', '主干', '基础']),
+  (3, <String>['通识', '素质', '文化']),
+  (4, <String>['实践', '实验', '实训', '实习', '课设', '毕设', '设计']),
+];
+
+const List<_RankGroup> _natureDomainGroups = <_RankGroup>[
+  (1, <String>['核心', '主干', '学位']),
+  (4, <String>['实践', '实验', '实训', '实习', '课设', '毕设', '设计', '创新', '创业']),
+  (2, <String>['学科', '专业', '基础', '方向', '平台']),
+  (3, <String>['公共', '通识', '思政', '体育', '外语']),
+];
+
+const List<_RankGroup> _examTypeGroups = <_RankGroup>[
+  (0, <String>['考试', '统考', '联考', '笔试']),
+  (1, <String>['考查', '考核']),
+  (2, <String>['免考', '免试']),
+];
+
+// 次轴考核形式词表：同时推导无显式「考试/考查」时的主轴归属（1..4 归考试系，5..7 归考查系）。
+const List<_RankGroup> _examFormatGroups = <_RankGroup>[
+  (1, <String>['闭卷']),
+  (2, <String>['半开卷', '开卷']),
+  (3, <String>['机试', '上机']),
+  (4, <String>['口试']),
+  (5, <String>['面试', '答辩']),
+  (6, <String>['论文', '报告', '大作业', '作业', '作品']),
+  (7, <String>['实践', '实验', '操作', '设计', '平时']),
+];
+
+/// 右中心最长匹配：中文偏正短语中心语在右，同结束位置时更长的复合词优先。
+int? _rightmostRank(String text, List<_RankGroup> groups) {
+  int? bestRank;
+  var bestEnd = -1;
+  var bestLen = -1;
+  for (final (rank, keywords) in groups) {
+    for (final kw in keywords) {
+      final idx = text.lastIndexOf(kw);
+      if (idx < 0) continue;
+      final end = idx + kw.length;
+      if (end > bestEnd || (end == bestEnd && kw.length > bestLen)) {
+        bestEnd = end;
+        bestLen = kw.length;
+        bestRank = rank;
+      }
+    }
+  }
+  return bestRank;
+}
+
+int? _firstRank(String text, List<_RankGroup> groups) {
+  for (final (rank, keywords) in groups) {
+    for (final kw in keywords) {
+      if (text.contains(kw)) return rank;
+    }
+  }
+  return null;
+}
+
+bool _hasCategorySeparator(String s) {
+  for (var i = 0; i < s.length; i++) {
+    switch (s.codeUnitAt(i)) {
+      case 0x2F: // /
+      case 0x3001: // 、
+      case 0x2C: // ,
+      case 0xFF0C: // ，
+      case 0x3B: // ;
+      case 0xFF1B: // ；
+        return true;
+    }
+  }
+  return false;
+}
+
+String _stripNegations(String s) => (s.contains('非') || s.contains('不'))
+    ? s.replaceAll(_negationRe, '').trim()
+    : s;
+
+_CategoryKey _classifyMulti(
+  String raw,
+  (int, int) Function(String atom, String cleaned) classifyAtom,
+) {
+  if (!_hasCategorySeparator(raw)) {
+    final (p, s) = classifyAtom(raw, _stripNegations(raw));
+    return (primary: p, secondary: s, composite: 0);
+  }
+  final split = raw
+      .split(_categorySplitRe)
+      .where((p) => p.isNotEmpty)
+      .toList(growable: false);
+  final parts = split.isEmpty ? <String>[raw] : split;
+  var bestPrimary = 1 << 20;
+  var bestSecondary = 1 << 20;
+  for (final part in parts) {
+    final (p, s) = classifyAtom(part, _stripNegations(part));
+    if (p < bestPrimary || (p == bestPrimary && s < bestSecondary)) {
+      bestPrimary = p;
+      bestSecondary = s;
+    }
+  }
+  return (
+    primary: bestPrimary,
+    secondary: bestSecondary,
+    composite: parts.length > 1 ? 1 : 0,
+  );
+}
+
+(int, int) _classifyCourseNatureAtom(String atom, String cleaned) {
+  if (cleaned.isEmpty) return (6, 5);
+  var obligation =
+      _rightmostRank(cleaned, _natureObligationGroups) ??
+      _firstRank(cleaned, _natureFallbackGroups) ??
+      6;
+  if (obligation == 2 &&
+      (cleaned.contains('通识') ||
+          cleaned.contains('公共') ||
+          cleaned.contains('全校'))) {
+    obligation = 3;
+  }
+  if (_specialProgramKeywords.any(cleaned.contains)) {
+    return (5, obligation < 5 ? obligation : 5);
+  }
+  final matchedDomain = _firstRank(cleaned, _natureDomainGroups);
+  final domain =
+      matchedDomain ??
+      (atom.replaceAll(_pureNatureStripRe, '').isEmpty ? 0 : 5);
+  return (obligation, domain);
+}
+
+(int, int) _classifyExamMethodAtom(String atom, String cleaned) {
+  if (cleaned.isEmpty) return (3, 8);
+  final matchedFormat = _firstRank(cleaned, _examFormatGroups);
+  final type =
+      _rightmostRank(cleaned, _examTypeGroups) ??
+      (matchedFormat == null ? 3 : (matchedFormat <= 4 ? 0 : 1));
+  final format =
+      matchedFormat ?? (atom.replaceAll(_pureExamStripRe, '').isEmpty ? 0 : 8);
+  return (type, format);
+}
+
+int _compareKeyed(
+  String a,
+  String b,
+  _CategoryKey Function(String trimmed) keyOf,
+  bool descending,
+) {
+  final ta = a.trim();
+  final tb = b.trim();
+  if (ta.isEmpty || tb.isEmpty) {
+    return ta.isEmpty == tb.isEmpty ? 0 : (ta.isEmpty ? 1 : -1);
+  }
+  if (ta == tb) return 0;
+  final ka = keyOf(ta);
+  final kb = keyOf(tb);
+  final rawCmp = ka.primary != kb.primary
+      ? ka.primary.compareTo(kb.primary)
+      : ka.secondary != kb.secondary
+      ? ka.secondary.compareTo(kb.secondary)
+      : ka.composite != kb.composite
+      ? ka.composite.compareTo(kb.composite)
+      : ta.compareTo(tb);
+  return descending ? -rawCmp : rawCmp;
+}
+
+Comparator<String> _cachedCategoryComparator(
+  (int, int) Function(String atom, String cleaned) classifyAtom,
+  bool descending,
+) {
+  final cache = <String, _CategoryKey>{};
+  _CategoryKey keyOf(String trimmed) =>
+      cache.putIfAbsent(trimmed, () => _classifyMulti(trimmed, classifyAtom));
+  return (a, b) => _compareKeyed(a, b, keyOf, descending);
+}
+
+/// 按结构化优先级比较课程性质（主轴修读约束 × 次轴归属层次 + 字符串兜底，空值始终沉底）。
+int compareCourseNature(String a, String b, {bool descending = false}) =>
+    _compareKeyed(
+      a,
+      b,
+      (t) => _classifyMulti(t, _classifyCourseNatureAtom),
+      descending,
+    );
+
+/// 按结构化优先级比较考核方式（主轴考核定性 × 次轴考核形式 + 字符串兜底，空值始终沉底）。
+int compareExamMethod(String a, String b, {bool descending = false}) =>
+    _compareKeyed(
+      a,
+      b,
+      (t) => _classifyMulti(t, _classifyExamMethodAtom),
+      descending,
+    );
+
+/// 批量排序专用课程性质比较器（单次排序内按原文缓存分类键，避免重复解析）。
+Comparator<String> courseNatureComparator({bool descending = false}) =>
+    _cachedCategoryComparator(_classifyCourseNatureAtom, descending);
+
+/// 批量排序专用考核方式比较器（单次排序内按原文缓存分类键，避免重复解析）。
+Comparator<String> examMethodComparator({bool descending = false}) =>
+    _cachedCategoryComparator(_classifyExamMethodAtom, descending);
 
 int _cmpNum(num? a, num? b, bool descending) {
   final aNull = a == null || a.isNaN;
@@ -437,6 +666,12 @@ List<GroupedTermCourse> sortTermCourses(
   if (field == TermCourseSortField.original || courses.length <= 1) {
     return courses;
   }
+  final cmpNature = field == TermCourseSortField.courseNature
+      ? courseNatureComparator(descending: descending)
+      : null;
+  final cmpExam = field == TermCourseSortField.examMethod
+      ? examMethodComparator(descending: descending)
+      : null;
   final list = List<GroupedTermCourse>.of(courses, growable: false);
   list.sort((a, b) {
     final primary = switch (field) {
@@ -446,26 +681,11 @@ List<GroupedTermCourse> sortTermCourses(
         b.creditsValue,
         descending,
       ),
-      TermCourseSortField.courseNature => _cmpText(
+      TermCourseSortField.courseNature => cmpNature!(
         a.courseNature,
         b.courseNature,
-        descending,
       ),
-      TermCourseSortField.examMethod => _cmpText(
-        a.examMethod,
-        b.examMethod,
-        descending,
-      ),
-      TermCourseSortField.startWeek => () {
-        final firstCmp = _cmpNum(
-          a.allWeeks.firstOrNull,
-          b.allWeeks.firstOrNull,
-          descending,
-        );
-        return firstCmp != 0
-            ? firstCmp
-            : _cmpNum(a.allWeeks.lastOrNull, b.allWeeks.lastOrNull, descending);
-      }(),
+      TermCourseSortField.examMethod => cmpExam!(a.examMethod, b.examMethod),
     };
     if (primary != 0) return primary;
     if (field != TermCourseSortField.credit) {

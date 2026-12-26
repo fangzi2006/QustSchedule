@@ -58,6 +58,7 @@ class SortPillButton<T> extends StatelessWidget {
                 showAppMenu<T>(
                   context: anchorContext,
                   anchorRadius: 16,
+                  minWidth: 0,
                   items: <AppMenuItem<T>>[
                     for (final f in values)
                       AppMenuItem<T>(
@@ -74,7 +75,7 @@ class SortPillButton<T> extends StatelessWidget {
                                 size: 17,
                                 color: scheme.primary,
                               )
-                            : null,
+                            : const SizedBox(width: 17),
                       ),
                   ],
                   onSelected: onSelectField,
