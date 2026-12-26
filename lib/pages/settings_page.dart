@@ -175,41 +175,13 @@ class _SettingsPageState extends State<SettingsPage> {
                               style: theme.textTheme.bodyLarge,
                             ),
                           ),
-                          Text(
-                            model.prefs.themeMode.label,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
                         ],
                       ),
                       const SizedBox(height: 12),
-                      Row(
-                        children: <Widget>[
-                          for (
-                            var i = 0;
-                            i < AppThemeMode.values.length;
-                            i++
-                          ) ...[
-                            if (i > 0) const SizedBox(width: 8),
-                            Expanded(
-                              child: TactileOptionPill(
-                                key: ValueKey<String>(
-                                  'theme-mode-${AppThemeMode.values[i].wireName}',
-                                ),
-                                label: AppThemeMode.values[i].label,
-                                selected:
-                                    model.prefs.themeMode ==
-                                    AppThemeMode.values[i],
-                                onTap: () => unawaited(
-                                  model.prefs.setThemeMode(
-                                    AppThemeMode.values[i],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
+                      _ThemeModeSegmentedSwitch(
+                        value: model.prefs.themeMode,
+                        onChanged: (mode) =>
+                            unawaited(model.prefs.setThemeMode(mode)),
                       ),
                     ],
                   ),
@@ -516,6 +488,131 @@ IconData _themeModeIcon(AppThemeMode mode) => switch (mode) {
   AppThemeMode.light => Icons.light_mode_rounded,
   AppThemeMode.dark => Icons.dark_mode_rounded,
 };
+
+/// 主题模式三段式滑动开关（跟随系统 / 浅色 / 深色）：
+/// 与 [SchedulePillSwitch] 共用同一套圆角凹槽与滑动块视觉风格。
+class _ThemeModeSegmentedSwitch extends StatelessWidget {
+  const _ThemeModeSegmentedSwitch({
+    required this.value,
+    required this.onChanged,
+  });
+
+  final AppThemeMode value;
+  final ValueChanged<AppThemeMode> onChanged;
+
+  static const Duration _kSlideDuration = Duration(milliseconds: 200);
+  static const Curve _kSlideCurve = Cubic(0.25, 0.78, 0.35, 1.0);
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = scheme.brightness == Brightness.dark;
+    const modes = AppThemeMode.values;
+    final selectedIndex = modes.indexOf(value);
+    final alignX = (selectedIndex / (modes.length - 1)) * 2.0 - 1.0;
+
+    return DecoratedBox(
+      key: const ValueKey<String>('theme-mode-switch'),
+      decoration: BoxDecoration(
+        color: isDark
+            ? scheme.surface.withValues(alpha: 0.90)
+            : scheme.surfaceContainerHigh.withValues(alpha: 0.68),
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(3),
+        child: Stack(
+          children: <Widget>[
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedAlign(
+                  duration: _kSlideDuration,
+                  curve: _kSlideCurve,
+                  alignment: Alignment(alignX, 0),
+                  child: FractionallySizedBox(
+                    widthFactor: 1 / modes.length,
+                    heightFactor: 1,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? scheme.surfaceContainerHigh
+                            : scheme.surfaceContainerLowest,
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                        border: Border.all(
+                          color: scheme.outlineVariant.withValues(
+                            alpha: isDark ? 0.65 : 0.45,
+                          ),
+                          width: 0.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Row(
+              children: <Widget>[
+                for (final mode in modes)
+                  Expanded(
+                    child: Semantics(
+                      button: true,
+                      selected: mode == value,
+                      label: mode.label,
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          key: ValueKey<String>('theme-mode-${mode.wireName}'),
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => onChanged(mode),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 8,
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Icon(
+                                  _themeModeIcon(mode),
+                                  size: 15,
+                                  color: mode == value
+                                      ? scheme.primary
+                                      : scheme.onSurfaceVariant,
+                                ),
+                                const SizedBox(width: 5),
+                                Flexible(
+                                  child: Text(
+                                    mode.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      height: 1.15,
+                                      fontWeight: mode == value
+                                          ? FontWeight.w600
+                                          : FontWeight.w400,
+                                      color: mode == value
+                                          ? scheme.primary
+                                          : scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 /// 最小更新间隔的步进器：- / + 各 5 分钟，夹在合法区间内。
 String _formatInterval(int minutes) {

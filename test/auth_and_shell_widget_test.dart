@@ -341,6 +341,12 @@ void main() {
           Theme.of(tester.element(find.byType(SettingsPage))).brightness,
           Brightness.light,
         );
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('theme-mode-system')),
+        );
+        await tester.pumpAndSettle();
+        expect(model.prefs.themeMode, AppThemeMode.system);
       },
     );
 
