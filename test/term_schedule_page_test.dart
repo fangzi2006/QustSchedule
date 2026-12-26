@@ -407,5 +407,138 @@ void main() {
       expect(detailRow.crossAxisAlignment, CrossAxisAlignment.baseline);
       expect(detailRow.textBaseline, TextBaseline.alphabetic);
     });
+
+    testWidgets('课程清单支持多字段排序、一键翻转方向、与筛选协作及同考核方式兜底，且顶栏/归类 0 重建', (tester) async {
+      ScheduleEntry course(
+        String code,
+        String name,
+        String credits, {
+        String exam = '考试',
+        String nature = '必修',
+        List<int> weeks = const <int>[1, 2],
+      }) => ScheduleEntry(
+        id: code,
+        name: name,
+        day: 1,
+        startPeriod: 1,
+        endPeriod: 2,
+        weeks: weeks,
+        courseCode: code,
+        courseNature: nature,
+        examMethod: exam,
+        details: <ScheduleDetail>[
+          ScheduleDetail(id: 'credits', label: '学分', value: credits),
+        ],
+      );
+
+      Future<int Function()> openCourses(
+        List<ScheduleEntry> entries, {
+        VoidCallback? onAppBarBuilt,
+      }) async {
+        final model = buildModel();
+        addTearDown(model.dispose);
+        model.hydrateForTest(
+          schedule: Schedule(
+            termId: '2025-2026-1',
+            maxWeeks: 18,
+            entries: entries,
+          ),
+          studentId: '2412345678',
+          terms: const Terms(
+            currentId: '2025-2026-1',
+            items: <Term>[
+              Term(
+                id: '2025-2026-1',
+                name: '2025-2026 第1学期',
+                year: 2025,
+                semester: 1,
+              ),
+            ],
+          ),
+          week: 1,
+        );
+        await tester.pumpWidget(
+          wrap(
+            TermSchedulePage(model: model, onAppBarBuiltForTest: onAppBarBuilt),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('课程'));
+        await tester.pumpAndSettle();
+        return () => model.termSchedule.debugCourseSummaryComputes;
+      }
+
+      final fieldBtn = find.byKey(const Key('term-course-sort-field-button'));
+      final dirBtn = find.byKey(const Key('term-course-sort-direction-button'));
+
+      // 1. 单门课程隐藏排序按钮
+      await openCourses(<ScheduleEntry>[course('A1', '单门课程', '2.0')]);
+      expect(fieldBtn, findsNothing);
+
+      // 2. 同考核方式（无筛选胶囊）展示「课程列表」+ 排序按钮
+      await openCourses(<ScheduleEntry>[
+        course('A1', '大学英语', '2.0'),
+        course('B2', '高等数学', '5.0'),
+      ]);
+      expect(find.text('课程列表'), findsOneWidget);
+      expect(fieldBtn, findsOneWidget);
+
+      // 3. 多考核方式：排序切换、方向翻转、菜单再点翻转、筛选协作与 0 重建（且筛选胶囊不跳行）
+      var appBarBuilds = 0;
+      final summaryComputes = await openCourses(<ScheduleEntry>[
+        course('A1', '大学英语', '2.0'),
+        course('B2', '高等数学', '5.0'),
+        course('C3', '工程伦理', '1.5', exam: '考查', nature: '选修'),
+      ], onAppBarBuilt: () => appBarBuilds++);
+      final baseline = appBarBuilds;
+      final filterPillRectBefore = tester.getRect(find.text('考查 1'));
+      expect(fieldBtn, findsOneWidget);
+      expect(dirBtn, findsNothing);
+
+      await tester.tap(fieldBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('学分'));
+      await tester.pumpAndSettle();
+      expect(dirBtn, findsOneWidget);
+      expect(tester.getRect(find.text('考查 1')), filterPillRectBefore);
+      expect(
+        tester.getTopLeft(find.text('高等数学')).dy,
+        lessThan(tester.getTopLeft(find.text('大学英语')).dy),
+      );
+
+      await tester.tap(dirBtn);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(find.text('工程伦理')).dy,
+        lessThan(tester.getTopLeft(find.text('高等数学')).dy),
+      );
+
+      // 菜单内再点当前字段翻转回降序，并与「考试 2」筛选协作
+      await tester.tap(fieldBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('学分').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('考试 2'));
+      await tester.pumpAndSettle();
+      expect(find.text('工程伦理'), findsNothing);
+      expect(
+        tester.getTopLeft(find.text('高等数学')).dy,
+        lessThan(tester.getTopLeft(find.text('大学英语')).dy),
+      );
+
+      await tester.tap(find.text('全部 3'));
+      await tester.pumpAndSettle();
+      await tester.tap(fieldBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('默认排序'));
+      await tester.pumpAndSettle();
+      expect(dirBtn, findsNothing);
+      expect(
+        tester.getTopLeft(find.text('大学英语')).dy,
+        lessThan(tester.getTopLeft(find.text('高等数学')).dy),
+      );
+      expect(appBarBuilds, baseline);
+      expect(summaryComputes(), 1);
+    });
   });
 }

@@ -33,7 +33,7 @@
 | [`lib/src/academic_service.dart`](../../lib/src/academic_service.dart) | `AcademicService`, `GradeStats`, `GradeSortField`, `sortGrades()`, `AcademicSyncSummary`, `summarizeAcademicSyncChanges()` | 考试/成绩抓取、未评教保历史成绩、静默同步、加权 GPA、成绩字段排序与学业变动摘要 |
 | [`lib/src/academic_cache.dart`](../../lib/src/academic_cache.dart) | `ExamCache`, `GradesCache` (`markNotEvaluated`), `File/InMemory/Late*Cache`, `CachedTerm*` | 按 `termId` 分桶的 `zf-exam-cache.json` / `zf-grades-cache.json`（单次原子更新 + 无关学期原始透传） |
 | [`lib/src/term_selector_helper.dart`](../../lib/src/term_selector_helper.dart) | `parseEnrollmentYear()`, `estimateCurrentAcademicYear()`, `advanceRegularTerm()`, `isFutureTerm()`, `isFutureTermId()`, `filterTerms()`, `resolveSemesterCode()`, `formatTermPrimaryLabel()` | 10 位学号推导入学年、学期过滤（支持 `futureSemesters` 未来学期推演）与文案映射 |
-| [`lib/src/term_course_grouper.dart`](../../lib/src/term_course_grouper.dart) | `GroupedCourseSlot`, `GroupedTermCourse`, `TermCourseSummary`, `groupTermCourses()` | 纯 Dart 按课程号归类聚合学期课程、考核方式分布与总学分统计 |
+| [`lib/src/term_course_grouper.dart`](../../lib/src/term_course_grouper.dart) | `GroupedCourseSlot`, `GroupedTermCourse`, `TermCourseSummary`, `groupTermCourses()`, `TermCourseSortField`, `sortTermCourses()` | 纯 Dart 按课程号归类聚合学期课程、考核方式分布、总学分统计与多字段排序 |
 | [`lib/src/backends.dart`](../../lib/src/backends.dart) | `ScheduleBackend`, `ZfBackend`, `defaultBackendFactory` | 教务客户端抽象（供测试替身注入） |
 | [`lib/src/school.dart`](../../lib/src/school.dart) | `SchoolProfile`, `qustProfile`, `qustLines`, `presetSchoolUrls`, `defaultSchool`, `defaultAcademicPaceHosts`, `schoolLabel()`, `sameSchool()`, `normalizeSchoolKeyUrl()`, `buildAccountKey()` | 默认教务线路、站点降频配置、URL 规范化与凭据键拼接 |
 | [`lib/src/timetable.dart`](../../lib/src/timetable.dart) | `PeriodGroup`, `SectionTime`, `BigBreak`, `Timetable`, `QuickSetup`, `buildSections()`, `activeTimetableAt()`, `reconcileSections()`, `sectionOfPeriod()`, `sectionStartMinutes()`, `sectionEndMinutes()` | 多套作息表按生效日循环切换与节次时间推导 |
@@ -100,7 +100,7 @@
 | [`lib/pages/timetable_list_page.dart`](../../lib/pages/timetable_list_page.dart) | `TimetableListPage` | 多套作息表管理与快捷生成 |
 | [`lib/pages/timetable_edit_page.dart`](../../lib/pages/timetable_edit_page.dart) | `TimetableEditPage` | 单张作息表草稿编辑 |
 | [`lib/pages/school_address_page.dart`](../../lib/pages/school_address_page.dart) | `SchoolAddressPage` | 默认线路与自定义教务地址管理 |
-| [`lib/pages/term_schedule_page.dart`](../../lib/pages/term_schedule_page.dart) | `TermSchedulePage`, `kOtherTermFutureSemesters` | 其他学期课表只读二级页（支持未来学期选择、无日期周课表与按课程号归类+考核方式筛选课程清单） |
+| [`lib/pages/term_schedule_page.dart`](../../lib/pages/term_schedule_page.dart) | `TermSchedulePage`, `kOtherTermFutureSemesters` | 其他学期课表只读二级页（支持未来学期选择、无日期周课表与按课程号归类+考核方式筛选+多字段排序课程清单） |
 | [`lib/pages/login_page.dart`](../../lib/pages/login_page.dart) | `LoginPage` | 教务登录（支持高级切线） |
 | [`lib/pages/captcha_page.dart`](../../lib/pages/captcha_page.dart) | `CaptchaPage` | 验证码输入（固定浅色画布） |
 | [`lib/pages/reminder_page.dart`](../../lib/pages/reminder_page.dart) | `ReminderPage` | Android 课程提醒配置、测试与诊断 |
@@ -111,7 +111,7 @@
 | [`lib/pages/update_dialog.dart`](../../lib/pages/update_dialog.dart) | `showUpdateDialog()`, `showDownloadProgressDialog()` | 单弹窗更新全流程 |
 | [`lib/pages/update_proxy_page.dart`](../../lib/pages/update_proxy_page.dart) | `UpdateProxyPage` | 加速代理选择、自定义与并发测速 |
 
-### 1.6 通用组件 (`lib/widgets/`，25 个)
+### 1.6 通用组件 (`lib/widgets/`，26 个)
 | 文件 | 核心导出 | 职责 |
 |---|---|---|
 | [`lib/widgets/motion_primitives.dart`](../../lib/widgets/motion_primitives.dart) | `MutableDoubleAnimation`, `rubberBandDelta()`, `triggerSelectionHaptic()` | 灵动交互叶原语（无 rebuild 标量动画、指数阻尼橡皮筋与移动端轻触震动，供 Dock/按钮/菜单/滑块共享） |
@@ -134,6 +134,7 @@
 | [`lib/widgets/reminder_permission_tile.dart`](../../lib/widgets/reminder_permission_tile.dart) | `ReminderPermissionTile`, `showReminderGuideToast()` | 权限状态条目与跳设置指路 Toast |
 | [`lib/widgets/schedule_grid_shared.dart`](../../lib/widgets/schedule_grid_shared.dart) | `kScheduleTimeColumnWidth`, `WeekBlockPlacement` (`buildScopedOverlapCluster`), `computeWeekBlockPlacements()`, `computeAutoFitScheduleRowHeight()`, `scheduleBlockEntryFromResolved()`, `ScheduleTimeAxisSpec`, `ScheduleWeekPrewarmer`, `ScheduleGridPainter`, `ScheduleFlybyProxy`, `ScheduleRemarksSection` | 主周课表与其他学期课表共享的网格与缓存时间轴合并画笔、两级全学期预热调度器、跨多周轻量 Canvas 掠过页、叠卡排布求解与实践/其他备注卡片组 |
 | [`lib/widgets/section_title.dart`](../../lib/widgets/section_title.dart) | `SectionTitle` | 分组小标题 |
+| [`lib/widgets/sort_pill_button.dart`](../../lib/widgets/sort_pill_button.dart) | `SortPillButton` | 列表排序选择胶囊与升降序快捷切换（学业页成绩与其他学期课表课程清单共享） |
 | [`lib/widgets/status_popup.dart`](../../lib/widgets/status_popup.dart) | `StatusPopup` | 顶栏右侧状态气泡 |
 | [`lib/widgets/term_selector_button.dart`](../../lib/widgets/term_selector_button.dart) | `TermSelectorButton` | 顶部学期选择按钮与锚定菜单（学业页与其他学期课表页共享，支持当前/未来标签） |
 | [`lib/widgets/time_wheel_picker.dart`](../../lib/widgets/time_wheel_picker.dart) | `showTimeWheel()`, `showTimeRangeWheel()`, `showWeekCalibrationWheel()` | 时间/节数/周次滚轮选择器 |

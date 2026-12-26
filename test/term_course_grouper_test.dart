@@ -264,4 +264,145 @@ void main() {
       expect(summary.examMethodCounts.length, 2);
     });
   });
+
+  group('sortTermCourses', () {
+    ScheduleEntry make(
+      String code,
+      String name, {
+      List<int> weeks = const <int>[],
+      String? nature,
+      String? exam,
+      String? credits,
+    }) => ScheduleEntry(
+      id: code,
+      name: name,
+      day: 1,
+      startPeriod: 1,
+      endPeriod: 2,
+      weeks: weeks,
+      courseCode: code,
+      courseNature: nature,
+      examMethod: exam,
+      details: credits == null
+          ? null
+          : <ScheduleDetail>[
+              ScheduleDetail(id: 'credits', label: '学分', value: credits),
+            ],
+    );
+
+    final sample = groupTermCourses(
+      Schedule(
+        termId: '2026-2027-1',
+        maxWeeks: 18,
+        entries: <ScheduleEntry>[
+          make(
+            'A101',
+            '大学英语',
+            weeks: <int>[1, 8],
+            nature: '必修',
+            exam: '考试',
+            credits: '2.0',
+          ),
+          make(
+            'B201',
+            '高等数学',
+            weeks: <int>[1, 16],
+            nature: '必修',
+            exam: '考试',
+            credits: '5.0',
+          ),
+          make(
+            'C301',
+            '工程伦理',
+            weeks: <int>[9, 12],
+            nature: '选修',
+            exam: '考查',
+            credits: '1.5',
+          ),
+          make('D401', '形势与政策'),
+        ],
+      ),
+    ).courses;
+
+    List<String> names(TermCourseSortField field, {bool desc = false}) =>
+        sortTermCourses(
+          sample,
+          field: field,
+          descending: desc,
+        ).map((c) => c.name).toList();
+
+    test('默认排序与单项零拷贝；按学分/性质/考核方式/开课周次排序且缺失值沉底', () {
+      expect(
+        identical(
+          sortTermCourses(sample, field: TermCourseSortField.original),
+          sample,
+        ),
+        isTrue,
+      );
+      final single = <GroupedTermCourse>[sample.first];
+      expect(
+        identical(
+          sortTermCourses(
+            single,
+            field: TermCourseSortField.credit,
+            descending: true,
+          ),
+          single,
+        ),
+        isTrue,
+      );
+
+      expect(names(TermCourseSortField.credit, desc: true), <String>[
+        '高等数学',
+        '大学英语',
+        '工程伦理',
+        '形势与政策',
+      ]);
+      expect(names(TermCourseSortField.credit), <String>[
+        '工程伦理',
+        '大学英语',
+        '高等数学',
+        '形势与政策',
+      ]);
+
+      final byNature = sortTermCourses(
+        sample,
+        field: TermCourseSortField.courseNature,
+      );
+      expect(byNature.last.name, '形势与政策');
+      expect(
+        byNature
+            .where((c) => c.courseNature == '必修')
+            .map((c) => c.name)
+            .toList(),
+        <String>['高等数学', '大学英语'],
+      );
+
+      final byExamAsc = sortTermCourses(
+        sample,
+        field: TermCourseSortField.examMethod,
+      );
+      final byExamDesc = sortTermCourses(
+        sample,
+        field: TermCourseSortField.examMethod,
+        descending: true,
+      );
+      expect(byExamAsc.last.name, '形势与政策');
+      expect(byExamDesc.last.name, '形势与政策');
+      expect(byExamAsc.first.examMethod, isNot(byExamDesc.first.examMethod));
+
+      expect(names(TermCourseSortField.startWeek), <String>[
+        '大学英语',
+        '高等数学',
+        '工程伦理',
+        '形势与政策',
+      ]);
+      expect(names(TermCourseSortField.startWeek, desc: true), <String>[
+        '工程伦理',
+        '高等数学',
+        '大学英语',
+        '形势与政策',
+      ]);
+    });
+  });
 }

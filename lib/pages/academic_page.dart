@@ -17,8 +17,8 @@ import '../src/academic_service.dart';
 import '../src/app_model.dart';
 import '../src/term_calendar.dart';
 import '../theme/app_theme.dart';
-import '../widgets/app_menu.dart';
 import '../widgets/floating_dock.dart';
+import '../widgets/sort_pill_button.dart';
 import '../widgets/status_popup.dart';
 import '../widgets/tactile_button.dart';
 import '../widgets/term_selector_button.dart';
@@ -410,12 +410,22 @@ class _AcademicPageState extends State<AcademicPage> {
                                           ? '共 ${sortedGrades.length} 门成绩'
                                           : null,
                                       trailing: sortedGrades.length > 1
-                                          ? _GradeSortButton(
+                                          ? SortPillButton<GradeSortField>(
+                                              values: GradeSortField.values,
                                               field: sort.field,
+                                              defaultField:
+                                                  GradeSortField.original,
+                                              labelOf: (f) => f.label,
                                               descending: sort.descending,
                                               onSelectField: _onSelectGradeSort,
                                               onToggleDirection:
                                                   _onToggleGradeSortDirection,
+                                              fieldButtonKey: const Key(
+                                                'grade-sort-field-button',
+                                              ),
+                                              directionButtonKey: const Key(
+                                                'grade-sort-direction-button',
+                                              ),
                                             )
                                           : null,
                                     ),
@@ -530,120 +540,6 @@ class _SectionHeader extends StatelessWidget {
           ),
         ),
         if (trailing != null) ...<Widget>[const SizedBox(width: 8), trailing!],
-      ],
-    );
-  }
-}
-
-class _GradeSortButton extends StatelessWidget {
-  const _GradeSortButton({
-    required this.field,
-    required this.descending,
-    required this.onSelectField,
-    required this.onToggleDirection,
-  });
-
-  final GradeSortField field;
-  final bool descending;
-  final ValueChanged<GradeSortField> onSelectField;
-  final VoidCallback onToggleDirection;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final active = field != GradeSortField.original;
-    final fg = active ? scheme.primary : scheme.outline;
-    final activeBg = scheme.primaryContainer.withValues(alpha: 0.45);
-    final pillRadius = BorderRadius.circular(16);
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Builder(
-          builder: (anchorContext) => Material(
-            color: active ? activeBg : Colors.transparent,
-            borderRadius: pillRadius,
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              key: const Key('grade-sort-field-button'),
-              onTap: () => unawaited(
-                showAppMenu<GradeSortField>(
-                  context: anchorContext,
-                  anchorRadius: 16,
-                  items: <AppMenuItem<GradeSortField>>[
-                    for (final f in GradeSortField.values)
-                      AppMenuItem<GradeSortField>(
-                        value: f,
-                        label: f.label,
-                        selected: f == field,
-                        trailing: f == field
-                            ? Icon(
-                                f == GradeSortField.original
-                                    ? Icons.check_rounded
-                                    : (descending
-                                          ? Icons.arrow_downward_rounded
-                                          : Icons.arrow_upward_rounded),
-                                size: 17,
-                                color: scheme.primary,
-                              )
-                            : null,
-                      ),
-                  ],
-                  onSelected: onSelectField,
-                ),
-              ),
-              child: SizedBox(
-                height: 32,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Icon(Icons.sort_rounded, size: 15, color: fg),
-                      const SizedBox(width: 4),
-                      Text(
-                        active ? field.label : '排序',
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: fg,
-                          fontWeight: active
-                              ? FontWeight.w600
-                              : FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        if (active) ...<Widget>[
-          const SizedBox(width: 6),
-          Tooltip(
-            message: descending ? '降序（点击切换升序）' : '升序（点击切换降序）',
-            child: Material(
-              color: activeBg,
-              borderRadius: pillRadius,
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                key: const Key('grade-sort-direction-button'),
-                onTap: onToggleDirection,
-                child: SizedBox(
-                  width: 32,
-                  height: 32,
-                  child: Icon(
-                    descending
-                        ? Icons.arrow_downward_rounded
-                        : Icons.arrow_upward_rounded,
-                    size: 16,
-                    color: scheme.primary,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
       ],
     );
   }

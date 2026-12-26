@@ -3,7 +3,7 @@
 /// 能力边界与性能契约：
 ///  - 支持查看历史、当前与未来新学期的教务原始课表（放行并自动补齐未来 2 个常规学期）；
 ///  - 完全无日期显示（无周日期范围、无表头月/日、无当日高亮与回本周按钮）；
-///  - 支持在「周课表」与「课程清单（按课程号归类 + 考核方式显示与筛选）」两种样式间切换；
+///  - 支持在「周课表」与「课程清单（按课程号归类 + 考核方式筛选 + 多字段排序）」两种样式间切换；
 ///  - 细粒度订阅与懒挂载：翻周仅局部更新 `_shownWeek`（0 整页重建）；课程清单首次切入时
 ///    按需挂载并计算归类（首帧 0 归类开销）；`prefsNotifier`/`appearanceNotifier` 仅由
 ///    周课表网格消费；课程卡片使用 `Stack` 左侧色带零 `IntrinsicHeight` 二次测量。
@@ -31,6 +31,7 @@ import '../widgets/course_detail_sheet.dart';
 import '../widgets/course_editor_sheet.dart' show SchedulePillSwitch;
 import '../widgets/course_tile.dart';
 import '../widgets/schedule_grid_shared.dart';
+import '../widgets/sort_pill_button.dart';
 import '../widgets/tactile_button.dart';
 import '../widgets/term_selector_button.dart';
 import '../widgets/week_pager.dart';
@@ -97,6 +98,24 @@ class _TermSchedulePageState extends State<TermSchedulePage>
   /// 课程清单的考核方式筛选（仅局部驱动筛选胶囊与课程列表，0 顶栏/概览卡/周课表重建）。
   final ValueNotifier<String> _examFilter = ValueNotifier<String>(_kFilterAll);
 
+  /// 课程清单的排序状态（页内局部状态，不持久化、0 顶栏/概览卡/周课表重建）。
+  final ValueNotifier<_CourseSortState> _courseSort =
+      ValueNotifier<_CourseSortState>((
+        field: TermCourseSortField.original,
+        descending: TermCourseSortField.original.defaultDescending,
+      ));
+  late final Listenable _courseListListenable = Listenable.merge(<Listenable>[
+    _examFilter,
+    _courseSort,
+  ]);
+  ({
+    List<GroupedTermCourse> source,
+    TermCourseSortField field,
+    bool descending,
+    List<GroupedTermCourse> result,
+  })?
+  _sortedCoursesCache;
+
   String _lastTermForReset = '';
 
   DateTime _now() => widget.nowProvider?.call() ?? DateTime.now();
@@ -136,6 +155,7 @@ class _TermSchedulePageState extends State<TermSchedulePage>
     _shownWeek.dispose();
     _jumpRequest.dispose();
     _examFilter.dispose();
+    _courseSort.dispose();
     super.dispose();
   }
 
@@ -146,6 +166,7 @@ class _TermSchedulePageState extends State<TermSchedulePage>
       _lastTermForReset = nextTerm;
       _shownWeek.value = 1;
       _examFilter.value = _kFilterAll;
+      _sortedCoursesCache = null;
     }
   }
 
@@ -155,6 +176,7 @@ class _TermSchedulePageState extends State<TermSchedulePage>
       _lastTermForReset = termId;
       _shownWeek.value = 1;
       _examFilter.value = _kFilterAll;
+      _sortedCoursesCache = null;
     }
     unawaited(_controller.selectTerm(termId));
   }
@@ -248,6 +270,47 @@ class _TermSchedulePageState extends State<TermSchedulePage>
     final clamped = targetWeek.clamp(1, _controller.maxWeek);
     _shownWeek.value = clamped;
     _jumpRequest.value = (seq: _jumpRequest.value.seq + 1, week: clamped);
+  }
+
+  List<GroupedTermCourse> _resolveSortedCourses(
+    List<GroupedTermCourse> courses,
+    _CourseSortState sort,
+  ) {
+    final cached = _sortedCoursesCache;
+    if (cached != null &&
+        identical(cached.source, courses) &&
+        cached.field == sort.field &&
+        cached.descending == sort.descending) {
+      return cached.result;
+    }
+    final result = sortTermCourses(
+      courses,
+      field: sort.field,
+      descending: sort.descending,
+    );
+    _sortedCoursesCache = (
+      source: courses,
+      field: sort.field,
+      descending: sort.descending,
+      result: result,
+    );
+    return result;
+  }
+
+  void _onSelectCourseSort(TermCourseSortField field) {
+    final cur = _courseSort.value;
+    if (cur.field == field) {
+      if (field == TermCourseSortField.original) return;
+      _courseSort.value = (field: field, descending: !cur.descending);
+      return;
+    }
+    _courseSort.value = (field: field, descending: field.defaultDescending);
+  }
+
+  void _onToggleCourseSortDirection() {
+    final cur = _courseSort.value;
+    if (cur.field == TermCourseSortField.original) return;
+    _courseSort.value = (field: cur.field, descending: !cur.descending);
   }
 
   void _handleRelogin() {
@@ -454,7 +517,12 @@ class _TermSchedulePageState extends State<TermSchedulePage>
       coursesBuilder: (context) => _TermCourseListView(
         key: ValueKey<String>('term-course-list:${schedule.termId}'),
         summary: _controller.courseSummary,
+        listenable: _courseListListenable,
         examFilter: _examFilter,
+        courseSort: _courseSort,
+        resolveSortedCourses: _resolveSortedCourses,
+        onSelectSortField: _onSelectCourseSort,
+        onToggleSortDirection: _onToggleCourseSortDirection,
       ),
     );
   }
@@ -1411,23 +1479,42 @@ class _NoDateDayHeader extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// 视图二：按课程号归类的课程清单视图（局部订阅筛选，单趟布局零 IntrinsicHeight）
+// 视图二：按课程号归类的课程清单视图（局部订阅筛选与排序，单趟布局零 IntrinsicHeight）
 // ---------------------------------------------------------------------------
+
+typedef _CourseSortState = ({TermCourseSortField field, bool descending});
 
 class _TermCourseListView extends StatelessWidget {
   const _TermCourseListView({
     super.key,
     required this.summary,
+    required this.listenable,
     required this.examFilter,
+    required this.courseSort,
+    required this.resolveSortedCourses,
+    required this.onSelectSortField,
+    required this.onToggleSortDirection,
   });
 
   final TermCourseSummary summary;
+  final Listenable listenable;
   final ValueNotifier<String> examFilter;
+  final ValueListenable<_CourseSortState> courseSort;
+  final List<GroupedTermCourse> Function(
+    List<GroupedTermCourse>,
+    _CourseSortState,
+  )
+  resolveSortedCourses;
+  final ValueChanged<TermCourseSortField> onSelectSortField;
+  final VoidCallback onToggleSortDirection;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final bottomSafe = MediaQuery.paddingOf(context).bottom;
     final filterOptions = _buildFilterOptions(summary);
+    final showFilters = filterOptions.length >= 3;
+    final showSort = summary.courses.length > 1;
     final summaryCard = _CourseSummaryCard(summary: summary);
     final remarksSection = summary.remarks.isNotEmpty
         ? ScheduleRemarksSection(
@@ -1441,23 +1528,40 @@ class _TermCourseListView extends StatelessWidget {
         defaultTargetPlatform == TargetPlatform.windows ||
         defaultTargetPlatform == TargetPlatform.linux ||
         defaultTargetPlatform == TargetPlatform.macOS;
-    final Widget content = ValueListenableBuilder<String>(
-      valueListenable: examFilter,
-      builder: (context, selectedFilter, _) {
+    final Widget content = ListenableBuilder(
+      listenable: listenable,
+      builder: (context, _) {
+        final selectedFilter = examFilter.value;
         final activeFilter =
             filterOptions.any((opt) => opt.key == selectedFilter)
             ? selectedFilter
             : _kFilterAll;
-
+        final sort = courseSort.value;
+        final sortedAll = resolveSortedCourses(summary.courses, sort);
         final visibleCourses = activeFilter == _kFilterAll
-            ? summary.courses
+            ? sortedAll
             : <GroupedTermCourse>[
-                for (final c in summary.courses)
+                for (final c in sortedAll)
                   if ((activeFilter == _kFilterUnmarked &&
                           c.examMethod.isEmpty) ||
                       c.examMethod == activeFilter)
                     c,
               ];
+        final sortButton = showSort
+            ? SortPillButton<TermCourseSortField>(
+                values: TermCourseSortField.values,
+                field: sort.field,
+                defaultField: TermCourseSortField.original,
+                labelOf: (f) => f.label,
+                descending: sort.descending,
+                onSelectField: onSelectSortField,
+                onToggleDirection: onToggleSortDirection,
+                fieldButtonKey: const Key('term-course-sort-field-button'),
+                directionButtonKey: const Key(
+                  'term-course-sort-direction-button',
+                ),
+              )
+            : null;
 
         return CustomScrollView(
           slivers: <Widget>[
@@ -1466,7 +1570,7 @@ class _TermCourseListView extends StatelessWidget {
               sliver: SliverMainAxisGroup(
                 slivers: <Widget>[
                   SliverToBoxAdapter(child: summaryCard),
-                  if (filterOptions.length >= 3) ...<Widget>[
+                  if (showFilters) ...<Widget>[
                     const SliverToBoxAdapter(child: SizedBox(height: 12)),
                     SliverToBoxAdapter(
                       child: SelectionContainer.disabled(
@@ -1489,8 +1593,34 @@ class _TermCourseListView extends StatelessWidget {
                       ),
                     ),
                   ],
+                  if (sortButton != null) ...<Widget>[
+                    const SliverToBoxAdapter(child: SizedBox(height: 10)),
+                    SliverToBoxAdapter(
+                      child: SelectionContainer.disabled(
+                        child: Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Text(
+                                '课程列表',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            sortButton,
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                   if (visibleCourses.isNotEmpty) ...<Widget>[
-                    const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                    SliverToBoxAdapter(
+                      child: SizedBox(height: sortButton != null ? 8 : 12),
+                    ),
                     SliverList.builder(
                       itemCount: visibleCourses.length,
                       itemBuilder: (context, index) => Padding(

@@ -397,3 +397,85 @@ TermCourseSummary groupTermCourses(Schedule schedule) {
     unmarkedExamCount: unmarkedExamCount,
   );
 }
+
+/// 其他学期课程清单排序字段。
+enum TermCourseSortField {
+  original('默认排序', false),
+  credit('学分', true),
+  courseNature('课程性质', false),
+  examMethod('考核方式', false),
+  startWeek('开课周次', false);
+
+  const TermCourseSortField(this.label, this.defaultDescending);
+
+  final String label;
+  final bool defaultDescending;
+}
+
+int _cmpNum(num? a, num? b, bool descending) {
+  final aNull = a == null || a.isNaN;
+  final bNull = b == null || b.isNaN;
+  if (aNull || bNull) return aNull == bNull ? 0 : (aNull ? 1 : -1);
+  return descending ? b.compareTo(a) : a.compareTo(b);
+}
+
+int _cmpText(String a, String b, bool descending) {
+  final ta = a.trim();
+  final tb = b.trim();
+  if (ta.isEmpty || tb.isEmpty) {
+    return ta.isEmpty == tb.isEmpty ? 0 : (ta.isEmpty ? 1 : -1);
+  }
+  return descending ? tb.compareTo(ta) : ta.compareTo(tb);
+}
+
+/// 按指定字段对学期课程清单排序（缺失值始终沉底；默认序或 `<= 1` 项零拷贝返回）。
+List<GroupedTermCourse> sortTermCourses(
+  List<GroupedTermCourse> courses, {
+  required TermCourseSortField field,
+  bool descending = false,
+}) {
+  if (field == TermCourseSortField.original || courses.length <= 1) {
+    return courses;
+  }
+  final list = List<GroupedTermCourse>.of(courses, growable: false);
+  list.sort((a, b) {
+    final primary = switch (field) {
+      TermCourseSortField.original => 0,
+      TermCourseSortField.credit => _cmpNum(
+        a.creditsValue,
+        b.creditsValue,
+        descending,
+      ),
+      TermCourseSortField.courseNature => _cmpText(
+        a.courseNature,
+        b.courseNature,
+        descending,
+      ),
+      TermCourseSortField.examMethod => _cmpText(
+        a.examMethod,
+        b.examMethod,
+        descending,
+      ),
+      TermCourseSortField.startWeek => () {
+        final firstCmp = _cmpNum(
+          a.allWeeks.firstOrNull,
+          b.allWeeks.firstOrNull,
+          descending,
+        );
+        return firstCmp != 0
+            ? firstCmp
+            : _cmpNum(a.allWeeks.lastOrNull, b.allWeeks.lastOrNull, descending);
+      }(),
+    };
+    if (primary != 0) return primary;
+    if (field != TermCourseSortField.credit) {
+      final byCredit = _cmpNum(a.creditsValue, b.creditsValue, true);
+      if (byCredit != 0) return byCredit;
+    }
+    final byCode = _cmpText(a.courseCode, b.courseCode, false);
+    if (byCode != 0) return byCode;
+    final byName = a.name.compareTo(b.name);
+    return byName != 0 ? byName : a.groupKey.compareTo(b.groupKey);
+  });
+  return list;
+}
