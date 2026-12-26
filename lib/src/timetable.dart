@@ -385,7 +385,7 @@ List<Timetable> sortedTimetables(List<Timetable> tables) {
 
 /// 默认作息：按 [defaultSectionCounts] 生成，供首次启动与"恢复默认"使用。
 ///
-/// 数值只是常见作息的近似，用户应按自己班级改一次。
+/// 预设为高密校区时间表，其他校区可按需修改。
 Timetable defaultTimetable({DateTime? effectiveFrom}) {
   final setup =
       const QuickSetup(

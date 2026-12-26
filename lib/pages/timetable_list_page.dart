@@ -50,9 +50,8 @@ class TimetableListPage extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: <Widget>[
               Text(
-                '课表左侧的时间轴、以及显示多少节课，都取自这里。\n'
-                '每张表有一个生效日期，到了那天自动切换——切到哪张由日期决定，不需要手动选。\n'
-                '「默认作息」是按常见作息估算的，请按你班级的实际上下课时间改一次。',
+                '作息表按生效日期自动切换，无需手动选择。\n'
+                '默认为高密校区时间表，其他校区可按需修改。',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.hintColor,
                 ),
