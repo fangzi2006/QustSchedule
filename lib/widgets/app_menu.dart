@@ -2439,6 +2439,7 @@ class _AppMenuState<T> extends State<_AppMenu<T>>
           isSubmenu: widget.isSubmenu,
           cardColor: scheme.surfaceContainerLowest,
           borderColor: scheme.outlineVariant,
+          isDark: scheme.brightness == Brightness.dark,
         ),
         child: interactiveCard,
       ),
@@ -2827,6 +2828,7 @@ class _MenuMorphConfig {
     this.isSubmenu = false,
     required this.cardColor,
     required this.borderColor,
+    this.isDark = false,
   });
 
   final bool Function() isClosing;
@@ -2842,6 +2844,7 @@ class _MenuMorphConfig {
   final bool isSubmenu;
   final Color cardColor;
   final Color borderColor;
+  final bool isDark;
 
   bool visualPropsDiffer(_MenuMorphConfig other) =>
       anchor != other.anchor ||
@@ -2852,7 +2855,8 @@ class _MenuMorphConfig {
       cardRadius != other.cardRadius ||
       isSubmenu != other.isSubmenu ||
       cardColor != other.cardColor ||
-      borderColor != other.borderColor;
+      borderColor != other.borderColor ||
+      isDark != other.isDark;
 }
 
 class _MenuMorphBox extends SingleChildRenderObjectWidget {
@@ -3215,9 +3219,15 @@ class RenderMenuMorphBox extends RenderProxyBox {
     final needsTransform =
         (contentScale - 1.0).abs() > 1e-4 || dx.abs() > 1e-4 || dy.abs() > 1e-4;
 
-    final shadowAlpha = lerpDouble(0.045, 0.15, clampedAvg)! * shellAlpha;
+    final shadowAlpha =
+        lerpDouble(
+          cfg.isDark ? 0.18 : 0.045,
+          cfg.isDark ? 0.42 : 0.15,
+          clampedAvg,
+        )! *
+        shellAlpha;
     final shadowOffsetY = lerpDouble(2.0, 6.0, clampedAvg)!;
-    final borderAlpha = 0.22 * shellAlpha * clampedAvg;
+    final borderAlpha = (cfg.isDark ? 0.55 : 0.22) * shellAlpha * clampedAvg;
 
     return _MenuMorphFrame(
       finalLocalRect: finalLocalRect,

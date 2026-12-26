@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 与 NormalTheme 及 Flutter 深色页底色（#0F1116）完全一致，消除夜间模式冷启动闪白。 -->
+    <color name="launch_background">#FF0F1116</color>
+</resources>

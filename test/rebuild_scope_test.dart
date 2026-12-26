@@ -128,6 +128,16 @@ void main() {
       expect(appearanceNotifies, 7);
       expect(prefsNotifies, 0);
       expect(showExamsNotifies, 1);
+
+      // 切换主题模式：仅通知 themeModeNotifier 与 prefsNotifier，不唤醒课表外观或小组件考试开关。
+      var themeModeNotifies = 0;
+      model.prefs.themeModeNotifier.addListener(() => themeModeNotifies++);
+      await model.prefs.setThemeMode(AppThemeMode.dark);
+      expect(themeModeNotifies, 1);
+      expect(prefsNotifies, 1);
+      expect(appearanceNotifies, 7);
+      expect(showExamsNotifies, 1);
+      expect(model.prefs.themeModeNotifier.value, AppThemeMode.dark);
     },
   );
 }

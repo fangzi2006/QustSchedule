@@ -28,10 +28,16 @@ class CourseColor {
 class CoursePalette {
   const CoursePalette._();
 
-  /// 考试语义配色（暖橙浅底 + 深褐橙文字，周课表卡片、飞掠代理与叠卡抽屉共用）。
+  /// 考试语义配色（浅色：暖橙浅底 + 深褐橙文字；周课表卡片、飞掠代理与叠卡抽屉共用）。
   static const CourseColor exam = CourseColor(
     Color(0xFFFFF1E6),
     Color(0xFF9A3412),
+  );
+
+  /// 考试语义配色（深色：深暖褐底 + 亮暖橙文字，与桌面小组件深色考试同源）。
+  static const CourseColor darkExam = CourseColor(
+    Color(0xFF3E2914),
+    Color(0xFFFFC175),
   );
 
   /// 9 组色相。改动颜色时保持"底浅字深"这一条，否则文字会糊。
@@ -66,8 +72,25 @@ class CoursePalette {
   static int indexOf(String courseName) =>
       courseColorIndex(courseName, colorCount: colors.length);
 
-  /// 按课程名稳定取色（浅色主题）。
-  static CourseColor of(String courseName) => colors[indexOf(courseName)];
+  /// 按课程名与主题亮度稳定取色（默认浅色以保持既有调用兼容）。
+  static CourseColor of(
+    String courseName, {
+    Brightness brightness = Brightness.light,
+  }) => brightness == Brightness.dark
+      ? darkColors[indexOf(courseName)]
+      : colors[indexOf(courseName)];
+
+  /// 按当前上下文主题亮度取课程色。
+  static CourseColor ofContext(BuildContext context, String courseName) =>
+      of(courseName, brightness: Theme.of(context).brightness);
+
+  /// 按主题亮度取考试语义色。
+  static CourseColor examOf(Brightness brightness) =>
+      brightness == Brightness.dark ? darkExam : exam;
+
+  /// 按当前上下文主题亮度取考试语义色。
+  static CourseColor examOfContext(BuildContext context) =>
+      examOf(Theme.of(context).brightness);
 
   static CourseColor lightOfIndex(int index) =>
       colors[((index % colors.length) + colors.length) % colors.length];

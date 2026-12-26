@@ -237,19 +237,29 @@ class _WheelState extends State<_Wheel> {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = scheme.brightness == Brightness.dark;
+    final itemStyle = (widget.textStyle ?? const TextStyle()).copyWith(
+      color: widget.textStyle?.color ?? scheme.onSurface,
+    );
     return CupertinoPicker(
       scrollController: _controller,
       itemExtent: 40,
       diameterRatio: 1.5,
       useMagnifier: true,
       magnification: 1.1,
+      selectionOverlay: CupertinoPickerDefaultSelectionOverlay(
+        background: scheme.surfaceContainerHighest.withValues(
+          alpha: isDark ? 0.55 : 0.45,
+        ),
+      ),
       onSelectedItemChanged: _select,
       children: <Widget>[
         for (final label in widget.labels)
           Listener(
             behavior: HitTestBehavior.opaque,
             onPointerSignal: _onPointerSignal,
-            child: Center(child: Text(label, style: widget.textStyle)),
+            child: Center(child: Text(label, style: itemStyle)),
           ),
       ],
     );

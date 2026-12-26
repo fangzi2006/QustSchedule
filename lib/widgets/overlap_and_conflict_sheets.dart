@@ -167,8 +167,8 @@ class _OverlapCourseRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final color = item.isExam
-        ? CoursePalette.exam
-        : CoursePalette.of(item.name);
+        ? CoursePalette.examOfContext(context)
+        : CoursePalette.ofContext(context, item.name);
     final subtitleParts = <String>[
       if (item.isExam) ...<String>[
         if (item.teacher.isNotEmpty) item.teacher,

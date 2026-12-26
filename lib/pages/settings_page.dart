@@ -1,6 +1,7 @@
-/// 设置页：课表 / 提醒与小组件（仅 Android） / 账号 / 关于与更新。
+/// 设置页：课表 / 外观 / 提醒与小组件（仅 Android） / 账号 / 关于与更新。
 ///
 /// - 课表：作息时间表入口、周次校准、静默更新（课表与学业数据同步）；
+/// - 外观：应用主题模式（跟随系统 / 浅色 / 深色）；
 /// - 提醒与小组件：课程提醒、桌面小组件，以及忽略电池优化、精确闹钟、自启动权限检查；
 /// - 账号：身份、教务地址、修改密码、退出登录；
 /// - 关于与更新：自动检查新版本（应用安装包）、关于（调试信息、版本号）。
@@ -145,6 +146,45 @@ class _SettingsPageState extends State<SettingsPage> {
                       ),
                     ],
                   ],
+                ),
+              ),
+            ],
+          ),
+          (BuildContext context) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              const SizedBox(height: 18),
+              const SectionTitle('外观'),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Icon(
+                            _themeModeIcon(model.prefs.themeMode),
+                            size: 20,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Text(
+                              '主题模式',
+                              style: theme.textTheme.bodyLarge,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      _ThemeModeSegmentedSwitch(
+                        value: model.prefs.themeMode,
+                        onChanged: (mode) =>
+                            unawaited(model.prefs.setThemeMode(mode)),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -439,6 +479,137 @@ class _PasswordDialogState extends State<_PasswordDialog> {
           label: const Text('确定'),
         ),
       ],
+    );
+  }
+}
+
+IconData _themeModeIcon(AppThemeMode mode) => switch (mode) {
+  AppThemeMode.system => Icons.brightness_auto_rounded,
+  AppThemeMode.light => Icons.light_mode_rounded,
+  AppThemeMode.dark => Icons.dark_mode_rounded,
+};
+
+/// 主题模式三段式滑动开关（跟随系统 / 浅色 / 深色）：
+/// 与 [SchedulePillSwitch] 共用同一套圆角凹槽与滑动块视觉风格。
+class _ThemeModeSegmentedSwitch extends StatelessWidget {
+  const _ThemeModeSegmentedSwitch({
+    required this.value,
+    required this.onChanged,
+  });
+
+  final AppThemeMode value;
+  final ValueChanged<AppThemeMode> onChanged;
+
+  static const Duration _kSlideDuration = Duration(milliseconds: 200);
+  static const Curve _kSlideCurve = Cubic(0.25, 0.78, 0.35, 1.0);
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = scheme.brightness == Brightness.dark;
+    const modes = AppThemeMode.values;
+    final selectedIndex = modes.indexOf(value);
+    final alignX = (selectedIndex / (modes.length - 1)) * 2.0 - 1.0;
+
+    return DecoratedBox(
+      key: const ValueKey<String>('theme-mode-switch'),
+      decoration: BoxDecoration(
+        color: isDark
+            ? scheme.surface.withValues(alpha: 0.90)
+            : scheme.surfaceContainerHigh.withValues(alpha: 0.68),
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(3),
+        child: Stack(
+          children: <Widget>[
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedAlign(
+                  duration: _kSlideDuration,
+                  curve: _kSlideCurve,
+                  alignment: Alignment(alignX, 0),
+                  child: FractionallySizedBox(
+                    widthFactor: 1 / modes.length,
+                    heightFactor: 1,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? scheme.surfaceContainerHigh
+                            : scheme.surfaceContainerLowest,
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                        border: Border.all(
+                          color: scheme.outlineVariant.withValues(
+                            alpha: isDark ? 0.65 : 0.45,
+                          ),
+                          width: 0.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Row(
+              children: <Widget>[
+                for (final mode in modes)
+                  Expanded(
+                    child: Semantics(
+                      button: true,
+                      selected: mode == value,
+                      label: mode.label,
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          key: ValueKey<String>('theme-mode-${mode.wireName}'),
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => onChanged(mode),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 8,
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Icon(
+                                  _themeModeIcon(mode),
+                                  size: 15,
+                                  color: mode == value
+                                      ? scheme.primary
+                                      : scheme.onSurfaceVariant,
+                                ),
+                                const SizedBox(width: 5),
+                                Flexible(
+                                  child: Text(
+                                    mode.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      height: 1.15,
+                                      fontWeight: mode == value
+                                          ? FontWeight.w600
+                                          : FontWeight.w400,
+                                      color: mode == value
+                                          ? scheme.primary
+                                          : scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

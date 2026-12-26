@@ -1637,7 +1637,7 @@ class _GroupedCourseCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final palette = CoursePalette.of(course.name);
+    final palette = CoursePalette.ofContext(context, course.name);
     final weekSummary = course.weekSummary;
 
     final metaParts = <String>[

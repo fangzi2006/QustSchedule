@@ -86,6 +86,22 @@ const List<BoxShadow> _kElevatedDisabledShadows = <BoxShadow>[
   ),
 ];
 
+const List<BoxShadow> _kDarkElevatedEnabledShadows = <BoxShadow>[
+  BoxShadow(
+    color: Color.fromRGBO(0, 0, 0, 0.24),
+    blurRadius: _kElevatedShadowBlurRadius,
+    offset: _kElevatedShadowOffset,
+  ),
+];
+
+const List<BoxShadow> _kDarkElevatedDisabledShadows = <BoxShadow>[
+  BoxShadow(
+    color: Color.fromRGBO(0, 0, 0, 0.10),
+    blurRadius: _kElevatedShadowBlurRadius,
+    offset: _kElevatedShadowOffset,
+  ),
+];
+
 class TactileSurfaceButton extends StatefulWidget {
   const TactileSurfaceButton({
     super.key,
@@ -888,9 +904,10 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
         ? (_morphOpacityAnim ??= MutableDoubleAnimation(1.0))
         : null;
 
+    final isDark = scheme.brightness == Brightness.dark;
     if (coordinator != null) {
-      // 处于 TactileSurfaceScope 内时，将阴影、纯白填充与前景统一交给外层四层合绘：
-      // 1) 避免相邻按钮的模糊阴影压在彼此白底上造成视觉分层；
+      // 处于 TactileSurfaceScope 内时，将阴影、纯白/深灰填充与前景统一交给外层四层合绘：
+      // 1) 避免相邻按钮的模糊阴影压在彼此底面上造成视觉分层；
       // 2) 直接把 morphOpacityAnim 交给 Slot 监听，菜单隐退期间 0 rebuild 且不包裹
       //    FadeTransition（避免 RenderAnimatedOpacity 动态 isRepaintBoundary 引起前景偏移）。
       content = _TactileSurfaceSlotWidget(
@@ -898,6 +915,7 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
         borderRadius: radius,
         textDirection: Directionality.maybeOf(context) ?? TextDirection.ltr,
         surfaceColor: scheme.surfaceContainerLowest,
+        isDark: isDark,
         interactive: _interactive,
         morphOpacityListenable: morphOpacityAnim,
         child: content,
@@ -909,9 +927,13 @@ class _TactileSurfaceButtonState extends State<TactileSurfaceButton>
           decoration = BoxDecoration(
             color: scheme.surfaceContainerLowest,
             borderRadius: radius,
-            boxShadow: _interactive
-                ? _kElevatedEnabledShadows
-                : _kElevatedDisabledShadows,
+            boxShadow: isDark
+                ? (_interactive
+                      ? _kDarkElevatedEnabledShadows
+                      : _kDarkElevatedDisabledShadows)
+                : (_interactive
+                      ? _kElevatedEnabledShadows
+                      : _kElevatedDisabledShadows),
           );
         case TactileSurfaceStyle.tinted:
           decoration = BoxDecoration(
@@ -1534,6 +1556,7 @@ class _TactileSurfaceSlotWidget extends SingleChildRenderObjectWidget {
     required this.borderRadius,
     required this.textDirection,
     required this.surfaceColor,
+    required this.isDark,
     required this.interactive,
     required this.morphOpacityListenable,
     required super.child,
@@ -1543,6 +1566,7 @@ class _TactileSurfaceSlotWidget extends SingleChildRenderObjectWidget {
   final BorderRadius borderRadius;
   final TextDirection textDirection;
   final Color surfaceColor;
+  final bool isDark;
   final bool interactive;
   final ValueListenable<double>? morphOpacityListenable;
 
@@ -1553,6 +1577,7 @@ class _TactileSurfaceSlotWidget extends SingleChildRenderObjectWidget {
       borderRadius,
       textDirection,
       surfaceColor,
+      isDark,
       interactive,
       morphOpacityListenable,
     );
@@ -1568,6 +1593,7 @@ class _TactileSurfaceSlotWidget extends SingleChildRenderObjectWidget {
       ..borderRadius = borderRadius
       ..textDirection = textDirection
       ..surfaceColor = surfaceColor
+      ..isDark = isDark
       ..interactive = interactive
       ..morphOpacityListenable = morphOpacityListenable;
   }
@@ -1579,6 +1605,7 @@ class _RenderTactileSurfaceSlot extends RenderProxyBox {
     this._borderRadius,
     this._textDirection,
     this._surfaceColor,
+    this._isDark,
     this._interactive,
     this._morphOpacityListenable,
   );
@@ -1608,6 +1635,13 @@ class _RenderTactileSurfaceSlot extends RenderProxyBox {
   set surfaceColor(Color value) {
     if (_surfaceColor == value) return;
     _surfaceColor = value;
+    markNeedsPaint();
+  }
+
+  bool _isDark;
+  set isDark(bool value) {
+    if (_isDark == value) return;
+    _isDark = value;
     markNeedsPaint();
   }
 
@@ -1665,7 +1699,9 @@ class _RenderTactileSurfaceSlot extends RenderProxyBox {
       _borderRadius.resolve(_textDirection).toRRect(Offset.zero & size);
 
   void paintShadows(Canvas canvas) {
-    final baseAlpha = _interactive ? 0.045 : 0.02;
+    final baseAlpha = _isDark
+        ? (_interactive ? 0.24 : 0.10)
+        : (_interactive ? 0.045 : 0.02);
     final opacity = morphOpacity;
     final paint = Paint()
       ..color = Color.fromRGBO(0, 0, 0, baseAlpha * opacity)

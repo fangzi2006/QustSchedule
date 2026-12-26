@@ -233,7 +233,10 @@ class _AppearanceSheetState extends State<_AppearanceSheet>
               painter: _SheetSurfacePainter(
                 opacity: _chromeOpacity,
                 surfaceColor: surfaceColor,
-                borderColor: scheme.outlineVariant.withValues(alpha: 0.45),
+                borderColor: scheme.outlineVariant.withValues(
+                  alpha: scheme.brightness == Brightness.dark ? 0.85 : 0.45,
+                ),
+                isDark: scheme.brightness == Brightness.dark,
               ),
             ),
           ),
@@ -688,19 +691,44 @@ class _SheetSurfacePainter extends CustomPainter {
     required this.opacity,
     required this.surfaceColor,
     required this.borderColor,
+    this.isDark = false,
   }) : super(repaint: opacity);
 
   final Animation<double> opacity;
   final Color surfaceColor;
   final Color borderColor;
+  final bool isDark;
 
   static const double _radius = 24.0;
   static const Radius _topRadius = Radius.circular(_radius);
+  static const double _darkTopShadowHeight = 14.0;
 
   @override
   void paint(Canvas canvas, Size size) {
     final alpha = opacity.value.clamp(0.0, 1.0);
     if (alpha <= 0.001 || size.isEmpty) return;
+
+    if (isDark) {
+      // 透明 barrier 下暗色外观抽屉补一道轻柔上投影，随透视态同步消隐（零 saveLayer）。
+      final shadowRect = Rect.fromLTWH(
+        0,
+        -_darkTopShadowHeight,
+        size.width,
+        _darkTopShadowHeight + _radius,
+      );
+      canvas.drawRect(
+        shadowRect,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: <Color>[
+              const Color(0x00000000),
+              Colors.black.withValues(alpha: 0.34 * alpha),
+            ],
+          ).createShader(shadowRect),
+      );
+    }
 
     final rrect = RRect.fromRectAndCorners(
       Offset.zero & size,
@@ -729,7 +757,7 @@ class _SheetSurfacePainter extends CustomPainter {
       Paint()
         ..color = borderColor.withValues(alpha: borderColor.a * alpha)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.5,
+        ..strokeWidth = isDark ? 0.8 : 0.5,
     );
   }
 
@@ -737,7 +765,8 @@ class _SheetSurfacePainter extends CustomPainter {
   bool shouldRepaint(covariant _SheetSurfacePainter oldDelegate) =>
       oldDelegate.opacity != opacity ||
       oldDelegate.surfaceColor != surfaceColor ||
-      oldDelegate.borderColor != borderColor;
+      oldDelegate.borderColor != borderColor ||
+      oldDelegate.isDark != isDark;
 }
 
 /// 滑块标题行透视底衬直绘层：透视动画期间 0 Widget rebuild。

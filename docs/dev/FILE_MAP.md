@@ -7,9 +7,9 @@
 ### 1.1 入口与主题
 | 文件 | 核心导出 | 职责 |
 |---|---|---|
-| [`lib/main.dart`](../../lib/main.dart) | `main()`, `CourseApp`, `_AppShell`, `pageForStatus()` | 根入口；并行 `loadAppVersion()`；经 `routeWrapper` 注入 `AppMenuScope`；`boot()` 前挂 `ReminderService`/`DesktopWidgetService`（仅 Android）；仅听 `routeNotifier`/`hints`；`onShow` 60s 冷却 + 600ms 延迟兜底同步 |
-| [`lib/theme/app_theme.dart`](../../lib/theme/app_theme.dart) | `AppRadius`, `AppColors`, `RouteTransitionWrapper`, `buildLightTheme()`, `AppScrollBehavior` | M3 浅色主题；5 级圆角；25 语义色；`_SlideTransitionsBuilder` (260ms/240ms + 可注入 `routeWrapper`) |
-| [`lib/theme/course_palette.dart`](../../lib/theme/course_palette.dart) | `CourseColor`, `CoursePalette` (`exam`) | 9 组浅/深课程色板与统一考试语义色；委托 `courseColorIndex()` 与 `WidgetThemeResolver.kt` 同构 |
+| [`lib/main.dart`](../../lib/main.dart) | `main()`, `CourseApp`, `_AppShell`, `pageForStatus()` | 根入口；并行 `loadAppVersion()`；监听 `themeModeNotifier` 切换浅/深/跟随系统主题并经 `_PlatformChromeSync` 同步 Android 系统栏与 Windows 标题栏；经 `routeWrapper` 注入 `AppMenuScope`；`boot()` 前挂 `ReminderService`/`DesktopWidgetService`（仅 Android）；仅听 `routeNotifier`/`hints`；`onShow` 60s 冷却 + 600ms 延迟兜底同步 |
+| [`lib/theme/app_theme.dart`](../../lib/theme/app_theme.dart) | `AppRadius`, `AppColors`, `RouteTransitionWrapper`, `buildLightTheme()`, `buildDarkTheme()`, `buildSystemUiOverlayStyle()`, `AppScrollBehavior` | M3 浅/深双主题（深色柔和炭黑 `#0F1116` + 卡片 `#1A1D24`）；5 级圆角；25 语义色（`light`/`dark`）；系统栏样式；`_SlideTransitionsBuilder` (260ms/240ms + 可注入 `routeWrapper`) |
+| [`lib/theme/course_palette.dart`](../../lib/theme/course_palette.dart) | `CourseColor`, `CoursePalette` (`exam`, `darkExam`, `ofContext`, `examOfContext`) | 9 组浅/深课程色板与浅/深考试语义色；委托 `courseColorIndex()` 与 `WidgetThemeResolver.kt` 同构 |
 | [`lib/theme/zh_localizations.dart`](../../lib/theme/zh_localizations.dart) | `kZhLocalizationsDelegates`, `ZhMaterialLocalizations`, `ZhCupertinoLocalizations` | 轻量简体中文 Material/Cupertino 本地化代理（替代 `flutter_localizations` 119 语种表，首帧同步） |
 
 ### 1.2 状态控制器 (`lib/src/app_model.dart`, `lib/src/state/`)
@@ -21,7 +21,7 @@
 | [`lib/src/state/schedule_overlay_controller.dart`](../../lib/src/state/schedule_overlay_controller.dart) | `ScheduleOverlayController` | 按 `(accountKey, termId)` 分桶的用户变更层控制器（空 `termId` 拦截、失败回滚与 `onStorageError` 告警） |
 | [`lib/src/state/academic_controller.dart`](../../lib/src/state/academic_controller.dart) | `AcademicController` | `academic`：考试/成绩/记忆化 `gradeStats`/未评教/`_academicLoadSeq`/单向 `syncScheduleContext` & `setSessionBlocked` & `fetchedTermsNotifier`/静默差量 |
 | [`lib/src/state/term_schedule_controller.dart`](../../lib/src/state/term_schedule_controller.dart) | `TermScheduleController` | `termSchedule`：其他学期只读课表查询（历史/当前/未来学期、当前学期零网秒显、按 `termId` 分桶缓存、`_loadSeq` 防串台、与主课表严格隔离） |
-| [`lib/src/state/preferences_controller.dart`](../../lib/src/state/preferences_controller.dart) | `PreferencesController` | `prefsNotifier` + `appearanceNotifier` + `showExamsInScheduleNotifier`：`Preferences`、`activeSections` 缓存 + `timetableVersion`、旧调课一次性只读迁移、`setShow*` 单次外观通知、滑块 300ms 草稿（`dispose()` 清理不落盘）、`preferencesLoaded` 门控 |
+| [`lib/src/state/preferences_controller.dart`](../../lib/src/state/preferences_controller.dart) | `PreferencesController` | `prefsNotifier` + `appearanceNotifier` + `showExamsInScheduleNotifier` + `themeModeNotifier`：`Preferences`、`activeSections` 缓存 + `timetableVersion`、旧调课一次性只读迁移、`setShow*` 单次外观通知、`setThemeMode` 独立主题通知、滑块 300ms 草稿（`dispose()` 清理不落盘）、`preferencesLoaded` 门控 |
 | [`lib/src/state/hint_notice_controller.dart`](../../lib/src/state/hint_notice_controller.dart) | `HintNoticeController`, `HintScope` | `hints`：三通道气泡 (`global`/`schedule`/`academic`)、存储告警与统一 `humanizeError`/`describeError`/`isReloginRequired` |
 
 ### 1.3 服务、领域模型与原生桥接 (`lib/src/`)
@@ -46,7 +46,7 @@
 | [`lib/src/background_isolate_stub.dart`](../../lib/src/background_isolate_stub.dart) | `runIsolateComputation()` | 非 VM 环境 `Future.microtask` 降级 |
 | [`lib/src/safe_json_file.dart`](../../lib/src/safe_json_file.dart) | `SafeJsonFile` (`normalizeLockKey`), `SafeJsonReadResult`, `TermJsonFileStore`, `isolateJsonDecodeThreshold` (128KB) | Windows 归一化路径串行锁 + 待写合并 + 单次 `flush` `.tmp`/`.bak` 原子自愈 + `>=128KB` Isolate 解码 + 按学期分桶读穿缓存 |
 | [`lib/src/debounced_sync_queue.dart`](../../lib/src/debounced_sync_queue.dart) | `DebouncedSyncQueue` | 通用防抖 + 单飞串行队列 + 取消屏障同步调度器（供提醒与桌面小组件共享） |
-| [`lib/src/preferences_repository.dart`](../../lib/src/preferences_repository.dart) | `Preferences`, `preferencesSchema` (17), `LegacyRescheduleRule`, `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance()` | `app_prefs.json` Schema 17 持久化、旧 `reschedules` 只读迁移与 `timetableRevision` |
+| [`lib/src/preferences_repository.dart`](../../lib/src/preferences_repository.dart) | `Preferences`, `AppThemeMode`, `preferencesSchema` (18), `defaultThemeMode`, `LegacyRescheduleRule`, `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance()` | `app_prefs.json` Schema 18 持久化（含 `themeMode`）、旧 `reschedules` 只读迁移与 `timetableRevision` |
 | [`lib/src/credentials_repository.dart`](../../lib/src/credentials_repository.dart) | `SecureCredentialStore` | Keystore / DPAPI 凭据加密存储 |
 | [`lib/src/session_repository.dart`](../../lib/src/session_repository.dart) | `SessionRepository`, `File/InMemory/LateSessionRepository` | `zf-session.json` Cookie 快照持久化 |
 | [`lib/src/app_version.dart`](../../lib/src/app_version.dart) | `appVersion`, `appVersionFull`, `loadAppVersion()` | 异步解析 `pubspec.yaml` 版本号 |
@@ -57,6 +57,7 @@
 | [`lib/src/widget_planner.dart`](../../lib/src/widget_planner.dart) | `WidgetTimelineItem`, `WidgetDayPlan`, `WidgetUpcomingExam`, `WidgetWeekBlock`, `WidgetWeekPlan`, `WidgetSnapshot`, `buildWidgetSnapshot()`, `buildSignedOutWidgetSnapshot()` | 14 天日程/30 天考试/2~3 周网格快照与指纹 |
 | [`lib/src/widget_gateway.dart`](../../lib/src/widget_gateway.dart) | `DesktopWidgetGateway`, `MethodChannelDesktopWidgetGateway` | `qustschedule/widget` 通道网关与实例计数监听 |
 | [`lib/src/widget_service.dart`](../../lib/src/widget_service.dart) | `WidgetSnapshotInput`, `DesktopWidgetService` | 300ms 防抖 + 单飞队列同步原生小组件与 `livePinnedCounts` |
+| [`lib/src/window_theme_gateway.dart`](../../lib/src/window_theme_gateway.dart) | `WindowThemeGateway`, `MethodChannelWindowThemeGateway` | `com.fangzi.qustschedule/window_theme` 通道网关（Windows 标题栏浅/深色动态同步） |
 
 ### 1.4 应用内更新（新版本） (`lib/src/updater/`，6 文件)
 | 文件 | 核心导出 | 职责 |
@@ -93,7 +94,7 @@
 | [`lib/pages/academic_page.dart`](../../lib/pages/academic_page.dart) | `AcademicPage`, `formatExamTimeLabel()`, `sortAcademicExams()` | 学业概览（`SliverList.builder`、考试倒计时、GPA、成绩列表） |
 | [`lib/pages/appearance_sheet.dart`](../../lib/pages/appearance_sheet.dart) | `showAppearanceSheet()` | 外观调节抽屉（格高/字号/字段开关） |
 | [`lib/pages/reschedule_page.dart`](../../lib/pages/reschedule_page.dart) | `ReschedulePage` | 按日期调课管理 |
-| [`lib/pages/settings_page.dart`](../../lib/pages/settings_page.dart) | `SettingsPage` | 账号、课表作息、条件导入 Android 专属设置区、关于与更新 |
+| [`lib/pages/settings_page.dart`](../../lib/pages/settings_page.dart) | `SettingsPage` | 课表作息、外观主题模式（跟随系统/浅色/深色）、条件导入 Android 专属设置区、账号、关于与更新 |
 | [`lib/pages/android_settings_section.dart`](../../lib/pages/android_settings_section.dart) | `buildAndroidSettingsSection()` | Android 专属设置卡片（课程提醒/桌面小组件入口与电池/闹钟/自启动权限检查，通过 `if (qust.no_android_ui)` 条件导入在 Windows 剥离） |
 | [`lib/pages/android_settings_section_stub.dart`](../../lib/pages/android_settings_section_stub.dart) | `buildAndroidSettingsSection()` | 桌面端空桩实现（`--dart-define=qust.no_android_ui=true` 静态裁除 Android 专属 UI） |
 | [`lib/pages/timetable_list_page.dart`](../../lib/pages/timetable_list_page.dart) | `TimetableListPage` | 多套作息表管理与快捷生成 |
@@ -178,7 +179,7 @@
 | 文件 | 职责 |
 |---|---|
 | [`windows/runner/main.cpp`](../../windows/runner/main.cpp) | `SingleInstance` 互斥锁、旧窗口唤醒置顶与 `show_command` 透传（纯 ASCII，标题 `\uXXXX`） |
-| [`windows/runner/flutter_window.cpp`](../../windows/runner/flutter_window.cpp), [`windows/runner/flutter_window.h`](../../windows/runner/flutter_window.h), [`windows/runner/win32_window.cpp`](../../windows/runner/win32_window.cpp), [`windows/runner/win32_window.h`](../../windows/runner/win32_window.h) | Flutter 宿主、活动屏工作区居中、DPI 感知、最小 `360×520`、Q7=A 锁定 `#F6F7F9` 浅色标题栏与两段首帧防闪（纯 ASCII） |
+| [`windows/runner/flutter_window.cpp`](../../windows/runner/flutter_window.cpp), [`windows/runner/flutter_window.h`](../../windows/runner/flutter_window.h), [`windows/runner/win32_window.cpp`](../../windows/runner/win32_window.cpp), [`windows/runner/win32_window.h`](../../windows/runner/win32_window.h) | Flutter 宿主、活动屏工作区居中、DPI 感知、最小 `360×520`、冷启动读系统暗色 + `com.fangzi.qustschedule/window_theme` 动态同步 `#F6F7F9`/`#0F1116` 标题栏与首帧防闪（纯 ASCII） |
 | [`windows/runner/utils.cpp`](../../windows/runner/utils.cpp), [`windows/runner/utils.h`](../../windows/runner/utils.h), [`windows/runner/resource.h`](../../windows/runner/resource.h) | UTF-16/UTF-8 转换、控制台 `stdout`/`stderr` 重定向与 Win32 资源 ID（纯 ASCII） |
 | [`windows/runner/Runner.rc`](../../windows/runner/Runner.rc) | 版本与图标资源（**无 BOM UTF-8 + `#pragma code_page(65001)`**） |
 | [`windows/runner/CMakeLists.txt`](../../windows/runner/CMakeLists.txt), [`windows/runner/runner.exe.manifest`](../../windows/runner/runner.exe.manifest), [`windows/runner/resources/app_icon.ico`](../../windows/runner/resources/app_icon.ico) | CMake 构建、DPI/OS 清单与图标 |

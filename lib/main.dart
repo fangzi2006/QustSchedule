@@ -16,6 +16,7 @@ import 'package:flutter/foundation.dart'
         TargetPlatform,
         defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 
 import 'pages/captcha_page.dart';
 import 'pages/debug_page.dart';
@@ -24,8 +25,10 @@ import 'pages/login_page.dart';
 import 'src/app_model.dart';
 import 'src/app_version.dart';
 import 'src/diagnostics/diagnostic_models.dart';
+import 'src/preferences_repository.dart' show AppThemeMode, defaultThemeMode;
 import 'src/reminder_service.dart';
 import 'src/widget_service.dart';
+import 'src/window_theme_gateway.dart';
 import 'theme/app_theme.dart';
 import 'theme/zh_localizations.dart';
 import 'widgets/app_menu.dart' show AppMenuScope;
@@ -43,37 +46,138 @@ void main() {
   runApp(const CourseApp());
 }
 
-class CourseApp extends StatelessWidget {
+ThemeMode _flutterThemeMode(AppThemeMode mode) => switch (mode) {
+  AppThemeMode.system => ThemeMode.system,
+  AppThemeMode.light => ThemeMode.light,
+  AppThemeMode.dark => ThemeMode.dark,
+};
+
+class CourseApp extends StatefulWidget {
   const CourseApp({super.key});
 
-  /// 缓存浅色主题实例，避免顶层重建时重复派生 ColorScheme 与 ThemeData。
+  @override
+  State<CourseApp> createState() => _CourseAppState();
+}
+
+class _CourseAppState extends State<CourseApp> {
+  /// 缓存浅色/深色主题实例，避免顶层重建时重复派生 ColorScheme 与 ThemeData。
   static final ThemeData _lightTheme = buildLightTheme(
     routeWrapper: (BuildContext context, Widget child) =>
         AppMenuScope(child: child),
   );
+  static final ThemeData _darkTheme = buildDarkTheme(
+    routeWrapper: (BuildContext context, Widget child) =>
+        AppMenuScope(child: child),
+  );
+  static const WindowThemeGateway _windowThemeGateway =
+      MethodChannelWindowThemeGateway();
+
+  final ValueNotifier<AppThemeMode> _themeMode = ValueNotifier<AppThemeMode>(
+    defaultThemeMode,
+  );
+
+  @override
+  void dispose() {
+    _themeMode.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: '青科课表通',
-      debugShowCheckedModeBanner: false,
-      theme: _lightTheme,
-      // 桌面端允许鼠标/触控板拖拽（翻周、时间轮都依赖它）。
-      scrollBehavior: AppScrollBehavior(),
-      locale: const Locale('zh', 'CN'),
-      supportedLocales: const <Locale>[Locale('zh', 'CN')],
-      localizationsDelegates: kZhLocalizationsDelegates,
-      // 根级 RepaintBoundary 隔绝路由转场动画向上触发整棵应用树重绘。
-      builder: (BuildContext context, Widget? child) =>
-          RepaintBoundary(child: child ?? const SizedBox.shrink()),
-      home: const _AppShell(),
+    return ValueListenableBuilder<AppThemeMode>(
+      valueListenable: _themeMode,
+      builder: (BuildContext context, AppThemeMode mode, Widget? home) {
+        return MaterialApp(
+          title: '青科课表通',
+          debugShowCheckedModeBanner: false,
+          theme: _lightTheme,
+          darkTheme: _darkTheme,
+          themeMode: _flutterThemeMode(mode),
+          // 瞬间切换主题：避免 AnimatedTheme 180ms 逐帧 lerp 触发冷启动变色闪烁、
+          // 三页整树连帧 rebuild 及 FloatingDock / 时间轴 / 飞掠页 TextPainter 缓存雪崩。
+          themeAnimationDuration: Duration.zero,
+          // 桌面端允许鼠标/触控板拖拽（翻周、时间轮都依赖它）。
+          scrollBehavior: AppScrollBehavior(),
+          locale: const Locale('zh', 'CN'),
+          supportedLocales: const <Locale>[Locale('zh', 'CN')],
+          localizationsDelegates: kZhLocalizationsDelegates,
+          // 根级 RepaintBoundary 隔绝路由转场动画向上触发整棵应用树重绘，
+          // 并按当前实际亮度同步 Android 系统栏与 Windows 标题栏。
+          builder: (BuildContext context, Widget? child) => _PlatformChromeSync(
+            followSystem: mode == AppThemeMode.system,
+            gateway: _windowThemeGateway,
+            child: RepaintBoundary(child: child ?? const SizedBox.shrink()),
+          ),
+          home: home,
+        );
+      },
+      child: _AppShell(themeModeNotifier: _themeMode),
+    );
+  }
+}
+
+/// 按当前生效的主题亮度同步 Android 状态栏/导航栏图标与 Windows 标题栏。
+class _PlatformChromeSync extends StatefulWidget {
+  const _PlatformChromeSync({
+    required this.followSystem,
+    required this.gateway,
+    required this.child,
+  });
+
+  final bool followSystem;
+  final WindowThemeGateway gateway;
+  final Widget child;
+
+  @override
+  State<_PlatformChromeSync> createState() => _PlatformChromeSyncState();
+}
+
+class _PlatformChromeSyncState extends State<_PlatformChromeSync> {
+  Brightness? _lastBrightness;
+  bool? _lastFollowSystem;
+
+  void _syncWindowChrome(Brightness brightness) {
+    if (_lastBrightness == brightness &&
+        _lastFollowSystem == widget.followSystem) {
+      return;
+    }
+    _lastBrightness = brightness;
+    _lastFollowSystem = widget.followSystem;
+    unawaited(
+      widget.gateway.setDarkMode(
+        isDark: brightness == Brightness.dark,
+        followSystem: widget.followSystem,
+      ),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncWindowChrome(Theme.of(context).brightness);
+  }
+
+  @override
+  void didUpdateWidget(covariant _PlatformChromeSync oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncWindowChrome(Theme.of(context).brightness);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final brightness = Theme.of(context).brightness;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: buildSystemUiOverlayStyle(brightness),
+      child: widget.child,
     );
   }
 }
 
 /// 按状态切换「登录 / 验证码 / 三页外壳」。
 class _AppShell extends StatefulWidget {
-  const _AppShell();
+  const _AppShell({required this.themeModeNotifier});
+
+  final ValueNotifier<AppThemeMode> themeModeNotifier;
 
   @override
   State<_AppShell> createState() => _AppShellState();
@@ -126,6 +230,13 @@ class _AppShellState extends State<_AppShell> {
         : null;
     // 冷启动已由 boot() 触发错峰初次同步，标记当前时刻避免 600ms 后 onResume 重复强刷。
     _lastForegroundForceSyncAt = DateTime.now();
+    _model.prefs.themeModeNotifier.addListener(_onThemeModeChanged);
+    if (widget.themeModeNotifier.value !=
+        _model.prefs.themeModeNotifier.value) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _onThemeModeChanged();
+      });
+    }
     _model.hints.addListener(_onModelChanged);
     _model.routeNotifier.addListener(_onModelChanged);
     unawaited(_model.boot());
@@ -136,6 +247,10 @@ class _AppShellState extends State<_AppShell> {
       onHide: _onHide,
       onDetach: () => unawaited(_model.diagnostics.flushIfDirty()),
     );
+  }
+
+  void _onThemeModeChanged() {
+    widget.themeModeNotifier.value = _model.prefs.themeModeNotifier.value;
   }
 
   void _onModelChanged() {
@@ -279,6 +394,7 @@ class _AppShellState extends State<_AppShell> {
     _restoreErrorHooks();
     _cancelForegroundSyncTimer();
     _lifecycle.dispose();
+    _model.prefs.themeModeNotifier.removeListener(_onThemeModeChanged);
     _model.hints.removeListener(_onModelChanged);
     _model.routeNotifier.removeListener(_onModelChanged);
     // 先停编排（它监听 model），再销毁 model。

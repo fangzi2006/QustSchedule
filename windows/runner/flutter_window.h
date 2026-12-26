@@ -2,7 +2,9 @@
 #define RUNNER_FLUTTER_WINDOW_H_
 
 #include <flutter/dart_project.h>
+#include <flutter/encodable_value.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
 
@@ -24,12 +26,15 @@ class FlutterWindow : public Win32Window {
 
  private:
   void ShowWindowOnce();
+  void RegisterWindowThemeChannel();
 
   // The project to run.
   flutter::DartProject project_;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      window_theme_channel_;
 
   bool window_shown_ = false;
   std::shared_ptr<bool> callback_alive_ = std::make_shared<bool>(true);

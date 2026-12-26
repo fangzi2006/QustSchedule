@@ -1052,7 +1052,9 @@ class _PreviewStageHeaderDelegate extends SliverPersistentHeaderDelegate {
                                   border: Border.all(
                                     color: wallpaper == wp
                                         ? scheme.primary
-                                        : Colors.black12,
+                                        : scheme.outlineVariant.withValues(
+                                            alpha: 0.65,
+                                          ),
                                     width: wallpaper == wp ? 2 : 1,
                                   ),
                                 ),

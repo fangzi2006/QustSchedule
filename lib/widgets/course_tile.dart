@@ -39,6 +39,7 @@ class CourseBlockStyleSpec {
     required this.detailBaseStyle,
     required this.titleLayoutStyle,
     required this.detailLayoutStyle,
+    required this.brightness,
     required this.surfaceContainerLowest,
     required this.warningStrong,
     required this.conflictBadge,
@@ -85,6 +86,7 @@ class CourseBlockStyleSpec {
       detailBaseStyle: detailBaseStyle,
       titleLayoutStyle: titleLayoutStyle,
       detailLayoutStyle: detailLayoutStyle,
+      brightness: scheme.brightness,
       surfaceContainerLowest: scheme.surfaceContainerLowest,
       warningStrong: appColors.warningStrong,
       conflictBadge: appColors.conflictBadge,
@@ -101,6 +103,7 @@ class CourseBlockStyleSpec {
   final TextStyle detailBaseStyle;
   final TextStyle titleLayoutStyle;
   final TextStyle detailLayoutStyle;
+  final Brightness brightness;
   final Color surfaceContainerLowest;
   final Color warningStrong;
   final Color conflictBadge;
@@ -394,9 +397,11 @@ class CourseBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = isExam ? CoursePalette.exam : CoursePalette.of(entry.name);
     final spec =
         styleSpec ?? CourseBlockStyleSpec.of(context, textScale: textScale);
+    final color = isExam
+        ? CoursePalette.examOf(spec.brightness)
+        : CoursePalette.of(entry.name, brightness: spec.brightness);
     final effectiveTitleStyle = spec.titleBaseStyle.copyWith(
       color: color.foreground,
     );
@@ -627,11 +632,13 @@ class CourseBlock extends StatelessWidget {
           borderRadius: cardRadius,
           border: Border.all(color: borderColor, width: borderWidth),
           boxShadow: extraOverlapCount > 0
-              ? const <BoxShadow>[
+              ? <BoxShadow>[
                   BoxShadow(
-                    color: Color(0x1C000000),
+                    color: spec.brightness == Brightness.dark
+                        ? const Color(0x42000000)
+                        : const Color(0x1C000000),
                     blurRadius: 5,
-                    offset: Offset(0, 1.5),
+                    offset: const Offset(0, 1.5),
                   ),
                 ]
               : const <BoxShadow>[],

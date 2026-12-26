@@ -933,8 +933,8 @@ class _ScheduleFlybyPainter extends CustomPainter {
       if (p.top > viewportGridH || p.top + p.outerHeight < 0) continue;
       final item = p.item;
       final color = item.isExam
-          ? CoursePalette.exam
-          : CoursePalette.of(item.name);
+          ? CoursePalette.examOf(styleSpec.brightness)
+          : CoursePalette.of(item.name, brightness: styleSpec.brightness);
       final left = kScheduleTimeColumnWidth + 2 + (p.day - 1) * dayWidth;
       final rect = Rect.fromLTWH(left, p.top, cellWidth, p.outerHeight);
       final rrect = RRect.fromRectAndCorners(

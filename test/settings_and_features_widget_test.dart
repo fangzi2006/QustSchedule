@@ -807,6 +807,8 @@ void main() {
         120,
         scrollable: find.byType(Scrollable).first,
       );
+      await tester.ensureVisible(find.text('桌面小组件'));
+      await tester.pumpAndSettle();
       expect(find.text('桌面小组件'), findsOneWidget);
 
       await tester.tap(find.text('桌面小组件'));

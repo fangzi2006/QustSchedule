@@ -4,6 +4,7 @@
 #include <flutter_windows.h>
 
 #include <algorithm>
+#include <cwchar>
 
 #include "resource.h"
 
@@ -24,8 +25,9 @@ namespace {
 #endif
 
 constexpr DWORD kDwmwaUseImmersiveDarkModeBefore20H1 = 19;
-// Matches Flutter scaffoldBackgroundColor (#F6F7F9).
-constexpr COLORREF kWindowCanvasColor = RGB(0xF6, 0xF7, 0xF9);
+// Matches Flutter scaffoldBackgroundColor for light (#F6F7F9) and dark (#0F1116).
+constexpr COLORREF kLightWindowCanvasColor = RGB(0xF6, 0xF7, 0xF9);
+constexpr COLORREF kDarkWindowCanvasColor = RGB(0x0F, 0x11, 0x16);
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
@@ -112,9 +114,12 @@ WindowClassRegistrar* WindowClassRegistrar::instance_ = nullptr;
 
 const wchar_t* WindowClassRegistrar::GetWindowClass() {
   if (!class_registered_) {
-    // Match Flutter scaffoldBackgroundColor (#F6F7F9) so the window shows a
-    // clean canvas immediately while the engine and first frame initialize.
-    background_brush_ = CreateSolidBrush(kWindowCanvasColor);
+    // Match initial Flutter canvas color to OS light/dark preference so the
+    // window shows a matching backdrop while the engine initializes.
+    const COLORREF initial_canvas = Win32Window::QuerySystemUsesDarkTheme()
+                                        ? kDarkWindowCanvasColor
+                                        : kLightWindowCanvasColor;
+    background_brush_ = CreateSolidBrush(initial_canvas);
     WNDCLASS window_class{};
     window_class.hCursor = LoadCursor(nullptr, IDC_ARROW);
     window_class.lpszClassName = kWindowClassName;
@@ -192,6 +197,15 @@ bool Win32Window::Create(const std::wstring& title,
     }
   }
 
+  if (light_bg_brush_ == nullptr) {
+    light_bg_brush_ = ::CreateSolidBrush(kLightWindowCanvasColor);
+  }
+  if (dark_bg_brush_ == nullptr) {
+    dark_bg_brush_ = ::CreateSolidBrush(kDarkWindowCanvasColor);
+  }
+  use_dark_title_bar_ = QuerySystemUsesDarkTheme();
+  follow_system_theme_ = true;
+
   HWND window = CreateWindow(window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
                              x, y, window_width, window_height, nullptr,
                              nullptr, GetModuleHandle(nullptr), this);
@@ -200,7 +214,7 @@ bool Win32Window::Create(const std::wstring& title,
     return false;
   }
 
-  ApplyLightTitleBar(window);
+  ApplyTitleBarTheme(window, use_dark_title_bar_);
 
   return OnCreate();
 }
@@ -296,13 +310,55 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
     }
 
+    case WM_ERASEBKGND: {
+      HDC hdc = reinterpret_cast<HDC>(wparam);
+      HBRUSH brush = use_dark_title_bar_ ? dark_bg_brush_ : light_bg_brush_;
+      if (hdc != nullptr && brush != nullptr) {
+        RECT rect{};
+        if (::GetClientRect(hwnd, &rect)) {
+          ::FillRect(hdc, &rect, brush);
+          return 1;
+        }
+      }
+      break;
+    }
+
     case WM_DWMCOLORIZATIONCOLORCHANGED:
-      ApplyLightTitleBar(hwnd);
+      ApplyTitleBarTheme(hwnd, use_dark_title_bar_);
       return 0;
 
-    case WM_THEMECHANGED:
-      ApplyLightTitleBar(hwnd);
+    case WM_SETTINGCHANGE: {
+      if (follow_system_theme_) {
+        const auto* setting_name = reinterpret_cast<const wchar_t*>(lparam);
+        if (setting_name == nullptr ||
+            std::wcscmp(setting_name, L"ImmersiveColorSet") == 0) {
+          const bool next_dark = QuerySystemUsesDarkTheme();
+          const bool changed = next_dark != use_dark_title_bar_;
+          use_dark_title_bar_ = next_dark;
+          ApplyTitleBarTheme(hwnd, use_dark_title_bar_);
+          if (changed && ::IsWindowVisible(hwnd)) {
+            ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                               SWP_NOACTIVATE | SWP_FRAMECHANGED);
+          }
+        }
+      }
       break;
+    }
+
+    case WM_THEMECHANGED: {
+      const bool prev_dark = use_dark_title_bar_;
+      if (follow_system_theme_) {
+        use_dark_title_bar_ = QuerySystemUsesDarkTheme();
+      }
+      ApplyTitleBarTheme(hwnd, use_dark_title_bar_);
+      if (prev_dark != use_dark_title_bar_ && ::IsWindowVisible(hwnd)) {
+        ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                           SWP_NOACTIVATE | SWP_FRAMECHANGED);
+      }
+      break;
+    }
   }
 
   return DefWindowProc(hwnd, message, wparam, lparam);
@@ -315,6 +371,14 @@ void Win32Window::Destroy() {
   if (window_handle_) {
     DestroyWindow(window_handle_);
     window_handle_ = nullptr;
+  }
+  if (light_bg_brush_ != nullptr) {
+    ::DeleteObject(light_bg_brush_);
+    light_bg_brush_ = nullptr;
+  }
+  if (dark_bg_brush_ != nullptr) {
+    ::DeleteObject(dark_bg_brush_);
+    dark_bg_brush_ = nullptr;
   }
   if (g_active_window_count == 0) {
     WindowClassRegistrar::GetInstance()->UnregisterWindowClass();
@@ -366,7 +430,35 @@ void Win32Window::OnDestroy() {
   // No-op; provided for subclasses.
 }
 
-void Win32Window::ApplyLightTitleBar(HWND const window) {
+void Win32Window::SetTitleBarTheme(bool dark, bool follow_system) {
+  const bool changed = use_dark_title_bar_ != dark;
+  use_dark_title_bar_ = dark;
+  follow_system_theme_ = follow_system;
+  if (window_handle_ != nullptr) {
+    ApplyTitleBarTheme(window_handle_, use_dark_title_bar_);
+    if (changed && ::IsWindowVisible(window_handle_)) {
+      ::SetWindowPos(window_handle_, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                         SWP_FRAMECHANGED);
+    }
+  }
+}
+
+bool Win32Window::QuerySystemUsesDarkTheme() {
+  DWORD apps_use_light_theme = 1;
+  DWORD data_size = sizeof(apps_use_light_theme);
+  const LONG status = ::RegGetValueW(
+      HKEY_CURRENT_USER,
+      L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+      L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &apps_use_light_theme,
+      &data_size);
+  if (status != ERROR_SUCCESS) {
+    return false;
+  }
+  return apps_use_light_theme == 0;
+}
+
+void Win32Window::ApplyTitleBarTheme(HWND const window, bool dark) {
   if (window == nullptr) {
     return;
   }
@@ -383,9 +475,9 @@ void Win32Window::ApplyLightTitleBar(HWND const window) {
     return;
   }
 
-  // Q7=A: Lock the title bar to light mode matching #F6F7F9 page canvas so
-  // dark system themes never create a dark-bar / light-page split.
-  const BOOL enable_dark_mode = FALSE;
+  // Sync immersive dark frame and caption tint with Flutter's active brightness
+  // (#F6F7F9 light / #0F1116 dark).
+  const BOOL enable_dark_mode = dark ? TRUE : FALSE;
   if (FAILED(::DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
                                      &enable_dark_mode,
                                      sizeof(enable_dark_mode)))) {
@@ -393,9 +485,10 @@ void Win32Window::ApplyLightTitleBar(HWND const window) {
                             &enable_dark_mode, sizeof(enable_dark_mode));
   }
 
-  // On Windows 11 (22000+), also tint the caption to #F6F7F9 so the title bar
-  // blends seamlessly into the app canvas (harmless no-op on Windows 10).
-  const COLORREF caption_color = kWindowCanvasColor;
+  // On Windows 11 (22000+), also tint the caption to match the app canvas
+  // (harmless no-op on Windows 10).
+  const COLORREF caption_color =
+      dark ? kDarkWindowCanvasColor : kLightWindowCanvasColor;
   ::DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &caption_color,
                           sizeof(caption_color));
 }

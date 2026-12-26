@@ -17,9 +17,9 @@
 
 | 路径 | 核心导出 | 职责关键字 | 守护测试 |
 | :--- | :--- | :--- | :--- |
-| `lib/main.dart` | `main()`, `CourseApp`, `_AppShell`, `pageForStatus()` | 异步版本、经 `routeWrapper` 注入 `AppMenuScope`、Android 提醒/小组件挂载、`onShow` 强制同步、顶层状态路由 | `auth_and_shell_widget_test`, `rebuild_scope_test` |
-| `lib/theme/app_theme.dart` | `AppRadius`, `AppColors`, `RouteTransitionWrapper`, `buildLightTheme()`, `AppScrollBehavior`, `_SlideTransitionsBuilder`, `_ContinuousCurveAnimation`, `_EdgeShadowPainter`, `_RouteScrimPainter` | 5 级圆角、25 语义色、M3 浅色、全指针拖拽、260/240ms 全宽滑动转场（可注入 `routeWrapper`） | `page_transition_test`, `ui_components_widget_test` |
-| `lib/theme/course_palette.dart` | `CourseColor`, `CoursePalette` | 9 组浅/深色板；`indexOf(courseName)` 委托 `courseColorIndex()` (`stable_hash.dart`) 与原生小组件同构 | `schedule_grid_widget_test`, `widget_settings_page_test`, `stable_hash_test` |
+| `lib/main.dart` | `main()`, `CourseApp`, `_AppShell`, `pageForStatus()` | 异步版本、听 `themeModeNotifier` 切换浅/深/跟随系统主题与 `_PlatformChromeSync` 同步系统栏/Windows 标题栏、经 `routeWrapper` 注入 `AppMenuScope`、Android 提醒/小组件挂载、`onShow` 强制同步、顶层状态路由 | `auth_and_shell_widget_test`, `rebuild_scope_test` |
+| `lib/theme/app_theme.dart` | `AppRadius`, `AppColors`, `RouteTransitionWrapper`, `buildLightTheme()`, `buildDarkTheme()`, `buildSystemUiOverlayStyle()`, `AppScrollBehavior`, `_SlideTransitionsBuilder`, `_ContinuousCurveAnimation`, `_EdgeShadowPainter`, `_RouteScrimPainter` | 5 级圆角、25 语义色（`light`/`dark`）、M3 浅/深主题（深色 `#0F1116` 画布 + `#1A1D24` 卡片）、系统栏样式、全指针拖拽、260/240ms 全宽滑动转场（可注入 `routeWrapper`） | `page_transition_test`, `ui_components_widget_test`, `auth_and_shell_widget_test` |
+| `lib/theme/course_palette.dart` | `CourseColor`, `CoursePalette` (`exam`, `darkExam`, `ofContext`, `examOfContext`) | 9 组浅/深色板与浅/深考试语义色；`indexOf(courseName)` 委托 `courseColorIndex()` (`stable_hash.dart`) 与原生小组件同构 | `schedule_grid_widget_test`, `widget_settings_page_test`, `stable_hash_test`, `auth_and_shell_widget_test` |
 | `lib/theme/zh_localizations.dart` | `kZhLocalizationsDelegates`, `ZhMaterialLocalizations`, `ZhCupertinoLocalizations` | 轻量简体中文 Material/Cupertino 本地化代理（替代 `flutter_localizations`/`intl` 119 语种表，首帧 `SynchronousFuture` 同步） | `ui_components_widget_test`, `architecture_guard_test` |
 | `lib/widgets/interaction_scope.dart` | `DockHitRegion`, `DockRegionRegistry`, `DockRegionScope`, `MenuDragHandoff`, `MenuAnchorHandle`, `PageInteractionController`, `PageInteractionScope` | Dock/按钮/菜单跨三组件显式局部契约、零全局单例、单点路由活跃与覆盖 (`routeCoveredListenable`) 门控 | `interaction_scope_test`, `dock_transition_test` |
 | `lib/widgets/floating_dock.dart` | `FloatingDockItem`, `FloatingDockMetrics`, `FloatingDock`, `FloatingDockState` | 58dp 胶囊、单 `Ticker` 五通道物理引擎、Q1=A 全圆角 `RRect` 单层透镜、`InheritedNotifier` 高度订阅、`DockHitRegion` | `dock_transition_test`, `auth_and_shell_widget_test`, `rebuild_scope_test` |
@@ -51,7 +51,7 @@
 
 ## 2. 应用入口与顶层路由（`main.dart`）
 
-- **启动**：`WidgetsFlutterBinding.ensureInitialized()` → `unawaited(loadAppVersion())`（禁 `await` 阻塞首帧，未就绪前 `appVersion == '-'`）→ `CourseApp`（缓存 `static final ThemeData _lightTheme = buildLightTheme(...)`、`scrollBehavior: AppScrollBehavior()`、`locale: Locale('zh', 'CN')`、`supportedLocales: [Locale('zh', 'CN')]`、`localizationsDelegates: kZhLocalizationsDelegates`，`MaterialApp.builder` 外层包裹根级 `RepaintBoundary` 隔绝转场重绘）。
+- **启动**：`WidgetsFlutterBinding.ensureInitialized()` → `unawaited(loadAppVersion())`（禁 `await` 阻塞首帧，未就绪前 `appVersion == '-'`）→ `CourseApp`（`StatefulWidget` 仅持轻量 `_themeMode` 并由 `_AppShell` 镜像 `_model.prefs.themeModeNotifier`；缓存 `static final ThemeData _lightTheme = buildLightTheme(...)` / `_darkTheme = buildDarkTheme(...)`、`themeAnimationDuration: Duration.zero` 防逐帧 lerp 缓存雪崩与冷启动变色、`scrollBehavior: AppScrollBehavior()`、`locale: Locale('zh', 'CN')`、`supportedLocales: [Locale('zh', 'CN')]`、`localizationsDelegates: kZhLocalizationsDelegates`，`MaterialApp.builder` 外层包裹 `_PlatformChromeSync`（同步 `AnnotatedRegion<SystemUiOverlayStyle>` 与 Windows `WindowThemeGateway`）与根级 `RepaintBoundary` 隔绝转场重绘）。
 - **`_AppShellState` 生命周期**：
   - `initState`（先挂监听再 `boot`）：① 仅 `TargetPlatform.android` 创建错峰防抖的 `ReminderService(debounce: 600ms)` 与 `DesktopWidgetService(debounce: 1100ms)`（桌面为 `null`），并初始化 `_lastForegroundForceSyncAt = DateTime.now()` 防止冷启动 `onResume` 重复强刷；② 订阅 `_model.hints` 与 `_model.routeNotifier` (`_onModelChanged`)；③ `_model.boot()`；④ `AppLifecycleListener(onShow: _onShown)`。
   - `_onShown()` / 生命周期：`onShow` 调 `await _model.onAppShown()`；`onResume`（或已处 `resumed`）且满足 60s 同日冷却（`_foregroundForceSyncCooldown`）或跨天后，经 `_foregroundSyncTimer` 延迟 `600ms` 触发 `_reminders?.syncNow(force: true)` 与 `_desktopWidgets?.syncNow(force: true)`；进入 `onInactive` / `onHide` 立即 `_cancelForegroundSyncTimer()` 取消未触发定时器，杜绝退回桌面动画中途强刷。
@@ -85,27 +85,24 @@
 
 > 同心圆角：菜单外框 `20dp` - 内边距 `6dp` = `_kMenuPillRadius = 14.0`；顶栏 `36×36` 圆按钮半径 `18.0`。
 
-### 3.2 `AppColors` 语义色令牌全表（25 项，`AppColors.of(context)` 无扩展回退 `AppColors.light`）
+### 3.2 `AppColors` 语义色令牌全表（25 项，`AppColors.of(context)` 无扩展按亮度回退 `light`/`dark`）
 
-| 令牌 | 色值 | 语义 | 令牌 | 色值 | 语义 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `success` | `0xFF2E7D32` | 成功/已登录/正常权限/代理 `<600ms` 前景 | `conflictCardBg` | `0xFFFFE9A8` | 调课抽屉「未显示」标签底 |
-| `successContainer` | `0xFFE8F5E9` | 代理 `<600ms` 背景 Chip | `conflictDot` | `0xFFE6A700` | 表头冲突黄点 `5×5` / 警告图标 |
-| `warning` | `0xFFB26A00` | 未知权限 (`ok==null`) / 调试 4xx 警告 | `conflictBadge` | `0xFFE53935` | 课块左上冲突红点 `6×6`+`1dp`白边 (`'course-conflict-badge'`) |
-| `warningStrong` | `0xFFE65100` | 代理 `600..1499ms` 前景 | `examOngoingBg` | `0xFFFF9800` | `NextExamHeroCard`「正在进行」底 |
-| `warningChipBg` | `0xFFFFF3E0` | 代理 `600..1499ms` 背景 Chip | `examUrgentBg` | `0xFFFF5252` | `NextExamHeroCard`「今天考试」底 |
-| `warningBannerBg` | `0x26FFC107` | 学业「评教尚未完成」卡底 | `examTomorrowBg` | `0xFFFFAB40` | `NextExamHeroCard`「明天考试」底 |
-| `warningBannerBorder` | `0x66FFA000` | 学业「评教尚未完成」卡描边 | `onExamAccentBadge` | `Colors.white` | 上述三紧急考试徽章文字 |
-| `onWarningBanner` | `0xFFFF6F00` | 学业「评教尚未完成」图标/文字 | `categoryAdd` | `0xFF2E7D32` | `ChangelogCategoryBadge`「新增」 |
-| `danger` | `0xFFC62828` | 代理不可用/`>=1500ms` 前景 | `categoryImprove` | `0xFF1976D2` | `ChangelogCategoryBadge`「优化」 |
-| `dangerContainer` | `0xFFFFEBEE` | 代理不可用/`>=1500ms` 背景 Chip | `categoryFix` | `0xFFE65100` | `ChangelogCategoryBadge`「修复」 |
-| `scoreExcellent` | `0xFF009688` | 学业优秀成绩 (`>=90` 或 `'优秀'`) | `categoryNote` | `0xFF7B1FA2` | `ChangelogCategoryBadge`「碎碎念」 |
-| `gridLine` | `0xFFE4E6EB` | 课表网格线 (`_GridPainter`) | `captchaSurface` | `Colors.white` | 验证码固定浅底画布 |
-| `timeAxisText` | `0xFF8C929B` | 课表左侧时间轴起止时刻小字 | | | |
+| 令牌 | 浅色 (`light`) | 深色 (`dark`) | 语义 |
+| :--- | :--- | :--- | :--- |
+| `success` / `successContainer` | `0xFF2E7D32` / `0xFFE8F5E9` | `0xFF66BB6A` / `0xFF1A3322` | 成功/已登录/正常权限/代理 `<600ms` 前景与背景 Chip |
+| `warning` / `warningStrong` / `warningChipBg` | `0xFFB26A00` / `0xFFE65100` / `0xFFFFF3E0` | `0xFFFFB74D` / `0xFFFFA726` / `0xFF3A2812` | 未知权限 / 4xx / 代理 `600..1499ms` |
+| `warningBannerBg` / `warningBannerBorder` / `onWarningBanner` | `0x26FFC107` / `0x66FFA000` / `0xFFFF6F00` | `0x24FFB300` / `0x59FFB300` / `0xFFFFCA62` | 学业「评教尚未完成」与警告横幅 |
+| `danger` / `dangerContainer` | `0xFFC62828` / `0xFFFFEBEE` | `0xFFEF7A7A` / `0xFF3B1B1E` | 代理不可用/`>=1500ms` 前景与背景 Chip |
+| `scoreExcellent` | `0xFF009688` | `0xFF4DB6AC` | 学业优秀成绩 (`>=90` 或 `'优秀'`) |
+| `gridLine` / `timeAxisText` | `0xFFE4E6EB` / `0xFF8C929B` | `0xFF232732` / `0xFF7B8394` | 课表网格线与左侧时间轴起止时刻小字 |
+| `conflictCardBg` / `conflictDot` / `conflictBadge` | `0xFFFFE9A8` / `0xFFE6A700` / `0xFFE53935` | `0xFF3E3114` / `0xFFF5BC33` / `0xFFEF5350` | 冲突提示底、黄点与课块左上冲突红点 (`'course-conflict-badge'`) |
+| `examOngoingBg` / `examUrgentBg` / `examTomorrowBg` / `onExamAccentBadge` | `0xFFFF9800` / `0xFFFF5252` / `0xFFFFAB40` / `Colors.white` | `0xFFE67E00` / `0xFFD93838` / `0xFFCC7A14` / `Colors.white` | `NextExamHeroCard` 正在进行/今天/明天考试紧急徽章 |
+| `categoryAdd` / `Improve` / `Fix` / `Note` | `0xFF2E7D32` / `0xFF1976D2` / `0xFFE65100` / `0xFF7B1FA2` | `0xFF66BB6A` / `0xFF64B5F6` / `0xFFFFA726` / `0xFFCE93D8` | `ChangelogCategoryBadge` 新增/优化/修复/碎碎念 |
+| `captchaSurface` | `Colors.white` | `Colors.white` | 验证码固定纯白画布（深色下保可读性） |
 
 ### 3.3 `CoursePalette` 色板与 FNV-1a 哈希
 - `indexOf(courseName)`：委托 [`lib/src/stable_hash.dart`](../../../lib/src/stable_hash.dart) `courseColorIndex(courseName, colorCount: colors.length)`（空串返 `0`；否则 `hash = 2166136261`，遍历 `codeUnits` 执行 `hash = (hash ^ unit) * 16777619 & 0x7fffffff`，返回 `hash % 9`，与 Android 原生小组件同构）。
-- `CourseColor.border` 恒为 `foreground.withValues(alpha: 0.18)`。
+- `CourseColor.border` 恒为 `foreground.withValues(alpha: 0.18)`；`CoursePalette.of(name, brightness:)` / `ofContext(context, name)` 与 `examOf(brightness)` / `examOfContext(context)`（浅 `exam`: `0xFFFFF1E6`/`0xFF9A3412`，深 `darkExam`: `0xFF3E2914`/`0xFFFFC175`）按亮度自动取色。
 
 | # | 色相 | `colors[i]` (`bg` / `fg`) | `darkColors[i]` (`bg` / `fg`) | # | 色相 | `colors[i]` (`bg` / `fg`) | `darkColors[i]` (`bg` / `fg`) |
 | :---: | :---: | :--- | :--- | :---: | :---: | :--- | :--- |
@@ -115,15 +112,15 @@
 | `3` | 琥珀 | `0xFFFAEEDA` / `0xFF633806` | `0xFF332613` / `0xFFF3C87D` | `8` | 灰 | `0xFFF1EFE8` / `0xFF444441` | `0xFF272624` / `0xFFD0CEC6` |
 | `4` | 珊瑚 | `0xFFFAECE7` / `0xFF712B13` | `0xFF352019` / `0xFFF5B7A3` | | | | |
 
-### 3.4 M3 浅色主题、`AppScrollBehavior` 与 `_SlideTransitionsBuilder`
-- **基础主题**：`_seed = 0xFF3F5AA6`、`_canvas = 0xFFF6F7F9`、`surfaceContainerLowest = Colors.white`、`splashFactory = NoSplash.splashFactory`、`CardThemeData.clipBehavior = Clip.antiAlias`（纯展示长列表如 `ChangelogPage` 单卡显式 `Clip.none`）、`BottomSheetThemeData(elevation: 0, modalElevation: 0, clipBehavior: Clip.none)`。
+### 3.4 M3 浅/深双主题、`AppScrollBehavior` 与 `_SlideTransitionsBuilder`
+- **基础主题**：`_seed = 0xFF3F5AA6`；浅色 `_lightCanvas = 0xFFF6F7F9`、`surfaceContainerLowest = Colors.white`；深色柔和炭黑 `_darkCanvas = 0xFF0F1116`、`surfaceContainerLowest = 0xFF1A1D24`（保持卡片/浮层高一阶浮起语义）、`surfaceContainerHigh = 0xFF252A35`、`surfaceContainerHighest = 0xFF2E3442`、`outlineVariant = 0xFF323846`；共享 `splashFactory = NoSplash.splashFactory`、`AppBarTheme.systemOverlayStyle = buildSystemUiOverlayStyle(brightness)`、`CardThemeData.clipBehavior = Clip.antiAlias`（纯展示长列表如 `ChangelogPage` 单卡显式 `Clip.none`）、`BottomSheetThemeData(elevation: 0, modalElevation: 0, clipBehavior: Clip.none)`。
 - **`AppScrollBehavior`**：放行 `touch`/`mouse`/`trackpad`/`stylus`/`invertedStylus`。
 - **`_SlideTransitionsBuilder`**（零 `Opacity`/零 `SnapshotWidget`/无离屏 `saveLayer`）：
   - 时长：正向 `260ms`、反向 `240ms`，曲线 `Cubic(0.25, 0.78, 0.35, 1.0)`（柔和起步 + 顺滑减速）。
   - 位移：新页 `Offset(1,0) -> zero`（`fullscreenDialog` 为 `(0,1) -> zero`）；旧页（含 `route.isFirst`）视差 `Offset(-0.24, 0)`（`_exitParallaxDistance = 0.24`）。
   - `_ContinuousCurveAnimation`：正反向均采用上述曲线；半途折返以 `_evaluate(raw)` 为 `_fromVisual` 重映射至 `1.0`/`0.0` 零跳变。
-  - `_EdgeShadowPainter`：左缘 `-16dp..0` 分 8 条竖带（`_shadowWidth = 16.0, _bandCount = 8`）二次递增，峰值 alpha `0.08`，末尾 `edgeFade = ((1 - p) * 6).clamp(0, 1)` 消隐。
-  - `_RouteScrimPainter`：旧页前景单矩形暗遮罩，峰值 alpha `0.06 * p`。
+  - `_EdgeShadowPainter`：左缘 `-16dp..0` 分 8 条竖带（`_shadowWidth = 16.0, _bandCount = 8`）二次递增，峰值 alpha 浅 `0.08` / 深 `0.24`，末尾 `edgeFade = ((1 - p) * 6).clamp(0, 1)` 消隐。
+  - `_RouteScrimPainter`：旧页前景单矩形暗遮罩，峰值 alpha 浅 `0.06 * p` / 深 `0.18 * p`。
   - 子树：`SlideTransition(_primaryOffset) -> SlideTransition(_secondaryOffset) -> CustomPaint(_EdgeShadowPainter) -> CustomPaint(fg: _RouteScrimPainter) -> RepaintBoundary -> (routeWrapper?.call(context, child) ?? child)`（转场期页面内容 0 重绘；`main.dart` 经 `routeWrapper` 注入路由级 `AppMenuScope` 使菜单随页滑入/退场自动收起，同时保持 `theme/` 零 `widgets/` 依赖）。
 
 ---
