@@ -1042,6 +1042,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
           'lib/src/diagnostics/file_export_gateway.dart',
           'lib/src/reminder_gateway.dart',
           'lib/src/widget_gateway.dart',
+          'lib/src/window_theme_gateway.dart',
           'lib/src/updater/app_installer.dart',
           'lib/src/updater/updater_gateway.dart',
         };
@@ -1052,7 +1053,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
           root: root,
         );
         final forbiddenUiInstantiation = RegExp(
-          r'\b(?:MethodChannel|UpdateService|ScheduleService|AcademicService|ReminderService|DesktopWidgetService|MethodChannelReminderGateway|MethodChannelDesktopWidgetGateway|MethodChannelUpdaterGateway|MethodChannelFileExportGateway)\s*\(|\bMethodChannelDesktopWidgetGateway\.livePinnedCounts\b',
+          r'\b(?:MethodChannel|UpdateService|ScheduleService|AcademicService|ReminderService|DesktopWidgetService|MethodChannelReminderGateway|MethodChannelDesktopWidgetGateway|MethodChannelUpdaterGateway|MethodChannelFileExportGateway|MethodChannelWindowThemeGateway)\s*\(|\bMethodChannelDesktopWidgetGateway\.livePinnedCounts\b',
         );
 
         final violations = <String>[];
@@ -1409,7 +1410,7 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       expect(text, contains('#pragma code_page(65001)'));
     });
 
-    test('Windows packaging, Q7=A light title bar & dead dartjni.dll exclusion hold', () {
+    test('Windows packaging, dynamic light/dark title bar & dead dartjni.dll exclusion hold', () {
       final issBytes = File('${root.path}/windows/packaging/setup.iss')
           .readAsBytesSync();
       final issText = utf8.decode(issBytes.sublist(3));
@@ -1422,8 +1423,20 @@ const rawFake = r"import 'package:flutter/widgets.dart'; UpdateService();";
       expect(cmake, contains('dartjni'));
 
       final win32WindowCpp = readRel('windows/runner/win32_window.cpp');
-      expect(win32WindowCpp, contains('ApplyLightTitleBar'));
+      expect(win32WindowCpp, contains('ApplyTitleBarTheme'));
       expect(win32WindowCpp, contains('DWMWA_USE_IMMERSIVE_DARK_MODE'));
+      expect(win32WindowCpp, contains('AppsUseLightTheme'));
+
+      final flutterWindowCpp = readRel('windows/runner/flutter_window.cpp');
+      final windowThemeGateway = readRel('lib/src/window_theme_gateway.dart');
+      expect(
+        flutterWindowCpp,
+        contains('com.fangzi.qustschedule/window_theme'),
+      );
+      expect(
+        windowThemeGateway,
+        contains('com.fangzi.qustschedule/window_theme'),
+      );
     });
   });
 

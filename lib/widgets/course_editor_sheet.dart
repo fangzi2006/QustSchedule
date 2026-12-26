@@ -1102,15 +1102,20 @@ class SchedulePillSwitch extends StatelessWidget {
       );
     }
 
+    final isDark = scheme.brightness == Brightness.dark;
     final Widget thumb = FractionallySizedBox(
       widthFactor: 0.5,
       heightFactor: 1.0,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: scheme.surfaceContainerLowest,
+          color: isDark
+              ? scheme.surfaceContainerHigh
+              : scheme.surfaceContainerLowest,
           borderRadius: BorderRadius.circular(AppRadius.pill),
           border: Border.all(
-            color: scheme.outlineVariant.withValues(alpha: 0.45),
+            color: scheme.outlineVariant.withValues(
+              alpha: isDark ? 0.65 : 0.45,
+            ),
             width: 0.5,
           ),
         ),
@@ -1174,7 +1179,9 @@ class SchedulePillSwitch extends StatelessWidget {
     final Widget basePill = Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: scheme.surfaceContainerHigh.withValues(alpha: 0.68),
+        color: isDark
+            ? scheme.surface.withValues(alpha: 0.90)
+            : scheme.surfaceContainerHigh.withValues(alpha: 0.68),
         borderRadius: BorderRadius.circular(AppRadius.pill),
       ),
       child: IntrinsicWidth(child: stack),

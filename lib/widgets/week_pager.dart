@@ -1027,7 +1027,10 @@ class _WeekPagerState extends State<WeekPager>
                   enabled: isCurrent,
                   child: CustomPaint(
                     foregroundPainter: showEdgeShadow
-                        ? const _PagerEdgeShadowPainter()
+                        ? _PagerEdgeShadowPainter(
+                            isDark:
+                                Theme.of(context).brightness == Brightness.dark,
+                          )
                         : null,
                     child: child,
                   ),
@@ -1091,19 +1094,25 @@ class _WeekPagerState extends State<WeekPager>
 
 /// 翻页运动期附加于页面左缘的极轻分隔边影（无 `MaskFilter.blur`、无 `saveLayer`）。
 class _PagerEdgeShadowPainter extends CustomPainter {
-  const _PagerEdgeShadowPainter();
+  const _PagerEdgeShadowPainter({required this.isDark});
+
+  final bool isDark;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.height <= 0) return;
     final rect = Rect.fromLTWH(0, 0, 10, size.height);
     final paint = Paint()
-      ..shader = const LinearGradient(
-        colors: <Color>[Color(0x0B000000), Color(0x00000000)],
+      ..shader = LinearGradient(
+        colors: <Color>[
+          isDark ? const Color(0x2E000000) : const Color(0x0B000000),
+          const Color(0x00000000),
+        ],
       ).createShader(rect);
     canvas.drawRect(rect, paint);
   }
 
   @override
-  bool shouldRepaint(covariant _PagerEdgeShadowPainter oldDelegate) => false;
+  bool shouldRepaint(covariant _PagerEdgeShadowPainter oldDelegate) =>
+      oldDelegate.isDark != isDark;
 }

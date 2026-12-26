@@ -614,6 +614,7 @@ class FloatingDockState extends State<FloatingDock>
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final isDark = scheme.brightness == Brightness.dark;
     final baseTextStyle = DefaultTextStyle.of(context).style;
     final textScaler = MediaQuery.textScalerOf(context);
     final boldText = MediaQuery.boldTextOf(context);
@@ -624,14 +625,14 @@ class FloatingDockState extends State<FloatingDock>
     final occupiedHeight =
         FloatingDock.height + FloatingDock.bottomMargin + bottomSafeInset;
     final restColor = Color.alphaBlend(
-      scheme.primary.withValues(alpha: 0.11),
+      scheme.primary.withValues(alpha: isDark ? 0.18 : 0.11),
       scheme.surfaceContainerLowest,
     );
     final lensColor = Color.alphaBlend(
-      scheme.primary.withValues(alpha: 0.04),
+      scheme.primary.withValues(alpha: isDark ? 0.08 : 0.04),
       scheme.surfaceContainerLowest,
     ).withValues(alpha: 0.95);
-    final rimColor = scheme.primary.withValues(alpha: 0.22);
+    final rimColor = scheme.primary.withValues(alpha: isDark ? 0.30 : 0.22);
     final labelStyle = baseTextStyle.copyWith(
       fontSize: 11,
       height: 1.15,
@@ -662,13 +663,17 @@ class FloatingDockState extends State<FloatingDock>
                   borderRadius: BorderRadius.circular(FloatingDock.height / 2),
                   boxShadow: <BoxShadow>[
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.14),
+                      color: Colors.black.withValues(
+                        alpha: isDark ? 0.38 : 0.14,
+                      ),
                       blurRadius: 18,
                       offset: const Offset(0, 8),
                     ),
                   ],
                   border: Border.all(
-                    color: scheme.outlineVariant.withValues(alpha: 0.36),
+                    color: scheme.outlineVariant.withValues(
+                      alpha: isDark ? 0.55 : 0.36,
+                    ),
                   ),
                 ),
               ),

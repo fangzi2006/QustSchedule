@@ -250,7 +250,9 @@ class _Bubble extends StatelessWidget {
         ),
         boxShadow: <BoxShadow>[
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.11),
+            color: Colors.black.withValues(
+              alpha: scheme.brightness == Brightness.dark ? 0.34 : 0.11,
+            ),
             blurRadius: 18,
             offset: const Offset(0, 6),
           ),

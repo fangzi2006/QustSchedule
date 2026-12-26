@@ -806,6 +806,33 @@ void main() {
       expect(again.reminderStyle, ReminderStyle.fluid);
       await dir.delete(recursive: true);
     });
+
+    test('themeMode 默认跟随系统，支持三档往返落盘与脏值/旧版本回退', () async {
+      final mem = Preferences.inMemory();
+      expect(mem.themeMode, AppThemeMode.system);
+
+      final legacy = Preferences.decode('{"schema":17}');
+      expect(legacy.themeMode, AppThemeMode.system);
+
+      final dirty = Preferences.decode('{"schema":18,"themeMode":"invalid"}');
+      expect(dirty.themeMode, AppThemeMode.system);
+
+      final dark = Preferences.decode('{"schema":18,"themeMode":"dark"}');
+      expect(dark.themeMode, AppThemeMode.dark);
+
+      final dir = await Directory.systemTemp.createTemp('kb_prefs_theme');
+      final file = File('${dir.path}/app_prefs.json');
+      final prefs = Preferences.decode('', file: file);
+      await prefs.setThemeMode(AppThemeMode.dark);
+      final text = await file.readAsString();
+      expect(text, contains('"themeMode":"dark"'));
+      expect(Preferences.decode(text).themeMode, AppThemeMode.dark);
+
+      await prefs.setThemeMode(AppThemeMode.light);
+      final lightText = await file.readAsString();
+      expect(Preferences.decode(lightText).themeMode, AppThemeMode.light);
+      await dir.delete(recursive: true);
+    });
   });
 
   group('stable_hash 与纯工具边界', () {

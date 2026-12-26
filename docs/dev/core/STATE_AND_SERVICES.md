@@ -28,7 +28,7 @@
 | 稳定哈希 | `lib/src/stable_hash.dart` | `coursePaletteColorCount`, `fnv1a32`, `fnv1a32Hex`, `courseColorIndex` | 纯 Dart FNV-1a 32 位哈希与 9 色板索引（供主题/提醒/小组件共享） |
 | 路由落稳 | `lib/src/route_settled.dart` | `runInBackground`, `peekModalRoute`, `isRouteCovered`, `RouteSettledHandle`, `scheduleAfterRouteSettled`, `RouteSettledStateMixin`, `isRouteInteractive`, `isWidgetInBuildPhase`, `RouteActivitySubscription` | 无订阅读取 `ModalRoute` 杜绝 `_ModalScopeStatus` 泄漏；入场与后台 Isolate 并行；重子树在非 `offstage` 且 `completed` 时粘性挂载；异步异常上报 `FlutterError`；统一三路路由活跃度订阅源 |
 | 动态版本 | `lib/src/app_version.dart` | `appVersion`, `appVersionFull`, `loadAppVersion` | 从 `pubspec.yaml` 资产解析版本 |
-| 偏好存储 | `lib/src/preferences_repository.dart` | `Preferences`, `preferencesSchema` (17), `defaultAutoFitCellHeight`, `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance` | `app_prefs.json` Schema 17 读写、迁移、合并外观落盘、复用单 `SafeJsonFile`、`didResetFromCorruption` |
+| 偏好存储 | `lib/src/preferences_repository.dart` | `Preferences`, `AppThemeMode`, `preferencesSchema` (18), `defaultThemeMode`, `defaultAutoFitCellHeight`, `defaultUpdateProxyUrl`, `presetUpdateProxies`, `setAppearance` | `app_prefs.json` Schema 18 读写、迁移、合并外观落盘、复用单 `SafeJsonFile`、`didResetFromCorruption` |
 | 安全凭据 | `lib/src/credentials_repository.dart` | `SecureCredentialStore` | `flutter_secure_storage` v11 (Keystore/DPAPI)，SHA-256 键名存账密 |
 | 会话快照 | `lib/src/session_repository.dart` | `SessionRepository`, `FileSessionRepository`, `LateSessionRepository` | `zf-session.json` Cookie 持久化 |
 | 安全 JSON | `lib/src/safe_json_file.dart` | `SafeJsonFile`, `SafeJsonFile.normalizeLockKey`, `SafeJsonReadResult`, `TermJsonFileStore`, `isolateJsonDecodeThreshold` (128KB) | Windows 归一化路径串行队列、写合并、单次 `flush` `.tmp` 原子替换 + 元数据轮转 `.bak` 自愈、`>=128KB` Isolate 解码、多学期分桶缓存共享存储 |
@@ -56,6 +56,7 @@
 | `prefsNotifier` (`ValueNotifier<int>`) | `model.prefs.prefsNotifier` | 非外观偏好落盘、身份记忆、开学日（值 `++`） | 设置页、作息、提醒、`WidgetService` | 外观滑块、`setShow*`、`saveQuickSetup` |
 | `appearanceNotifier` (`ValueNotifier<int>`) | `model.prefs.appearanceNotifier` | 外观滑块草稿与 `setShowTeacher`/`setShowLocation`/`setShowScheduleRemarks`/`setShowExamsInSchedule`（每次单发） | `SchedulePage`、`AppearanceSheet` | 离屏设置页、`ReminderService` |
 | `showExamsInScheduleNotifier` (`ValueNotifier<bool>`) | `model.prefs.showExamsInScheduleNotifier` | 仅「周课表/小组件显示考试」开关变动或重绑 | `DesktopWidgetService`、`WidgetSettingsPage` | 外观滑块、其他显示开关 |
+| `themeModeNotifier` (`ValueNotifier<AppThemeMode>`) | `model.prefs.themeModeNotifier` | `setThemeMode()` 或偏好重绑 | 顶层 `CourseApp` (`MaterialApp.themeMode`) | 外观滑块、其他偏好与教务更新 |
 | `updateFlow` (`UpdateFlowController`) | `model.updateFlow` | `stage`/`progress`/代理同步/自动检查/后台事件序号变更 | `UpdateDialog`、更新角标 | 教务请求与课表操作 |
 
 ### 1.2 `AppStatus` 流转
@@ -251,13 +252,13 @@ class AppModel {
 
 ## 5. 持久化与安全存储
 
-### 5.1 `Preferences` (`app_prefs.json`) Schema 17 全字段表 (`lib/src/preferences_repository.dart`)
+### 5.1 `Preferences` (`app_prefs.json`) Schema 18 全字段表 (`lib/src/preferences_repository.dart`)
 
-`const int preferencesSchema = 17;`
+`const int preferencesSchema = 18;`
 
 | JSON 键 | 类型 | 默认值 | 范围 / 归一化 | 迁移与契约 |
 | :--- | :--- | :--- | :--- | :--- |
-| `schema` | `int` | `17` | 固定写出 `17` | Schema 15 覆写模型 + Schema 16 `autoFitCellHeight` + Schema 17 `showExamsInSchedule` |
+| `schema` | `int` | `18` | 固定写出 `18` | Schema 15 覆写模型 + Schema 16 `autoFitCellHeight` + Schema 17 `showExamsInSchedule` + Schema 18 `themeMode` |
 | `termStarts` | `Map<String,String>` | `{}` | `termId -> ISO8601` | 手动校准过的学期第 1 周周一 |
 | `sectionCounts` | `Map<String,int>` | `{morning:4, afternoon:4, evening:2}` | `clampCounts`: 单段 `0..20`，总和 `1..20`（全 0 回退 4/4/2） | 兼容旧整数键 `sectionCount` 按 `splitCounts` 迁移 |
 | `customSchools` | `List<String>` | `[]` | `_normalizeCustomSchools`: 过滤空串与 `presetSchoolUrls`，`sameSchool` 去重 | `Preferences.schools` 动态拼接 `[...presetSchoolUrls, ...customSchools]` |
@@ -274,6 +275,7 @@ class AppModel {
 | `reschedules` | `List<Map>` | 省略（迁移清空后不写出） | `LegacyRescheduleRule.fromJson` | Schema 5 历史只读字段：冷启动一次性无损迁移至分桶 `ScheduleOverlay` 后清空 |
 | `showScheduleRemarks` | `bool` | `false` (`defaultShowScheduleRemarks`) | `bool` | Schema 6：底部实践/其他备注（默认关闭） |
 | `showExamsInSchedule` | `bool` | `true` (`defaultShowExamsInSchedule`) | `bool` | Schema 17：周课表与本周桌面小组件显示考试（默认开启，变更仅发单次 `appearanceNotifier` + `showExamsInScheduleNotifier`，不触发 `prefsNotifier`） |
+| `themeMode` | `String` | `'system'` (`AppThemeMode.system`) | `AppThemeMode.parse`: `'system'`\|`'light'`\|`'dark'` | Schema 18：应用主题模式（默认跟随系统，缺字段/脏值回退 `'system'`；变更同步通知 `themeModeNotifier` 与 `prefsNotifier`） |
 | `reminderEnabled` | `bool` | `false` | `bool` | Schema 9：课前提醒开关（默认关） |
 | `reminderLeadMinutes` | `int` | `10` (`defaultReminderLeadMinutes`) | `clampReminderLead`: `1..60` | Schema 9：提前提醒分钟 |
 | `reminderStyle` | `String` | `'banner'` (`ReminderStyle.banner`) | `ReminderStyle.parse`: `'banner'`\|`'fluid'` | Schema 10：横幅 / 流体云 |

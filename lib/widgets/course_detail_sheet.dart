@@ -206,7 +206,7 @@ class _CourseDetailSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = CoursePalette.of(entry.name);
+    final color = CoursePalette.ofContext(context, entry.name);
     final details = entry.details ?? const <ScheduleDetail>[];
     final hasCourseCodeDetail = details.any((d) => d.id == 'courseCode');
     final examMethod = entry.examMethod?.trim() ?? '';
@@ -257,7 +257,7 @@ class _GroupedCourseDetailSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final color = CoursePalette.of(course.name);
+    final color = CoursePalette.ofContext(context, course.name);
     final weekSummary = course.weekSummary;
 
     final rows = <(String, String)>[
@@ -402,7 +402,7 @@ class _ReadOnlyOverlapTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final color = CoursePalette.of(item.name);
+    final color = CoursePalette.ofContext(context, item.name);
     final sub = <String>[
       '第 ${item.startPeriod}-${item.endPeriod} 节',
       if (item.teacher.isNotEmpty) item.teacher,
@@ -578,7 +578,7 @@ class _ResolvedCourseDetailSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = AppColors.of(context);
-    final color = CoursePalette.of(item.name);
+    final color = CoursePalette.ofContext(context, item.name);
     final isCustom = item.source == CourseSource.custom;
     final rows = <(String, String)>[
       (

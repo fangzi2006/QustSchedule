@@ -66,6 +66,10 @@ class Win32Window {
   // Return a RECT representing the bounds of the current client area.
   RECT GetClientArea();
 
+  // Updates the Win32 title bar light/dark appearance and whether OS theme
+  // change broadcasts should continue overriding it.
+  void SetTitleBarTheme(bool dark, bool follow_system);
+
  protected:
   // Processes and route salient window messages for mouse handling,
   // size change and DPI. Delegates handling of these to member overloads that
@@ -98,12 +102,19 @@ class Win32Window {
   // Retrieves a class instance pointer for |window|
   static Win32Window* GetThisFromHandle(HWND const window) noexcept;
 
-  // Lock the window title bar to light mode matching #F6F7F9 (Q7=A), while
+  // Reads HKCU Personalize\AppsUseLightTheme (defaults to light if absent).
+  static bool QuerySystemUsesDarkTheme();
+
+  // Apply light (#F6F7F9) or dark (#0F1116) title bar appearance while
   // respecting Windows High Contrast themes for accessibility.
-  static void ApplyLightTitleBar(HWND const window);
+  static void ApplyTitleBarTheme(HWND const window, bool dark);
 
   bool quit_on_close_ = false;
   int initial_show_command_ = SW_SHOWNORMAL;
+  bool use_dark_title_bar_ = false;
+  bool follow_system_theme_ = true;
+  HBRUSH light_bg_brush_ = nullptr;
+  HBRUSH dark_bg_brush_ = nullptr;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

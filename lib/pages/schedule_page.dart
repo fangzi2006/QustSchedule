@@ -1445,14 +1445,23 @@ class _UnplacedExamsBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final textStyle = Theme.of(context).textTheme.labelSmall?.copyWith(
-      color: CoursePalette.exam.foreground,
+    final theme = Theme.of(context);
+    final examColor = CoursePalette.examOfContext(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final bannerBg = isDark
+        ? Color.alphaBlend(
+            examColor.background.withValues(alpha: 0.55),
+            theme.scaffoldBackgroundColor,
+          )
+        : const Color(0xFFFFF7F0);
+    final textStyle = theme.textTheme.labelSmall?.copyWith(
+      color: examColor.foreground,
       fontWeight: FontWeight.w500,
     );
     return Container(
       key: const ValueKey<String>('unplaced-exams-banner'),
       width: double.infinity,
-      color: const Color(0xFFFFF7F0),
+      color: bannerBg,
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
@@ -1463,9 +1472,9 @@ class _UnplacedExamsBanner extends StatelessWidget {
               ActionChip(
                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 visualDensity: VisualDensity.compact,
-                backgroundColor: CoursePalette.exam.background,
+                backgroundColor: examColor.background,
                 side: BorderSide(
-                  color: CoursePalette.exam.foreground.withValues(alpha: 0.28),
+                  color: examColor.foreground.withValues(alpha: 0.28),
                 ),
                 label: Text(
                   <String>[

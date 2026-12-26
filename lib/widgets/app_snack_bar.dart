@@ -172,6 +172,7 @@ class _AppSnackBarPill extends StatelessWidget {
           final radius = messagePainter.didExceedMaxLines ? 20.0 : 999.0;
           messagePainter.dispose();
 
+          final isDark = scheme.brightness == Brightness.dark;
           return ConstrainedBox(
             constraints: BoxConstraints(maxWidth: maxPillWidth),
             child: DecoratedBox(
@@ -179,6 +180,15 @@ class _AppSnackBarPill extends StatelessWidget {
                 color: scheme.surfaceContainerLowest,
                 borderRadius: BorderRadius.circular(radius),
                 border: Border.all(color: borderColor),
+                boxShadow: isDark
+                    ? <BoxShadow>[
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.36),
+                          blurRadius: 16,
+                          offset: const Offset(0, 6),
+                        ),
+                      ]
+                    : null,
               ),
               child: Padding(
                 padding: EdgeInsets.fromLTRB(leftPad, 10, rightPad, 10),

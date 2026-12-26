@@ -180,7 +180,11 @@ class _CaptchaPageState extends State<CaptchaPage> {
                                     child: Center(
                                       child: Text(
                                         '验证码图片无法显示',
-                                        style: theme.textTheme.bodySmall,
+                                        // 验证码画布在任何主题下恒为白色，占位提示文字需固定深色防暗色下白底白字。
+                                        style: theme.textTheme.bodySmall
+                                            ?.copyWith(
+                                              color: const Color(0xFF44474F),
+                                            ),
                                       ),
                                     ),
                                   );

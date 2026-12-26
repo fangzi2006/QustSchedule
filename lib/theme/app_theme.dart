@@ -1,13 +1,14 @@
 /// 应用主题与滚动行为。
 ///
 /// 两件事：
-///  1. 浅色主题（这一版不做暗色：彩色格子"浅底深字"在暗色下必须整套反转）；
+///  1. 浅色与深色（柔和炭黑 `#0F1116` + 浅一阶卡片 `#1A1D24`）双套 M3 主题及语义色扩展；
 ///  2. **允许鼠标拖动**——Flutter 桌面默认只让触摸拖拽生效，
 ///     不配这个的话课表左右翻周、时间轮在 Windows 上都拖不动，只能滚轮。
 library;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 
 /// 路由内容外层包装器（由应用壳传入路由级作用域，保持主题层零组件依赖）。
 typedef RouteTransitionWrapper = Widget Function(
@@ -18,8 +19,30 @@ typedef RouteTransitionWrapper = Widget Function(
 /// 品牌主色：偏靛蓝，和课程色板里的蓝/青/紫相邻但不冲突。
 const Color _seed = Color(0xFF3F5AA6);
 
-/// 页面底色：比纯白略灰，让白色卡片浮起来。
-const Color _canvas = Color(0xFFF6F7F9);
+/// 浅色页面底色：比纯白略灰，让白色卡片浮起来。
+const Color _lightCanvas = Color(0xFFF6F7F9);
+
+/// 深色页面底色：柔和炭黑，与深色卡片及 9 组深色课程色板自然衔接。
+const Color _darkCanvas = Color(0xFF0F1116);
+
+/// 深色主卡片/浮层表面色：比画布高一阶亮度，保持与浅色“画布衬卡片”等价的立体层级。
+const Color _darkSurfaceCard = Color(0xFF1A1D24);
+
+/// 根据当前主题亮度构造系统状态栏与底部导航栏样式。
+SystemUiOverlayStyle buildSystemUiOverlayStyle(Brightness brightness) {
+  final isDark = brightness == Brightness.dark;
+  return SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+    statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+    systemNavigationBarColor: isDark ? _darkCanvas : _lightCanvas,
+    systemNavigationBarDividerColor: Colors.transparent,
+    systemNavigationBarIconBrightness: isDark
+        ? Brightness.light
+        : Brightness.dark,
+    systemNavigationBarContrastEnforced: false,
+  );
+}
 
 /// 全工程统一圆角等级规范（特殊同心圆/课表块 8dp/胶囊 999dp 等除外）：
 /// - [card] (20dp)：主卡片、底部抽屉、弹出菜单、悬浮容器
@@ -36,7 +59,7 @@ abstract final class AppRadius {
 
 /// 全工程语义色扩展，集中收口未纳入默认 [ColorScheme] 的业务与状态颜色。
 ///
-/// 当前仅配置浅色令牌 [light]；后续接入深色主题时只需补充对应的深色实例即可。
+/// 提供 [light] 与 [dark] 两套完整语义色表，按主题亮度自动切换。
 @immutable
 class AppColors extends ThemeExtension<AppColors> {
   const AppColors({
@@ -97,6 +120,36 @@ class AppColors extends ThemeExtension<AppColors> {
     captchaSurface: Colors.white,
   );
 
+  /// 深色默认令牌表（柔和深灰基调下的高对比语义色）。
+  static const AppColors dark = AppColors(
+    success: Color(0xFF66BB6A),
+    successContainer: Color(0xFF1A3322),
+    warning: Color(0xFFFFB74D),
+    warningStrong: Color(0xFFFFA726),
+    warningChipBg: Color(0xFF3A2812),
+    warningBannerBg: Color(0x24FFB300),
+    warningBannerBorder: Color(0x59FFB300),
+    onWarningBanner: Color(0xFFFFCA62),
+    danger: Color(0xFFEF7A7A),
+    dangerContainer: Color(0xFF3B1B1E),
+    scoreExcellent: Color(0xFF4DB6AC),
+    gridLine: Color(0xFF232732),
+    timeAxisText: Color(0xFF7B8394),
+    conflictCardBg: Color(0xFF3E3114),
+    conflictDot: Color(0xFFF5BC33),
+    conflictBadge: Color(0xFFEF5350),
+    examOngoingBg: Color(0xFFE67E00),
+    examUrgentBg: Color(0xFFD93838),
+    examTomorrowBg: Color(0xFFCC7A14),
+    onExamAccentBadge: Colors.white,
+    categoryAdd: Color(0xFF66BB6A),
+    categoryImprove: Color(0xFF64B5F6),
+    categoryFix: Color(0xFFFFA726),
+    categoryNote: Color(0xFFCE93D8),
+    // 教务系统验证码为深色文字配浅底/透明底图片，暗色模式下仍保持纯白画布确保可读性。
+    captchaSurface: Colors.white,
+  );
+
   final Color success;
   final Color successContainer;
   final Color warning;
@@ -123,9 +176,12 @@ class AppColors extends ThemeExtension<AppColors> {
   final Color categoryNote;
   final Color captchaSurface;
 
-  /// 安全获取当前主题下的语义色表（裸 MaterialApp 测试未挂主题时回退至 [light]）。
-  static AppColors of(BuildContext context) =>
-      Theme.of(context).extension<AppColors>() ?? light;
+  /// 安全获取当前主题下的语义色表（裸 MaterialApp 测试未挂主题时按亮度回退）。
+  static AppColors of(BuildContext context) {
+    final theme = Theme.of(context);
+    return theme.extension<AppColors>() ??
+        (theme.brightness == Brightness.dark ? dark : light);
+  }
 
   @override
   AppColors copyWith({
@@ -247,19 +303,63 @@ ThemeData buildLightTheme({RouteTransitionWrapper? routeWrapper}) {
     seedColor: _seed,
     brightness: Brightness.light,
   ).copyWith(surfaceContainerLowest: Colors.white);
+  return _buildTheme(
+    scheme: scheme,
+    canvas: _lightCanvas,
+    appColors: AppColors.light,
+    routeWrapper: routeWrapper,
+  );
+}
+
+ThemeData buildDarkTheme({RouteTransitionWrapper? routeWrapper}) {
+  // 全工程将 surfaceContainerLowest 视作浮在画布之上的主卡片/浮层表面色，
+  // 因此在深色模式下将其映射为浅一阶炭灰 (#1A1D24)，与画布 (#0F1116) 及
+  // 高阶槽位 (#252A35 / #2E3442) 形成清晰的三段式暗色层次。
+  final scheme =
+      ColorScheme.fromSeed(
+        seedColor: _seed,
+        brightness: Brightness.dark,
+      ).copyWith(
+        surface: const Color(0xFF14171E),
+        surfaceContainerLowest: _darkSurfaceCard,
+        surfaceContainerLow: const Color(0xFF171A21),
+        surfaceContainer: const Color(0xFF1E222B),
+        surfaceContainerHigh: const Color(0xFF252A35),
+        surfaceContainerHighest: const Color(0xFF2E3442),
+        onSurface: const Color(0xFFE8ECF4),
+        onSurfaceVariant: const Color(0xFF9DA5B8),
+        outline: const Color(0xFF6E7586),
+        outlineVariant: const Color(0xFF323846),
+      );
+  return _buildTheme(
+    scheme: scheme,
+    canvas: _darkCanvas,
+    appColors: AppColors.dark,
+    routeWrapper: routeWrapper,
+  );
+}
+
+ThemeData _buildTheme({
+  required ColorScheme scheme,
+  required Color canvas,
+  required AppColors appColors,
+  RouteTransitionWrapper? routeWrapper,
+}) {
+  final isDark = scheme.brightness == Brightness.dark;
   return ThemeData(
     useMaterial3: true,
     colorScheme: scheme,
-    scaffoldBackgroundColor: _canvas,
-    extensions: const <ThemeExtension<dynamic>>[AppColors.light],
+    scaffoldBackgroundColor: canvas,
+    extensions: <ThemeExtension<dynamic>>[appColors],
     splashFactory: NoSplash.splashFactory,
-    highlightColor: scheme.primary.withValues(alpha: 0.07),
-    hoverColor: scheme.primary.withValues(alpha: 0.04),
+    highlightColor: scheme.primary.withValues(alpha: isDark ? 0.12 : 0.07),
+    hoverColor: scheme.primary.withValues(alpha: isDark ? 0.08 : 0.04),
     appBarTheme: AppBarTheme(
-      backgroundColor: _canvas,
+      backgroundColor: canvas,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       centerTitle: false,
+      systemOverlayStyle: buildSystemUiOverlayStyle(scheme.brightness),
       titleTextStyle: TextStyle(
         color: scheme.onSurface,
         fontSize: 18,
@@ -276,6 +376,13 @@ ThemeData buildLightTheme({RouteTransitionWrapper? routeWrapper}) {
       // 必须裁剪：否则 InkWell 的 hover/点击水波画出方形，在圆角卡片外面露出直角阴影。
       clipBehavior: Clip.antiAlias,
       margin: EdgeInsets.zero,
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: scheme.surfaceContainerLowest,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.card),
+      ),
     ),
     // 页面进出用一个短促的**水平位移**（见 [_SlideTransitionsBuilder]）：
     // 淡入淡出要给整页做离屏合成，桌面端每帧都做一次太贵。
@@ -297,7 +404,7 @@ ThemeData buildLightTheme({RouteTransitionWrapper? routeWrapper}) {
       },
     ),
     dividerTheme: DividerThemeData(
-      color: scheme.outlineVariant.withValues(alpha: 0.5),
+      color: scheme.outlineVariant.withValues(alpha: isDark ? 0.65 : 0.5),
       thickness: 0.5,
       space: 0.5,
     ),
@@ -550,6 +657,7 @@ class _SmoothSlidePageTransitionState
   @override
   Widget build(BuildContext context) {
     final textDirection = Directionality.maybeOf(context) ?? TextDirection.ltr;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     // 无论是否为首页，都保留 secondaryAnimation 的视差与微暗遮罩，
     // 并在转场位移内部挂载路由级 AppMenuScope，使二级页入场途中打开菜单也随页面同步滑入落位，
@@ -557,7 +665,10 @@ class _SmoothSlidePageTransitionState
     // 以 RepaintBoundary 隔离页面图层，避免逐帧刷新的 _RouteScrimPainter、
     // _EdgeShadowPainter 与 SlideTransition 触发进出双方页面整页重绘。
     Widget content = CustomPaint(
-      foregroundPainter: _RouteScrimPainter(progress: _secondaryVisual),
+      foregroundPainter: _RouteScrimPainter(
+        progress: _secondaryVisual,
+        maxAlpha: isDark ? 0.18 : 0.06,
+      ),
       child: RepaintBoundary(
         child: widget.routeWrapper?.call(context, widget.child) ?? widget.child,
       ),
@@ -568,6 +679,7 @@ class _SmoothSlidePageTransitionState
         painter: _EdgeShadowPainter(
           progress: _primaryVisual,
           textDirection: textDirection,
+          peakAlpha: isDark ? 0.24 : 0.08,
         ),
         child: content,
       );
@@ -715,11 +827,15 @@ class _ContinuousCurveAnimation extends Animation<double>
 
 /// 分段纯色矩形绘制的页面左边缘投影：不触发线性渐变着色器编译，也不创建离屏图层。
 class _EdgeShadowPainter extends CustomPainter {
-  _EdgeShadowPainter({required this.progress, required this.textDirection})
-    : super(repaint: progress);
+  _EdgeShadowPainter({
+    required this.progress,
+    required this.textDirection,
+    required this.peakAlpha,
+  }) : super(repaint: progress);
 
   final Animation<double> progress;
   final TextDirection textDirection;
+  final double peakAlpha;
 
   static const double _shadowWidth = 16.0;
   static const int _bandCount = 8;
@@ -729,7 +845,7 @@ class _EdgeShadowPainter extends CustomPainter {
     final p = progress.value;
     if (p <= 0.001 || p >= 0.999) return;
     final edgeFade = ((1.0 - p) * 6.0).clamp(0.0, 1.0);
-    final maxAlpha = 0.08 * edgeFade;
+    final maxAlpha = peakAlpha * edgeFade;
     if (maxAlpha <= 0.001) return;
 
     final bandWidth = _shadowWidth / _bandCount;
@@ -750,20 +866,23 @@ class _EdgeShadowPainter extends CustomPainter {
   @override
   bool shouldRepaint(_EdgeShadowPainter oldDelegate) =>
       oldDelegate.progress != progress ||
-      oldDelegate.textDirection != textDirection;
+      oldDelegate.textDirection != textDirection ||
+      oldDelegate.peakAlpha != peakAlpha;
 }
 
 /// 覆盖在背层页面上的轻量微暗遮罩（单矩形纯色绘制，无 `saveLayer` 离屏开销）。
 class _RouteScrimPainter extends CustomPainter {
-  _RouteScrimPainter({required this.progress}) : super(repaint: progress);
+  _RouteScrimPainter({required this.progress, required this.maxAlpha})
+    : super(repaint: progress);
 
   final Animation<double> progress;
+  final double maxAlpha;
 
   @override
   void paint(Canvas canvas, Size size) {
     final p = progress.value;
     if (p <= 0.001) return;
-    final alpha = 0.06 * p.clamp(0.0, 1.0);
+    final alpha = maxAlpha * p.clamp(0.0, 1.0);
     canvas.drawRect(
       Offset.zero & size,
       Paint()..color = Colors.black.withValues(alpha: alpha),
@@ -772,5 +891,5 @@ class _RouteScrimPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_RouteScrimPainter oldDelegate) =>
-      oldDelegate.progress != progress;
+      oldDelegate.progress != progress || oldDelegate.maxAlpha != maxAlpha;
 }

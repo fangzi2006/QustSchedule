@@ -24,6 +24,7 @@ import 'package:qustschedule/src/preferences_repository.dart';
 import 'package:qustschedule/src/schedule_cache.dart';
 import 'package:qustschedule/src/schedule_service.dart';
 import 'package:qustschedule/theme/app_theme.dart';
+import 'package:qustschedule/theme/course_palette.dart';
 import 'package:qustschedule/widgets/changelog_category_badge.dart';
 import 'package:qustschedule/widgets/floating_dock.dart';
 import 'package:qustschedule/widgets/section_title.dart';
@@ -232,6 +233,114 @@ void main() {
           expect(card.elevation, isNull);
         }
         expect(find.byType(TactileActionButton), findsAtLeastNWidgets(1));
+      },
+    );
+
+    testWidgets(
+      'buildDarkTheme 柔和炭黑层阶、AppColors.dark 语义色、CoursePalette 深色色板与设置页三档主题切换',
+      (tester) async {
+        final darkTheme = buildDarkTheme();
+        expect(darkTheme.brightness, Brightness.dark);
+        expect(darkTheme.scaffoldBackgroundColor, const Color(0xFF0F1116));
+        expect(
+          darkTheme.colorScheme.surfaceContainerLowest,
+          const Color(0xFF1A1D24),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildLightTheme(),
+            darkTheme: darkTheme,
+            themeMode: ThemeMode.dark,
+            home: const Scaffold(
+              body: SizedBox.shrink(key: Key('dark-theme-probe')),
+            ),
+          ),
+        );
+        final darkContext = tester.element(
+          find.byKey(const Key('dark-theme-probe')),
+        );
+        expect(AppColors.of(darkContext), same(AppColors.dark));
+        expect(AppColors.of(darkContext).captchaSurface, Colors.white);
+        expect(
+          CoursePalette.ofContext(darkContext, '高等数学').background,
+          CoursePalette.darkOfIndex(CoursePalette.indexOf('高等数学')).background,
+        );
+        expect(
+          CoursePalette.examOfContext(darkContext),
+          same(CoursePalette.darkExam),
+        );
+
+        // 深色模式下验证码画布恒保持纯白，解码失败占位文字必须固定深色避免白底白字。
+        final captchaBackend = FakeBackend(
+          loginBehavior: (_, _) async => const CaptchaState(
+            continuationId: 'c-dark',
+            imageBase64: 'invalid-base64',
+            mimeType: 'image/png',
+          ),
+        );
+        final captchaModel = buildModel(backend: captchaBackend);
+        addTearDown(captchaModel.dispose);
+        await captchaModel.signIn('20240001', 'pw');
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildLightTheme(),
+            darkTheme: darkTheme,
+            themeMode: ThemeMode.dark,
+            home: CaptchaPage(model: captchaModel),
+          ),
+        );
+        await tester.pump();
+        final captchaPlaceholder = tester.widget<Text>(find.text('验证码图片无法显示'));
+        expect(captchaPlaceholder.style?.color, const Color(0xFF44474F));
+
+        final model = buildModel();
+        addTearDown(model.dispose);
+        model.hydrateForTest(schedule: sparseSchedule(), week: 1);
+
+        await tester.pumpWidget(
+          ValueListenableBuilder<AppThemeMode>(
+            valueListenable: model.prefs.themeModeNotifier,
+            builder: (context, mode, _) => MaterialApp(
+              theme: buildLightTheme(),
+              darkTheme: darkTheme,
+              themeMode: switch (mode) {
+                AppThemeMode.system => ThemeMode.system,
+                AppThemeMode.light => ThemeMode.light,
+                AppThemeMode.dark => ThemeMode.dark,
+              },
+              home: SettingsPage(model: model),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(model.prefs.themeMode, AppThemeMode.system);
+        final darkPill = find.byKey(const ValueKey<String>('theme-mode-dark'));
+        await tester.dragUntilVisible(
+          darkPill,
+          find.byType(ListView),
+          const Offset(0, -100),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(darkPill);
+        await tester.pumpAndSettle();
+        expect(model.prefs.themeMode, AppThemeMode.dark);
+        expect(
+          Theme.of(tester.element(find.byType(SettingsPage))).brightness,
+          Brightness.dark,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('theme-mode-light')),
+        );
+        await tester.pumpAndSettle();
+        expect(model.prefs.themeMode, AppThemeMode.light);
+        expect(
+          Theme.of(tester.element(find.byType(SettingsPage))).brightness,
+          Brightness.light,
+        );
       },
     );
 

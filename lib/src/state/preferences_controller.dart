@@ -22,6 +22,7 @@ class PreferencesController {
     showExamsInScheduleNotifier = ValueNotifier<bool>(
       _preferences.showExamsInSchedule,
     );
+    themeModeNotifier = ValueNotifier<AppThemeMode>(_preferences.themeMode);
     attachStorageMonitor();
   }
 
@@ -45,6 +46,9 @@ class PreferencesController {
 
   /// 「在课表/小组件显示考试」开关独立监听源，供小组件服务与预览页精确响应而不受滑块干扰。
   late final ValueNotifier<bool> showExamsInScheduleNotifier;
+
+  /// 应用主题模式独立监听源，仅供顶层 [MaterialApp] 精确切换亮暗主题。
+  late final ValueNotifier<AppThemeMode> themeModeNotifier;
 
   bool _reportedWriteFailure = false;
   bool _disposed = false;
@@ -100,6 +104,7 @@ class PreferencesController {
     _timetableRebindEpoch++;
     _cachedSectionsPrefs = null;
     showExamsInScheduleNotifier.value = _preferences.showExamsInSchedule;
+    themeModeNotifier.value = _preferences.themeMode;
     attachStorageMonitor();
     if (_preferences.didResetFromCorruption) {
       _hints.emitStorageNotice('本地设置文件已损坏且无法恢复，已重置为默认设置');
@@ -203,6 +208,7 @@ class PreferencesController {
   bool get showLocation => _preferences.showLocation;
   bool get showScheduleRemarks => _preferences.showScheduleRemarks;
   bool get showExamsInSchedule => _preferences.showExamsInSchedule;
+  AppThemeMode get themeMode => _preferences.themeMode;
   bool get autoRefresh => _preferences.autoRefresh;
   int get autoRefreshIntervalMinutes => _preferences.autoRefreshIntervalMinutes;
 
@@ -244,6 +250,15 @@ class PreferencesController {
       notifyPrefsChanged: false,
       notifyAppearanceChanged: true,
     );
+  }
+
+  Future<void> setThemeMode(AppThemeMode value) async {
+    if (_preferences.themeMode == value) return;
+    await _commitPref(() {
+      final flushing = _preferences.setThemeMode(value);
+      themeModeNotifier.value = value;
+      return flushing;
+    });
   }
 
   Future<void> setAutoRefresh(bool value) async {
@@ -437,5 +452,6 @@ class PreferencesController {
     prefsNotifier.dispose();
     appearanceNotifier.dispose();
     showExamsInScheduleNotifier.dispose();
+    themeModeNotifier.dispose();
   }
 }

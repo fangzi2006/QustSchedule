@@ -1,6 +1,7 @@
-/// 设置页：课表 / 提醒与小组件（仅 Android） / 账号 / 关于与更新。
+/// 设置页：课表 / 外观 / 提醒与小组件（仅 Android） / 账号 / 关于与更新。
 ///
 /// - 课表：作息时间表入口、周次校准、静默更新（课表与学业数据同步）；
+/// - 外观：应用主题模式（跟随系统 / 浅色 / 深色）；
 /// - 提醒与小组件：课程提醒、桌面小组件，以及忽略电池优化、精确闹钟、自启动权限检查；
 /// - 账号：身份、教务地址、修改密码、退出登录；
 /// - 关于与更新：自动检查新版本（应用安装包）、关于（调试信息、版本号）。
@@ -145,6 +146,73 @@ class _SettingsPageState extends State<SettingsPage> {
                       ),
                     ],
                   ],
+                ),
+              ),
+            ],
+          ),
+          (BuildContext context) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              const SizedBox(height: 18),
+              const SectionTitle('外观'),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Icon(
+                            _themeModeIcon(model.prefs.themeMode),
+                            size: 20,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Text(
+                              '主题模式',
+                              style: theme.textTheme.bodyLarge,
+                            ),
+                          ),
+                          Text(
+                            model.prefs.themeMode.label,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: <Widget>[
+                          for (
+                            var i = 0;
+                            i < AppThemeMode.values.length;
+                            i++
+                          ) ...[
+                            if (i > 0) const SizedBox(width: 8),
+                            Expanded(
+                              child: TactileOptionPill(
+                                key: ValueKey<String>(
+                                  'theme-mode-${AppThemeMode.values[i].wireName}',
+                                ),
+                                label: AppThemeMode.values[i].label,
+                                selected:
+                                    model.prefs.themeMode ==
+                                    AppThemeMode.values[i],
+                                onTap: () => unawaited(
+                                  model.prefs.setThemeMode(
+                                    AppThemeMode.values[i],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -442,6 +510,12 @@ class _PasswordDialogState extends State<_PasswordDialog> {
     );
   }
 }
+
+IconData _themeModeIcon(AppThemeMode mode) => switch (mode) {
+  AppThemeMode.system => Icons.brightness_auto_rounded,
+  AppThemeMode.light => Icons.light_mode_rounded,
+  AppThemeMode.dark => Icons.dark_mode_rounded,
+};
 
 /// 最小更新间隔的步进器：- / + 各 5 分钟，夹在合法区间内。
 String _formatInterval(int minutes) {

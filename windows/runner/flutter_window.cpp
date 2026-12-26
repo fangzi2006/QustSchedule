@@ -1,6 +1,9 @@
 #include "flutter_window.h"
 
+#include <flutter/standard_method_codec.h>
+
 #include <optional>
+#include <string>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -46,6 +49,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  RegisterWindowThemeChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   if (IsInitialShowMinimized()) {
@@ -76,6 +80,48 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
+void FlutterWindow::RegisterWindowThemeChannel() {
+  if (!flutter_controller_ || !flutter_controller_->engine()) {
+    return;
+  }
+  window_theme_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "com.fangzi.qustschedule/window_theme",
+          &flutter::StandardMethodCodec::GetInstance());
+  window_theme_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() != "setDarkMode") {
+          result->NotImplemented();
+          return;
+        }
+        const auto* args =
+            std::get_if<flutter::EncodableMap>(call.arguments());
+        if (args == nullptr) {
+          result->Error("INVALID_ARGS", "Expected map arguments.");
+          return;
+        }
+        bool dark = false;
+        bool follow_system = true;
+        if (const auto it = args->find(flutter::EncodableValue("dark"));
+            it != args->end()) {
+          if (const auto* val = std::get_if<bool>(&it->second)) {
+            dark = *val;
+          }
+        }
+        if (const auto it = args->find(flutter::EncodableValue("followSystem"));
+            it != args->end()) {
+          if (const auto* val = std::get_if<bool>(&it->second)) {
+            follow_system = *val;
+          }
+        }
+        this->SetTitleBarTheme(dark, follow_system);
+        result->Success();
+      });
+}
+
 void FlutterWindow::ShowWindowOnce() {
   HWND hwnd = GetHandle();
   if (window_shown_ || hwnd == nullptr) {
@@ -93,6 +139,7 @@ void FlutterWindow::OnDestroy() {
   if (HWND hwnd = GetHandle(); hwnd != nullptr) {
     ::KillTimer(hwnd, kShowFallbackTimerId);
   }
+  window_theme_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
